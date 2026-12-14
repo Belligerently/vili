@@ -1,0 +1,61 @@
+
+--stderr--
+[INFO ] --- [2026-12-13 22:53:34] Starting test runner with 1 thread.
+[INFO ] --- [2026-12-13 22:53:34] The random seed sent to every test is: 6488097616016. Set with -define:ODIN_TEST_RANDOM_SEED=n.
+[INFO ] --- [2026-12-13 22:53:34] Memory tracking is enabled. Tests will log their memory usage if there's an issue.
+[INFO ] --- [2026-12-13 22:53:34] < Final Mem/ Total Mem> <  Peak Mem> (#Free/Alloc) :: [package.test_name]
+[INFO ] --- [2026-12-13 22:53:35] [benchmark_strings.odin:124:bench_table_size()] 
++-------------------+----+----------+----------+---------+-----------------+-----------------+
+|          Algorithm|Size|Iterations|    Scalar|     SIMD|SIMD Relative (%)|SIMD Relative (x)|
++-------------------+----+----------+----------+---------+-----------------+-----------------+
+|prefix_length ascii|   7|      2500|  37.334µs| 18.334µs|         49.108 %|          2.036 x|
+|prefix_length ascii|   8|      2500|  41.834µs| 12.541µs|         29.978 %|          3.336 x|
+|prefix_length ascii|   9|      2500|  41.791µs| 12.541µs|         30.009 %|          3.332 x|
+|prefix_length ascii|  15|      2500|      58µs| 12.542µs|         21.624 %|          4.624 x|
+|prefix_length ascii|  16|      2500|  62.584µs| 11.541µs|         18.441 %|          5.423 x|
+|prefix_length ascii|  17|      2500|  62.625µs| 11.458µs|         18.296 %|          5.466 x|
+|prefix_length ascii|  31|      2500|  99.625µs| 11.459µs|         11.502 %|          8.694 x|
+|prefix_length ascii|  32|      2500| 104.792µs| 13.583µs|         12.962 %|          7.715 x|
+|prefix_length ascii|  33|      2500| 104.708µs| 13.583µs|         12.972 %|          7.709 x|
+|prefix_length ascii|  63|      2500| 182.917µs| 13.583µs|          7.426 %|         13.467 x|
+|prefix_length ascii|  64|      2500| 192.125µs| 16.708µs|          8.696 %|         11.499 x|
+|prefix_length ascii|  65|      2500| 188.041µs| 16.709µs|          8.886 %|         11.254 x|
+|prefix_length ascii|  95|      2500| 277.333µs| 16.708µs|          6.025 %|         16.599 x|
+|prefix_length ascii|  96|      2500|   284.5µs|  17.75µs|          6.239 %|         16.028 x|
+|prefix_length ascii|  97|      2500| 284.583µs|  17.75µs|          6.237 %|         16.033 x|
+|prefix_length ascii| 128|      2500| 366.417µs| 18.834µs|          5.140 %|         19.455 x|
+|prefix_length ascii| 256|      2500| 742.292µs| 23.041µs|          3.104 %|         32.216 x|
+|prefix_length ascii| 512|      2500|1.443333ms| 32.375µs|          2.243 %|         44.582 x|
+|prefix_length ascii|1024|      2500|2.585583ms| 49.833µs|          1.927 %|         51.885 x|
+|prefix_length ascii|4096|      2500|9.581791ms|201.917µs|          2.107 %|         47.454 x|
++-------------------+----+----------+----------+---------+-----------------+-----------------+
+
+[INFO ] --- [2026-12-13 22:53:35] [benchmark_strings.odin:124:bench_table_size()] 
++---------------------+----+----------+-----------+---------+-----------------+-----------------+
+|            Algorithm|Size|Iterations|     Scalar|     SIMD|SIMD Relative (%)|SIMD Relative (x)|
++---------------------+----+----------+-----------+---------+-----------------+-----------------+
+|prefix_length unicode|   7|      2500|   42.834µs|   27.5µs|         64.201 %|          1.558 x|
+|prefix_length unicode|   8|      2500|   46.125µs| 20.084µs|         43.543 %|          2.297 x|
+|prefix_length unicode|   9|      2500|    54.75µs| 11.084µs|         20.245 %|          4.940 x|
+|prefix_length unicode|  15|      2500|   83.833µs| 18.417µs|         21.969 %|          4.552 x|
+|prefix_length unicode|  16|      2500|   89.084µs|     12µs|         13.470 %|          7.424 x|
+|prefix_length unicode|  17|      2500|   93.584µs|     12µs|         12.823 %|          7.799 x|
+|prefix_length unicode|  31|      2500|      158µs| 19.334µs|         12.237 %|          8.172 x|
+|prefix_length unicode|  32|      2500|  162.583µs| 12.917µs|          7.945 %|         12.587 x|
+|prefix_length unicode|  33|      2500|  159.584µs|  12.25µs|          7.676 %|         13.027 x|
+|prefix_length unicode|  63|      2500|  290.208µs| 21.875µs|          7.538 %|         13.267 x|
+|prefix_length unicode|  64|      2500|  293.625µs| 15.708µs|          5.350 %|         18.693 x|
+|prefix_length unicode|  65|      2500|  298.708µs|  15.75µs|          5.273 %|         18.966 x|
+|prefix_length unicode|  95|      2500|  451.875µs| 23.542µs|          5.210 %|         19.194 x|
+|prefix_length unicode|  96|      2500|    514.5µs| 17.458µs|          3.393 %|         29.471 x|
+|prefix_length unicode|  97|      2500|  459.583µs|   17.5µs|          3.808 %|         26.262 x|
+|prefix_length unicode| 128|      2500|  630.625µs|  19.25µs|          3.053 %|         32.760 x|
+|prefix_length unicode| 256|      2500| 1.204291ms| 26.042µs|          2.162 %|         46.244 x|
+|prefix_length unicode| 512|      2500| 2.231459ms|  42.75µs|          1.916 %|         52.198 x|
+|prefix_length unicode|1024|      2500|   4.3835ms| 73.584µs|          1.679 %|         59.571 x|
+|prefix_length unicode|4096|      2500|16.193166ms|397.417µs|          2.454 %|         40.746 x|
++---------------------+----+----------+-----------+---------+-----------------+-----------------+
+
+
+Finished 1 test in 46.125ms. The test was successful.
+

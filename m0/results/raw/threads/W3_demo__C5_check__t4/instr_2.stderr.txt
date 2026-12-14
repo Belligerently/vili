@@ -1,0 +1,71 @@
+Total Time                                                                               -    38.043 ms - 100.00%
+initialization                                                                           -     0.204 ms -   0.53%
+init thread pool                                                                         -     0.177 ms -   0.46%
+init universal                                                                           -     0.294 ms -   0.77%
+init asm tables                                                                          -     0.065 ms -   0.17%
+init checker info                                                                        -         0 ms -      0%
+checker info: general                                                                    -     0.018 ms -   0.04%
+init proc queues                                                                         -     0.483 ms -   1.27%
+parse files                                                                              -    12.764 ms -  33.55%
+type check                                                                               -         0 ms -      0%
+map full filepaths to scope                                                              -     0.052 ms -   0.13%
+init worker data                                                                         -     0.000 ms -   0.00%
+check_import_entities - export entities, scan 'when' and 'foreign' blocks, sort packages -     0.740 ms -   1.94%
+check_import_entities - imports                                                          -     0.077 ms -   0.20%
+check_import_entities - resolve 'when' and 'foreign' blocks                              -     0.536 ms -   1.41%
+correct type aliases and add entities from packages                                      -     0.082 ms -   0.21%
+export entities - post                                                                   -     0.025 ms -   0.06%
+add entities from queues                                                                 -     0.003 ms -   0.00%
+check all global entities                                                                -     0.202 ms -   0.53%
+check all global entities - build groups                                                 -     1.210 ms -   3.18%
+check all global entities - check groups                                                 -     6.209 ms -  16.32%
+check file scope directives                                                              -     0.041 ms -   0.10%
+init preload                                                                             -     0.000 ms -   0.00%
+add global untyped expression to queue                                                   -     0.001 ms -   0.00%
+check procedure bodies                                                                   -     8.903 ms -  23.40%
+check foreign import fullpaths                                                           -     0.021 ms -   0.05%
+add entities from procedure bodies                                                       -     0.034 ms -   0.08%
+add basic type information                                                               -     0.003 ms -   0.00%
+check deferred procedures                                                                -     0.007 ms -   0.01%
+check objc context provider procedures                                                   -         0 ms -      0%
+generate global init order graph nodes                                                   -     0.059 ms -   0.15%
+start scope usages and type and inline cycles                                            -     0.018 ms -   0.04%
+start global init order                                                                  -     0.000 ms -   0.00%
+wait for scope usages                                                                    -     0.264 ms -   0.69%
+generate minimum dependency set                                                          -     0.460 ms -   1.20%
+check bodies have all been checked                                                       -     0.043 ms -   0.11%
+check test procedures                                                                    -     0.000 ms -   0.00%
+wait for type and inline cycles                                                          -     0.000 ms -   0.00%
+wait for global init order                                                               -     0.006 ms -   0.01%
+check entry point                                                                        -     0.000 ms -   0.00%
+check unchecked (safety measure)                                                         -     0.315 ms -   0.82%
+check atomics                                                                            -     0.125 ms -   0.32%
+check escapes                                                                            -     4.125 ms -  10.84%
+check unique link names                                                                  -     0.117 ms -   0.30%
+check unique package names                                                               -     0.003 ms -   0.00%
+sanity checks                                                                            -     0.000 ms -   0.00%
+check instrumentation calls                                                              -         0 ms -      0%
+add untyped expression values                                                            -     0.283 ms -   0.74%
+initialize and check for collisions in type info array                                   -     0.045 ms -   0.11%
+sort init and fini procedures                                                            -     0.000 ms -   0.00%
+check intrinsics.__entry_point usage                                                     -     0.000 ms -   0.00%
+collate type info stuff                                                                  -     0.001 ms -   0.00%
+type check finish                                                                        -     0.003 ms -   0.01%
+        0.05 real         0.13 user         0.03 sys
+           156418048  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                9925  page reclaims
+                  62  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   1  voluntary context switches
+                 205  involuntary context switches
+          1398033397  instructions retired
+           547795201  cycles elapsed
+           137839288  peak memory footprint

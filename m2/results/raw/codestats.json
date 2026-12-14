@@ -1,0 +1,602 @@
+{
+ "S3_synth_1k.native": {
+  "insts": 3647,
+  "stack_mem_ops": 1,
+  "funcs": 57,
+  "frame_bytes_median": 64,
+  "frame_bytes_max": 112,
+  "frame_bytes_mean": 86.73684210526316
+ },
+ "S3_synth_1k.native-baseline": {
+  "insts": 12089,
+  "stack_mem_ops": 8181,
+  "funcs": 57,
+  "frame_bytes_median": 112,
+  "frame_bytes_max": 128,
+  "frame_bytes_mean": 118.45614035087719
+ },
+ "S3_synth_1k.cranelift": {
+  "insts": 2937,
+  "stack_mem_ops": 1,
+  "funcs": 57,
+  "frame_bytes_median": 32,
+  "frame_bytes_max": 64,
+  "frame_bytes_mean": 47.719298245614034
+ },
+ "S4_synth_10k.native": {
+  "insts": 36290,
+  "stack_mem_ops": 1,
+  "funcs": 552,
+  "frame_bytes_median": 80.0,
+  "frame_bytes_max": 112,
+  "frame_bytes_mean": 87.8840579710145
+ },
+ "S4_synth_10k.native-baseline": {
+  "insts": 120243,
+  "stack_mem_ops": 81439,
+  "funcs": 552,
+  "frame_bytes_median": 112.0,
+  "frame_bytes_max": 128,
+  "frame_bytes_mean": 119.85507246376811
+ },
+ "S4_synth_10k.cranelift": {
+  "insts": 29134,
+  "stack_mem_ops": 1,
+  "funcs": 552,
+  "frame_bytes_median": 32.0,
+  "frame_bytes_max": 64,
+  "frame_bytes_mean": 47.94202898550725
+ },
+ "S5_synth_100k.native": {
+  "insts": 362956,
+  "stack_mem_ops": 1,
+  "funcs": 5502,
+  "frame_bytes_median": 80.0,
+  "frame_bytes_max": 112,
+  "frame_bytes_mean": 87.98836786623046
+ },
+ "S5_synth_100k.native-baseline": {
+  "insts": 1201818,
+  "stack_mem_ops": 814039,
+  "funcs": 5502,
+  "frame_bytes_median": 112.0,
+  "frame_bytes_max": 128,
+  "frame_bytes_mean": 119.98545983278808
+ },
+ "S5_synth_100k.cranelift": {
+  "insts": 291450,
+  "stack_mem_ops": 1,
+  "funcs": 5502,
+  "frame_bytes_median": 32.0,
+  "frame_bytes_max": 64,
+  "frame_bytes_mean": 47.99418393311523
+ },
+ "arith_10000.native": {
+  "insts": 11015,
+  "stack_mem_ops": 0,
+  "funcs": 57,
+  "frame_bytes_median": 64,
+  "frame_bytes_max": 80,
+  "frame_bytes_mean": 64.28070175438596
+ },
+ "arith_10000.native-baseline": {
+  "insts": 31421,
+  "stack_mem_ops": 20968,
+  "funcs": 57,
+  "frame_bytes_median": 128,
+  "frame_bytes_max": 128,
+  "frame_bytes_mean": 120.14035087719299
+ },
+ "arith_10000.cranelift": {
+  "insts": 14339,
+  "stack_mem_ops": 2,
+  "funcs": 57,
+  "frame_bytes_median": 32,
+  "frame_bytes_max": 32,
+  "frame_bytes_mean": 32
+ },
+ "arith_100000.native": {
+  "insts": 109396,
+  "stack_mem_ops": 0,
+  "funcs": 548,
+  "frame_bytes_median": 64.0,
+  "frame_bytes_max": 80,
+  "frame_bytes_mean": 65.02189781021897
+ },
+ "arith_100000.native-baseline": {
+  "insts": 310684,
+  "stack_mem_ops": 207804,
+  "funcs": 548,
+  "frame_bytes_median": 128.0,
+  "frame_bytes_max": 128,
+  "frame_bytes_mean": 122.62773722627738
+ },
+ "arith_100000.cranelift": {
+  "insts": 143166,
+  "stack_mem_ops": 2,
+  "funcs": 548,
+  "frame_bytes_median": 32.0,
+  "frame_bytes_max": 48,
+  "frame_bytes_mean": 32.262773722627735
+ },
+ "arith_1000000.native": {
+  "insts": 1093901,
+  "stack_mem_ops": 0,
+  "funcs": 5441,
+  "frame_bytes_median": 64,
+  "frame_bytes_max": 80,
+  "frame_bytes_mean": 65.07333210806837
+ },
+ "arith_1000000.native-baseline": {
+  "insts": 3107502,
+  "stack_mem_ops": 2079061,
+  "funcs": 5441,
+  "frame_bytes_median": 128,
+  "frame_bytes_max": 128,
+  "frame_bytes_mean": 122.67450836243337
+ },
+ "arith_1000000.cranelift": {
+  "insts": 1444815,
+  "stack_mem_ops": 2,
+  "funcs": 5441,
+  "frame_bytes_median": 32,
+  "frame_bytes_max": 64,
+  "frame_bytes_mean": 32.249954052563865
+ },
+ "branch_10000.native": {
+  "insts": 11218,
+  "stack_mem_ops": 0,
+  "funcs": 44,
+  "frame_bytes_median": 48.0,
+  "frame_bytes_max": 48,
+  "frame_bytes_mean": 47.63636363636363
+ },
+ "branch_10000.native-baseline": {
+  "insts": 30610,
+  "stack_mem_ops": 17989,
+  "funcs": 44,
+  "frame_bytes_median": 80.0,
+  "frame_bytes_max": 80,
+  "frame_bytes_mean": 79.27272727272727
+ },
+ "branch_10000.cranelift": {
+  "insts": 10293,
+  "stack_mem_ops": 2,
+  "funcs": 44,
+  "frame_bytes_median": 32.0,
+  "frame_bytes_max": 32,
+  "frame_bytes_mean": 32
+ },
+ "branch_100000.native": {
+  "insts": 111066,
+  "stack_mem_ops": 0,
+  "funcs": 423,
+  "frame_bytes_median": 48,
+  "frame_bytes_max": 48,
+  "frame_bytes_mean": 48
+ },
+ "branch_100000.native-baseline": {
+  "insts": 302543,
+  "stack_mem_ops": 177700,
+  "funcs": 423,
+  "frame_bytes_median": 80,
+  "frame_bytes_max": 80,
+  "frame_bytes_mean": 79.92434988179669
+ },
+ "branch_100000.cranelift": {
+  "insts": 101932,
+  "stack_mem_ops": 2,
+  "funcs": 423,
+  "frame_bytes_median": 32,
+  "frame_bytes_max": 48,
+  "frame_bytes_mean": 32.26477541371158
+ },
+ "branch_1000000.native": {
+  "insts": 1111161,
+  "stack_mem_ops": 0,
+  "funcs": 4216,
+  "frame_bytes_median": 48.0,
+  "frame_bytes_max": 48,
+  "frame_bytes_mean": 47.99620493358634
+ },
+ "branch_1000000.native-baseline": {
+  "insts": 3025689,
+  "stack_mem_ops": 1776908,
+  "funcs": 4216,
+  "frame_bytes_median": 80.0,
+  "frame_bytes_max": 80,
+  "frame_bytes_mean": 79.99240986717268
+ },
+ "branch_1000000.cranelift": {
+  "insts": 1019871,
+  "stack_mem_ops": 2,
+  "funcs": 4216,
+  "frame_bytes_median": 32.0,
+  "frame_bytes_max": 64,
+  "frame_bytes_mean": 32.25047438330171
+ },
+ "call_10000.native": {
+  "insts": 23654,
+  "stack_mem_ops": 415,
+  "funcs": 117,
+  "frame_bytes_median": 128,
+  "frame_bytes_max": 128,
+  "frame_bytes_mean": 109.4017094017094
+ },
+ "call_10000.native-baseline": {
+  "insts": 49907,
+  "stack_mem_ops": 28995,
+  "funcs": 117,
+  "frame_bytes_median": 240,
+  "frame_bytes_max": 240,
+  "frame_bytes_mean": 209.23076923076923
+ },
+ "call_10000.cranelift": {
+  "insts": 23324,
+  "stack_mem_ops": 485,
+  "funcs": 117,
+  "frame_bytes_median": 112,
+  "frame_bytes_max": 144,
+  "frame_bytes_mean": 88.06837606837607
+ },
+ "call_100000.native": {
+  "insts": 239146,
+  "stack_mem_ops": 4186,
+  "funcs": 1186,
+  "frame_bytes_median": 128.0,
+  "frame_bytes_max": 128,
+  "frame_bytes_mean": 107.56155143338954
+ },
+ "call_100000.native-baseline": {
+  "insts": 504500,
+  "stack_mem_ops": 293686,
+  "funcs": 1186,
+  "frame_bytes_median": 240.0,
+  "frame_bytes_max": 240,
+  "frame_bytes_mean": 206.56998313659358
+ },
+ "call_100000.cranelift": {
+  "insts": 231455,
+  "stack_mem_ops": 4926,
+  "funcs": 1186,
+  "frame_bytes_median": 112.0,
+  "frame_bytes_max": 144,
+  "frame_bytes_mean": 83.68296795952783
+ },
+ "call_1000000.native": {
+  "insts": 2376211,
+  "stack_mem_ops": 41670,
+  "funcs": 11753,
+  "frame_bytes_median": 128,
+  "frame_bytes_max": 128,
+  "frame_bytes_mean": 108.16370288436995
+ },
+ "call_1000000.native-baseline": {
+  "insts": 5015243,
+  "stack_mem_ops": 2919015,
+  "funcs": 11753,
+  "frame_bytes_median": 240,
+  "frame_bytes_max": 240,
+  "frame_bytes_mean": 207.5915936356675
+ },
+ "call_1000000.cranelift": {
+  "insts": 2303955,
+  "stack_mem_ops": 48678,
+  "funcs": 11753,
+  "frame_bytes_median": 112,
+  "frame_bytes_max": 144,
+  "frame_bytes_mean": 84.9566919084489
+ },
+ "corpus.native": {
+  "insts": 343,
+  "stack_mem_ops": 81,
+  "funcs": 6,
+  "frame_bytes_median": 32.0,
+  "frame_bytes_max": 240,
+  "frame_bytes_mean": 66.66666666666667
+ },
+ "corpus.native-baseline": {
+  "insts": 695,
+  "stack_mem_ops": 448,
+  "funcs": 6,
+  "frame_bytes_median": 64.0,
+  "frame_bytes_max": 304,
+  "frame_bytes_mean": 98.66666666666667
+ },
+ "corpus.cranelift": {
+  "insts": 533,
+  "stack_mem_ops": 26,
+  "funcs": 6,
+  "frame_bytes_median": 32.0,
+  "frame_bytes_max": 144,
+  "frame_bytes_mean": 50.666666666666664
+ },
+ "float_10000.native": {
+  "insts": 9931,
+  "stack_mem_ops": 0,
+  "funcs": 85,
+  "frame_bytes_median": 32,
+  "frame_bytes_max": 48,
+  "frame_bytes_mean": 32.56470588235294
+ },
+ "float_10000.native-baseline": {
+  "insts": 33550,
+  "stack_mem_ops": 23465,
+  "funcs": 85,
+  "frame_bytes_median": 96,
+  "frame_bytes_max": 96,
+  "frame_bytes_mean": 95.05882352941177
+ },
+ "float_10000.cranelift": {
+  "insts": 9124,
+  "stack_mem_ops": 4,
+  "funcs": 85,
+  "frame_bytes_median": 32,
+  "frame_bytes_max": 48,
+  "frame_bytes_mean": 32.188235294117646
+ },
+ "float_100000.native": {
+  "insts": 98785,
+  "stack_mem_ops": 0,
+  "funcs": 832,
+  "frame_bytes_median": 32.0,
+  "frame_bytes_max": 48,
+  "frame_bytes_mean": 32.26923076923077
+ },
+ "float_100000.native-baseline": {
+  "insts": 334340,
+  "stack_mem_ops": 233984,
+  "funcs": 832,
+  "frame_bytes_median": 96.0,
+  "frame_bytes_max": 96,
+  "frame_bytes_mean": 95.6923076923077
+ },
+ "float_100000.cranelift": {
+  "insts": 90628,
+  "stack_mem_ops": 2,
+  "funcs": 832,
+  "frame_bytes_median": 32.0,
+  "frame_bytes_max": 64,
+  "frame_bytes_mean": 32.26923076923077
+ },
+ "float_1000000.native": {
+  "insts": 989352,
+  "stack_mem_ops": 0,
+  "funcs": 8298,
+  "frame_bytes_median": 32.0,
+  "frame_bytes_max": 48,
+  "frame_bytes_mean": 32.24873463485177
+ },
+ "float_1000000.native-baseline": {
+  "insts": 3342807,
+  "stack_mem_ops": 2337757,
+  "funcs": 8298,
+  "frame_bytes_median": 96.0,
+  "frame_bytes_max": 96,
+  "frame_bytes_mean": 95.7474090142203
+ },
+ "float_1000000.cranelift": {
+  "insts": 906316,
+  "stack_mem_ops": 2,
+  "funcs": 8298,
+  "frame_bytes_median": 32.0,
+  "frame_bytes_max": 64,
+  "frame_bytes_mean": 32.24873463485177
+ },
+ "large_10000.native": {
+  "insts": 7446,
+  "stack_mem_ops": 814,
+  "funcs": 3,
+  "frame_bytes_median": 48,
+  "frame_bytes_max": 144,
+  "frame_bytes_mean": 74.66666666666667
+ },
+ "large_10000.native-baseline": {
+  "insts": 27083,
+  "stack_mem_ops": 20647,
+  "funcs": 3,
+  "frame_bytes_median": 80,
+  "frame_bytes_max": 208,
+  "frame_bytes_mean": 112
+ },
+ "large_10000.cranelift": {
+  "insts": 8561,
+  "stack_mem_ops": 4,
+  "funcs": 3,
+  "frame_bytes_median": 32,
+  "frame_bytes_max": 32,
+  "frame_bytes_mean": 32
+ },
+ "large_100000.native": {
+  "insts": 74243,
+  "stack_mem_ops": 8245,
+  "funcs": 7,
+  "frame_bytes_median": 144,
+  "frame_bytes_max": 144,
+  "frame_bytes_mean": 114.28571428571429
+ },
+ "large_100000.native-baseline": {
+  "insts": 269626,
+  "stack_mem_ops": 205920,
+  "funcs": 7,
+  "frame_bytes_median": 208,
+  "frame_bytes_max": 208,
+  "frame_bytes_mean": 166.85714285714286
+ },
+ "large_100000.cranelift": {
+  "insts": 84091,
+  "stack_mem_ops": 4,
+  "funcs": 7,
+  "frame_bytes_median": 48,
+  "frame_bytes_max": 64,
+  "frame_bytes_mean": 50.285714285714285
+ },
+ "large_1000000.native": {
+  "insts": 721698,
+  "stack_mem_ops": 79619,
+  "funcs": 51,
+  "frame_bytes_median": 144,
+  "frame_bytes_max": 144,
+  "frame_bytes_mean": 139.92156862745097
+ },
+ "large_1000000.native-baseline": {
+  "insts": 2632443,
+  "stack_mem_ops": 2011148,
+  "funcs": 51,
+  "frame_bytes_median": 208,
+  "frame_bytes_max": 208,
+  "frame_bytes_mean": 202.35294117647058
+ },
+ "large_1000000.cranelift": {
+  "insts": 816285,
+  "stack_mem_ops": 44,
+  "funcs": 51,
+  "frame_bytes_median": 48,
+  "frame_bytes_max": 80,
+  "frame_bytes_mean": 48.31372549019608
+ },
+ "pressure_10000.native": {
+  "insts": 26151,
+  "stack_mem_ops": 8242,
+  "funcs": 55,
+  "frame_bytes_median": 304,
+  "frame_bytes_max": 448,
+  "frame_bytes_mean": 357.8181818181818
+ },
+ "pressure_10000.native-baseline": {
+  "insts": 43056,
+  "stack_mem_ops": 25982,
+  "funcs": 55,
+  "frame_bytes_median": 464,
+  "frame_bytes_max": 480,
+  "frame_bytes_mean": 450.3272727272727
+ },
+ "pressure_10000.cranelift": {
+  "insts": 19646,
+  "stack_mem_ops": 3018,
+  "funcs": 55,
+  "frame_bytes_median": 240,
+  "frame_bytes_max": 544,
+  "frame_bytes_mean": 372.3636363636364
+ },
+ "pressure_100000.native": {
+  "insts": 259500,
+  "stack_mem_ops": 81973,
+  "funcs": 528,
+  "frame_bytes_median": 304.0,
+  "frame_bytes_max": 448,
+  "frame_bytes_mean": 369.030303030303
+ },
+ "pressure_100000.native-baseline": {
+  "insts": 426849,
+  "stack_mem_ops": 257636,
+  "funcs": 528,
+  "frame_bytes_median": 464.0,
+  "frame_bytes_max": 480,
+  "frame_bytes_mean": 463.7878787878788
+ },
+ "pressure_100000.cranelift": {
+  "insts": 194824,
+  "stack_mem_ops": 29961,
+  "funcs": 528,
+  "frame_bytes_median": 240.0,
+  "frame_bytes_max": 544,
+  "frame_bytes_mean": 384.4848484848485
+ },
+ "pressure_1000000.native": {
+  "insts": 2593078,
+  "stack_mem_ops": 819128,
+  "funcs": 5251,
+  "frame_bytes_median": 304,
+  "frame_bytes_max": 448,
+  "frame_bytes_mean": 370.81546372119595
+ },
+ "pressure_1000000.native-baseline": {
+  "insts": 4265486,
+  "stack_mem_ops": 2574630,
+  "funcs": 5251,
+  "frame_bytes_median": 464,
+  "frame_bytes_max": 480,
+  "frame_bytes_mean": 465.8007998476481
+ },
+ "pressure_1000000.cranelift": {
+  "insts": 1947151,
+  "stack_mem_ops": 299745,
+  "funcs": 5251,
+  "frame_bytes_median": 240,
+  "frame_bytes_max": 544,
+  "frame_bytes_mean": 386.5595124738145
+ },
+ "small_10000.native": {
+  "insts": 19396,
+  "stack_mem_ops": 0,
+  "funcs": 378,
+  "frame_bytes_median": 48.0,
+  "frame_bytes_max": 48,
+  "frame_bytes_mean": 48
+ },
+ "small_10000.native-baseline": {
+  "insts": 45776,
+  "stack_mem_ops": 26781,
+  "funcs": 378,
+  "frame_bytes_median": 96.0,
+  "frame_bytes_max": 96,
+  "frame_bytes_mean": 95.61904761904762
+ },
+ "small_10000.cranelift": {
+  "insts": 17545,
+  "stack_mem_ops": 0,
+  "funcs": 378,
+  "frame_bytes_median": 32.0,
+  "frame_bytes_max": 48,
+  "frame_bytes_mean": 32.2962962962963
+ },
+ "small_100000.native": {
+  "insts": 193543,
+  "stack_mem_ops": 0,
+  "funcs": 3763,
+  "frame_bytes_median": 48,
+  "frame_bytes_max": 48,
+  "frame_bytes_mean": 48
+ },
+ "small_100000.native-baseline": {
+  "insts": 456878,
+  "stack_mem_ops": 267329,
+  "funcs": 3763,
+  "frame_bytes_median": 96,
+  "frame_bytes_max": 96,
+  "frame_bytes_mean": 95.74063247408982
+ },
+ "small_100000.cranelift": {
+  "insts": 175081,
+  "stack_mem_ops": 0,
+  "funcs": 3763,
+  "frame_bytes_median": 32,
+  "frame_bytes_max": 64,
+  "frame_bytes_mean": 32.255115599255916
+ },
+ "small_1000000.native": {
+  "insts": 1935233,
+  "stack_mem_ops": 0,
+  "funcs": 37618,
+  "frame_bytes_median": 48.0,
+  "frame_bytes_max": 48,
+  "frame_bytes_mean": 48
+ },
+ "small_1000000.native-baseline": {
+  "insts": 4568408,
+  "stack_mem_ops": 2673108,
+  "funcs": 37618,
+  "frame_bytes_median": 96.0,
+  "frame_bytes_max": 96,
+  "frame_bytes_mean": 95.752458929236
+ },
+ "small_1000000.cranelift": {
+  "insts": 1750622,
+  "stack_mem_ops": 2,
+  "funcs": 37618,
+  "frame_bytes_median": 32.0,
+  "frame_bytes_max": 64,
+  "frame_bytes_mean": 32.24669041416343
+ }
+}

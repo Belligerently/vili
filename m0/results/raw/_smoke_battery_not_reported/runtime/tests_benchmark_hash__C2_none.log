@@ -1,0 +1,34 @@
+[XXH32 100 zero bytes] 1000 rounds, 100000 bytes processed in 230166 ns
+		4344690.354 rounds/s, 414.342 MiB/s
+
+[XXH32 1 MiB zero bytes] 1000 rounds, 1048576000 bytes processed in 759082041 ns
+		1317.381 rounds/s, 1317.381 MiB/s
+
+[XXH64 100 zero bytes] 1000 rounds, 100000 bytes processed in 229292 ns
+		4361251.156 rounds/s, 415.921 MiB/s
+
+[XXH64 1 MiB zero bytes] 1000 rounds, 1048576000 bytes processed in 1249144209 ns
+		800.548 rounds/s, 800.548 MiB/s
+
+[XXH3_64 100 zero bytes] 1000 rounds, 100000 bytes processed in 319042 ns
+		3134383.561 rounds/s, 298.918 MiB/s
+
+[XXH3_64 1 MiB zero bytes] 1000 rounds, 1048576000 bytes processed in 1736661041 ns
+		575.818 rounds/s, 575.818 MiB/s
+
+[XXH3_128 100 zero bytes] 1000 rounds, 100000 bytes processed in 441041 ns
+		2267362.898 rounds/s, 216.233 MiB/s
+
+[XXH3_128 1 MiB zero bytes] 1000 rounds, 1048576000 bytes processed in 1736270000 ns
+		575.947 rounds/s, 575.947 MiB/s
+
+
+
+--stderr--
+[INFO ] --- [2026-12-13 22:52:44] Starting test runner with 1 thread.
+[INFO ] --- [2026-12-13 22:52:44] The random seed sent to every test is: 6486897178167. Set with -define:ODIN_TEST_RANDOM_SEED=n.
+[INFO ] --- [2026-12-13 22:52:44] Memory tracking is enabled. Tests will log their memory usage if there's an issue.
+[INFO ] --- [2026-12-13 22:52:44] < Final Mem/ Total Mem> <  Peak Mem> (#Free/Alloc) :: [package.test_name]
+
+Finished 1 test in 5.482672s. The test was successful.
+

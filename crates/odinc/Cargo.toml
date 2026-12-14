@@ -1,0 +1,24 @@
+[package]
+name = "odinc"
+description = "Independent Odin compiler (M1 subset): frontend, OIR lowering and driver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["cranelift", "native"]
+# The temporary Cranelift backend is optional: `--no-default-features` builds a compiler
+# that can only check, dump OIR and interpret, proving the backend is removable.
+cranelift = ["dep:codegen_cranelift"]
+# The original AArch64 backend (M2). `--no-default-features --features native` builds a
+# native-only compiler whose dependency graph contains no Cranelift or LLVM.
+native = ["dep:codegen_native"]
+
+[dependencies]
+oir.workspace = true
+codegen_cranelift = { workspace = true, optional = true }
+codegen_native = { workspace = true, optional = true }
+
+[lints]
+workspace = true

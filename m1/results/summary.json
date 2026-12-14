@@ -1,0 +1,2315 @@
+{
+ "note": "M1 subset workloads; unequal functionality, see bench.py docstring",
+ "workloads": {
+  "S1_hello": {
+   "source": "work/m1bench/hello.odin",
+   "nonblank_lines": 8,
+   "build": {
+    "official build -o:none": {
+     "median_s": 0.0859215205,
+     "mean_s": 0.0859961583,
+     "stddev_s": 0.0005233288450646268,
+     "min_s": 0.08530858300000001,
+     "max_s": 0.086740708,
+     "cv": 0.006085490973201145,
+     "user_mean_s": 0.1415091,
+     "system_mean_s": 0.04913729999999999,
+     "peak_rss_median_bytes": 159612928.0,
+     "instructions_median": 886178586.5
+    },
+    "odinc build": {
+     "median_s": 0.031661833,
+     "mean_s": 0.0325495,
+     "stddev_s": 0.0023640995777305996,
+     "min_s": 0.03080975,
+     "max_s": 0.038589375,
+     "cv": 0.07263090301634739,
+     "user_mean_s": 0.039313799999999996,
+     "system_mean_s": 0.0163057,
+     "peak_rss_median_bytes": 40099840.0,
+     "instructions_median": 20747036.0
+    }
+   },
+   "check": {
+    "official check": {
+     "median_s": 0.0202676875,
+     "mean_s": 0.0210104333,
+     "stddev_s": 0.0016387263059746567,
+     "min_s": 0.019938875000000002,
+     "max_s": 0.024271042000000003,
+     "cv": 0.0779958358105188,
+     "user_mean_s": 0.0294216,
+     "system_mean_s": 0.011822299999999999,
+     "peak_rss_median_bytes": 53936128.0,
+     "instructions_median": 303022653.0
+    },
+    "odinc check": {
+     "median_s": 0.00211025,
+     "mean_s": 0.0021419958999999997,
+     "stddev_s": 0.00011496685322730592,
+     "min_s": 0.002058209,
+     "max_s": 0.002450292,
+     "cv": 0.05367276997463251,
+     "user_mean_s": 0.0009565999999999998,
+     "system_mean_s": 0.0006007,
+     "peak_rss_median_bytes": 2539520.0,
+     "instructions_median": 17272554.5
+    }
+   },
+   "resources": {
+    "official_build": {
+     "wall_s": 0.08,
+     "max_rss_bytes": 159907840,
+     "peak_footprint_bytes": 132907776,
+     "instructions_retired": 883209053,
+     "cycles_elapsed": 370203853
+    },
+    "odinc_build": {
+     "wall_s": 0.03,
+     "max_rss_bytes": 40124416,
+     "peak_footprint_bytes": 1442224,
+     "instructions_retired": 22557525,
+     "cycles_elapsed": 8613002
+    },
+    "official_check": {
+     "wall_s": 0.02,
+     "max_rss_bytes": 53985280,
+     "peak_footprint_bytes": 35537544,
+     "instructions_retired": 306607795,
+     "cycles_elapsed": 123901833
+    },
+    "odinc_check": {
+     "wall_s": 0.0,
+     "max_rss_bytes": 2523136,
+     "peak_footprint_bytes": 1327536,
+     "instructions_retired": 18616455,
+     "cycles_elapsed": 6625195
+    }
+   },
+   "odinc_phases": {
+    "startup": {
+     "median_ms": 2.975416,
+     "min_ms": 2.667708,
+     "max_ms": 3.173291,
+     "median_instructions": 18190177
+    },
+    "read": {
+     "median_ms": 0.023292,
+     "min_ms": 0.021541,
+     "max_ms": 0.024,
+     "median_instructions": 160446
+    },
+    "parse": {
+     "median_ms": 0.02025,
+     "min_ms": 0.01775,
+     "max_ms": 0.021334,
+     "median_instructions": 116794
+    },
+    "check": {
+     "median_ms": 0.035959,
+     "min_ms": 0.03275,
+     "max_ms": 0.041375,
+     "median_instructions": 310582
+    },
+    "lower": {
+     "median_ms": 0.006541,
+     "min_ms": 0.005875,
+     "max_ms": 0.007209,
+     "median_instructions": 31275
+    },
+    "verify": {
+     "median_ms": 0.003625,
+     "min_ms": 0.002833,
+     "max_ms": 0.003875,
+     "median_instructions": 16353
+    },
+    "codegen": {
+     "median_ms": 0.186375,
+     "min_ms": 0.181709,
+     "max_ms": 0.187959,
+     "median_instructions": 1015305
+    },
+    "write_object": {
+     "median_ms": 0.098875,
+     "min_ms": 0.091,
+     "max_ms": 0.138291,
+     "median_instructions": 658420
+    },
+    "link": {
+     "median_ms": 30.7105,
+     "min_ms": 29.985458,
+     "max_ms": 30.734708,
+     "median_instructions": 1303683
+    }
+   },
+   "odinc_link_peak_rss_bytes": 40206336,
+   "odinc_peak_rss_bytes": 4030464,
+   "official_phases": {
+    "totals": [
+     {
+      "name": "total_packages",
+      "count": 2
+     },
+     {
+      "name": "total_files",
+      "count": 28
+     },
+     {
+      "name": "total_lines",
+      "count": 11099
+     },
+     {
+      "name": "total_tokens",
+      "count": 77557
+     },
+     {
+      "name": "total_file_size",
+      "count": 355033
+     }
+    ],
+    "timings": [
+     {
+      "name": "Total Time",
+      "millis": 72.176
+     },
+     {
+      "name": "initialization",
+      "millis": 0.167
+     },
+     {
+      "name": "init thread pool",
+      "millis": 0.271
+     },
+     {
+      "name": "init universal",
+      "millis": 0.341
+     },
+     {
+      "name": "init asm tables",
+      "millis": 0.071
+     },
+     {
+      "name": "init checker info",
+      "millis": 0
+     },
+     {
+      "name": "checker info: general",
+      "millis": 0.019
+     },
+     {
+      "name": "init proc queues",
+      "millis": 0.523
+     },
+     {
+      "name": "parse files",
+      "millis": 2.099
+     },
+     {
+      "name": "type check",
+      "millis": 0.0
+     },
+     {
+      "name": "map full filepaths to scope",
+      "millis": 0.009
+     },
+     {
+      "name": "init worker data",
+      "millis": 0.0
+     },
+     {
+      "name": "check_import_entities - export entities, scan 'when' and 'foreign' blocks, sort packages",
+      "millis": 0.083
+     },
+     {
+      "name": "check_import_entities - imports",
+      "millis": 0.039
+     },
+     {
+      "name": "check_import_entities - resolve 'when' and 'foreign' blocks",
+      "millis": 0.127
+     },
+     {
+      "name": "correct type aliases and add entities from packages",
+      "millis": 0.02
+     },
+     {
+      "name": "export entities - post",
+      "millis": 0.01
+     },
+     {
+      "name": "add entities from queues",
+      "millis": 0.001
+     },
+     {
+      "name": "check all global entities",
+      "millis": 0.205
+     },
+     {
+      "name": "check all global entities - build groups",
+      "millis": 0.172
+     },
+     {
+      "name": "check all global entities - check groups",
+      "millis": 0.82
+     },
+     {
+      "name": "check file scope directives",
+      "millis": 0.025
+     },
+     {
+      "name": "init preload",
+      "millis": 0.0
+     },
+     {
+      "name": "add global untyped expression to queue",
+      "millis": 0.0
+     },
+     {
+      "name": "check procedure bodies",
+      "millis": 0.961
+     },
+     {
+      "name": "check foreign import fullpaths",
+      "millis": 0.005
+     },
+     {
+      "name": "add entities from procedure bodies",
+      "millis": 0.012
+     },
+     {
+      "name": "add basic type information",
+      "millis": 0.005
+     },
+     {
+      "name": "check deferred procedures",
+      "millis": 0.0
+     },
+     {
+      "name": "check objc context provider procedures",
+      "millis": 0.0
+     },
+     {
+      "name": "generate global init order graph nodes",
+      "millis": 0.012
+     },
+     {
+      "name": "start scope usages and type and inline cycles",
+      "millis": 0.041
+     },
+     {
+      "name": "start global init order",
+      "millis": 0.009
+     },
+     {
+      "name": "wait for scope usages",
+      "millis": 0.001
+     },
+     {
+      "name": "generate minimum dependency set",
+      "millis": 0.085
+     },
+     {
+      "name": "check bodies have all been checked",
+      "millis": 0.003
+     },
+     {
+      "name": "check test procedures",
+      "millis": 0.001
+     },
+     {
+      "name": "wait for type and inline cycles",
+      "millis": 0.0
+     },
+     {
+      "name": "wait for global init order",
+      "millis": 0.0
+     },
+     {
+      "name": "check entry point",
+      "millis": 0.0
+     },
+     {
+      "name": "check unchecked (safety measure)",
+      "millis": 0.012
+     },
+     {
+      "name": "check atomics",
+      "millis": 0.004
+     },
+     {
+      "name": "check escapes",
+      "millis": 0.569
+     },
+     {
+      "name": "check unique link names",
+      "millis": 0.007
+     },
+     {
+      "name": "check unique package names",
+      "millis": 0.001
+     },
+     {
+      "name": "sanity checks",
+      "millis": 0.0
+     },
+     {
+      "name": "check instrumentation calls",
+      "millis": 0.0
+     },
+     {
+      "name": "add untyped expression values",
+      "millis": 0.051
+     },
+     {
+      "name": "initialize and check for collisions in type info array",
+      "millis": 0.001
+     },
+     {
+      "name": "sort init and fini procedures",
+      "millis": 0.0
+     },
+     {
+      "name": "check intrinsics.__entry_point usage",
+      "millis": 0.0
+     },
+     {
+      "name": "collate type info stuff",
+      "millis": 0.001
+     },
+     {
+      "name": "type check finish",
+      "millis": 0.518
+     },
+     {
+      "name": "LLVM API Code Gen (   44 modules )",
+      "millis": 0.0
+     },
+     {
+      "name": "LLVM Initializtion",
+      "millis": 0.084
+     },
+     {
+      "name": "LLVM Create Target Machine",
+      "millis": 6.959
+     },
+     {
+      "name": "LLVM Global Variables",
+      "millis": 0.043
+     },
+     {
+      "name": "LLVM Runtime Objective-C Names Creation",
+      "millis": 0.016
+     },
+     {
+      "name": "LLVM Runtime Startup Creation (Global Variables & @(init))",
+      "millis": 0.035
+     },
+     {
+      "name": "LLVM Runtime Cleanup Creation & @(fini)",
+      "millis": 0.035
+     },
+     {
+      "name": "LLVM Global Procedures and Types",
+      "millis": 0.321
+     },
+     {
+      "name": "LLVM Procedure Generation",
+      "millis": 0.772
+     },
+     {
+      "name": "LLVM Procedure Generation (queued)",
+      "millis": 0.054
+     },
+     {
+      "name": "Finalize objc names",
+      "millis": 0.005
+     },
+     {
+      "name": "LLVM Add Foreign Library Paths",
+      "millis": 0.0
+     },
+     {
+      "name": "LLVM Verify Procedures",
+      "millis": 0.265
+     },
+     {
+      "name": "LLVM Function Pass",
+      "millis": 0.096
+     },
+     {
+      "name": "LLVM Remove Unused Functions and Globals",
+      "millis": 0.005
+     },
+     {
+      "name": "LLVM Module Pass and Verification",
+      "millis": 0.719
+     },
+     {
+      "name": "LLVM Correct Entity Linkage",
+      "millis": 0.003
+     },
+     {
+      "name": "LLVM Object Generation (19 used modules)",
+      "millis": 9.387
+     },
+     {
+      "name": "ld-link",
+      "millis": 46.039
+     }
+    ]
+   },
+   "binary_bytes": {
+    "official": 92256,
+    "odinc": 33480
+   }
+  },
+  "S2_arith_i8": {
+   "source": "tests/odin/run/001_arith_i8.odin",
+   "nonblank_lines": 45,
+   "build": {
+    "official build -o:none": {
+     "median_s": 0.087430708,
+     "mean_s": 0.08753697070000002,
+     "stddev_s": 0.0013462046042456675,
+     "min_s": 0.08580858300000001,
+     "max_s": 0.09003425000000001,
+     "cv": 0.015378697634617453,
+     "user_mean_s": 0.14801530000000002,
+     "system_mean_s": 0.0505548,
+     "peak_rss_median_bytes": 159940608.0,
+     "instructions_median": 900475156.0
+    },
+    "odinc build": {
+     "median_s": 0.033404521000000006,
+     "mean_s": 0.033346158400000006,
+     "stddev_s": 0.0001930790113124106,
+     "min_s": 0.033006084000000005,
+     "max_s": 0.033569958000000004,
+     "cv": 0.005790142570438055,
+     "user_mean_s": 0.0417578,
+     "system_mean_s": 0.015653099999999996,
+     "peak_rss_median_bytes": 40148992.0,
+     "instructions_median": 28088251.0
+    }
+   },
+   "check": {
+    "official check": {
+     "median_s": 0.020198666,
+     "mean_s": 0.0202660166,
+     "stddev_s": 0.0002325920719716053,
+     "min_s": 0.019995625000000003,
+     "max_s": 0.020777084,
+     "cv": 0.011476950629341008,
+     "user_mean_s": 0.028770799999999996,
+     "system_mean_s": 0.0112759,
+     "peak_rss_median_bytes": 54083584.0,
+     "instructions_median": 303022765.5
+    },
+    "odinc check": {
+     "median_s": 0.0023234375,
+     "mean_s": 0.0023532792,
+     "stddev_s": 0.00010561648933634052,
+     "min_s": 0.00225625,
+     "max_s": 0.002576375,
+     "cv": 0.04488056042663383,
+     "user_mean_s": 0.0010980999999999999,
+     "system_mean_s": 0.0006477999999999998,
+     "peak_rss_median_bytes": 2760704.0,
+     "instructions_median": 18731981.5
+    }
+   },
+   "resources": {
+    "official_build": {
+     "wall_s": 0.08,
+     "max_rss_bytes": 159907840,
+     "peak_footprint_bytes": 132907752,
+     "instructions_retired": 900471139,
+     "cycles_elapsed": 381296607
+    },
+    "odinc_build": {
+     "wall_s": 0.03,
+     "max_rss_bytes": 40091648,
+     "peak_footprint_bytes": 2638280,
+     "instructions_retired": 29638405,
+     "cycles_elapsed": 11355925
+    },
+    "official_check": {
+     "wall_s": 0.02,
+     "max_rss_bytes": 54067200,
+     "peak_footprint_bytes": 35635848,
+     "instructions_retired": 307469107,
+     "cycles_elapsed": 124355410
+    },
+    "odinc_check": {
+     "wall_s": 0.0,
+     "max_rss_bytes": 2768896,
+     "peak_footprint_bytes": 1573296,
+     "instructions_retired": 20021193,
+     "cycles_elapsed": 6704192
+    }
+   },
+   "odinc_phases": {
+    "startup": {
+     "median_ms": 2.912416,
+     "min_ms": 2.436041,
+     "max_ms": 3.09125,
+     "median_instructions": 18189811
+    },
+    "read": {
+     "median_ms": 0.024792,
+     "min_ms": 0.024375,
+     "max_ms": 0.025375,
+     "median_instructions": 175037
+    },
+    "parse": {
+     "median_ms": 0.087291,
+     "min_ms": 0.081334,
+     "max_ms": 0.088666,
+     "median_instructions": 754009
+    },
+    "check": {
+     "median_ms": 0.069375,
+     "min_ms": 0.068375,
+     "max_ms": 0.072625,
+     "median_instructions": 705874
+    },
+    "lower": {
+     "median_ms": 0.028209,
+     "min_ms": 0.027291,
+     "max_ms": 0.02975,
+     "median_instructions": 247300
+    },
+    "verify": {
+     "median_ms": 0.007292,
+     "min_ms": 0.006584,
+     "max_ms": 0.007583,
+     "median_instructions": 43545
+    },
+    "codegen": {
+     "median_ms": 0.730333,
+     "min_ms": 0.722166,
+     "max_ms": 0.815625,
+     "median_instructions": 6931005
+    },
+    "write_object": {
+     "median_ms": 0.103459,
+     "min_ms": 0.0975,
+     "max_ms": 0.145417,
+     "median_instructions": 659503
+    },
+    "link": {
+     "median_ms": 29.567625,
+     "min_ms": 28.960041,
+     "max_ms": 30.435667,
+     "median_instructions": 1298563
+    }
+   },
+   "odinc_link_peak_rss_bytes": 40157184,
+   "odinc_peak_rss_bytes": 5292032,
+   "official_phases": {
+    "totals": [
+     {
+      "name": "total_packages",
+      "count": 2
+     },
+     {
+      "name": "total_files",
+      "count": 28
+     },
+     {
+      "name": "total_lines",
+      "count": 11140
+     },
+     {
+      "name": "total_tokens",
+      "count": 77927
+     },
+     {
+      "name": "total_file_size",
+      "count": 356229
+     }
+    ],
+    "timings": [
+     {
+      "name": "Total Time",
+      "millis": 69.989
+     },
+     {
+      "name": "initialization",
+      "millis": 0.174
+     },
+     {
+      "name": "init thread pool",
+      "millis": 0.337
+     },
+     {
+      "name": "init universal",
+      "millis": 0.342
+     },
+     {
+      "name": "init asm tables",
+      "millis": 0.077
+     },
+     {
+      "name": "init checker info",
+      "millis": 0
+     },
+     {
+      "name": "checker info: general",
+      "millis": 0.019
+     },
+     {
+      "name": "init proc queues",
+      "millis": 0.529
+     },
+     {
+      "name": "parse files",
+      "millis": 2.173
+     },
+     {
+      "name": "type check",
+      "millis": 0.0
+     },
+     {
+      "name": "map full filepaths to scope",
+      "millis": 0.009
+     },
+     {
+      "name": "init worker data",
+      "millis": 0.0
+     },
+     {
+      "name": "check_import_entities - export entities, scan 'when' and 'foreign' blocks, sort packages",
+      "millis": 0.073
+     },
+     {
+      "name": "check_import_entities - imports",
+      "millis": 0.038
+     },
+     {
+      "name": "check_import_entities - resolve 'when' and 'foreign' blocks",
+      "millis": 0.086
+     },
+     {
+      "name": "correct type aliases and add entities from packages",
+      "millis": 0.019
+     },
+     {
+      "name": "export entities - post",
+      "millis": 0.005
+     },
+     {
+      "name": "add entities from queues",
+      "millis": 0.0
+     },
+     {
+      "name": "check all global entities",
+      "millis": 0.197
+     },
+     {
+      "name": "check all global entities - build groups",
+      "millis": 0.151
+     },
+     {
+      "name": "check all global entities - check groups",
+      "millis": 0.667
+     },
+     {
+      "name": "check file scope directives",
+      "millis": 0.023
+     },
+     {
+      "name": "init preload",
+      "millis": 0.0
+     },
+     {
+      "name": "add global untyped expression to queue",
+      "millis": 0.0
+     },
+     {
+      "name": "check procedure bodies",
+      "millis": 0.953
+     },
+     {
+      "name": "check foreign import fullpaths",
+      "millis": 0.005
+     },
+     {
+      "name": "add entities from procedure bodies",
+      "millis": 0.005
+     },
+     {
+      "name": "add basic type information",
+      "millis": 0.006
+     },
+     {
+      "name": "check deferred procedures",
+      "millis": 0.0
+     },
+     {
+      "name": "check objc context provider procedures",
+      "millis": 0.0
+     },
+     {
+      "name": "generate global init order graph nodes",
+      "millis": 0.013
+     },
+     {
+      "name": "start scope usages and type and inline cycles",
+      "millis": 0.042
+     },
+     {
+      "name": "start global init order",
+      "millis": 0.006
+     },
+     {
+      "name": "wait for scope usages",
+      "millis": 0.006
+     },
+     {
+      "name": "generate minimum dependency set",
+      "millis": 0.094
+     },
+     {
+      "name": "check bodies have all been checked",
+      "millis": 0.003
+     },
+     {
+      "name": "check test procedures",
+      "millis": 0.0
+     },
+     {
+      "name": "wait for type and inline cycles",
+      "millis": 0.0
+     },
+     {
+      "name": "wait for global init order",
+      "millis": 0.001
+     },
+     {
+      "name": "check entry point",
+      "millis": 0.0
+     },
+     {
+      "name": "check unchecked (safety measure)",
+      "millis": 0.012
+     },
+     {
+      "name": "check atomics",
+      "millis": 0.005
+     },
+     {
+      "name": "check escapes",
+      "millis": 0.445
+     },
+     {
+      "name": "check unique link names",
+      "millis": 0.006
+     },
+     {
+      "name": "check unique package names",
+      "millis": 0.0
+     },
+     {
+      "name": "sanity checks",
+      "millis": 0.0
+     },
+     {
+      "name": "check instrumentation calls",
+      "millis": 0.0
+     },
+     {
+      "name": "add untyped expression values",
+      "millis": 0.044
+     },
+     {
+      "name": "initialize and check for collisions in type info array",
+      "millis": 0.007
+     },
+     {
+      "name": "sort init and fini procedures",
+      "millis": 0.0
+     },
+     {
+      "name": "check intrinsics.__entry_point usage",
+      "millis": 0.0
+     },
+     {
+      "name": "collate type info stuff",
+      "millis": 0.001
+     },
+     {
+      "name": "type check finish",
+      "millis": 0.478
+     },
+     {
+      "name": "LLVM API Code Gen (   44 modules )",
+      "millis": 0.0
+     },
+     {
+      "name": "LLVM Initializtion",
+      "millis": 0.078
+     },
+     {
+      "name": "LLVM Create Target Machine",
+      "millis": 6.585
+     },
+     {
+      "name": "LLVM Global Variables",
+      "millis": 0.04
+     },
+     {
+      "name": "LLVM Runtime Objective-C Names Creation",
+      "millis": 0.015
+     },
+     {
+      "name": "LLVM Runtime Startup Creation (Global Variables & @(init))",
+      "millis": 0.033
+     },
+     {
+      "name": "LLVM Runtime Cleanup Creation & @(fini)",
+      "millis": 0.036
+     },
+     {
+      "name": "LLVM Global Procedures and Types",
+      "millis": 0.347
+     },
+     {
+      "name": "LLVM Procedure Generation",
+      "millis": 0.801
+     },
+     {
+      "name": "LLVM Procedure Generation (queued)",
+      "millis": 0.056
+     },
+     {
+      "name": "Finalize objc names",
+      "millis": 0.005
+     },
+     {
+      "name": "LLVM Add Foreign Library Paths",
+      "millis": 0.0
+     },
+     {
+      "name": "LLVM Verify Procedures",
+      "millis": 0.265
+     },
+     {
+      "name": "LLVM Function Pass",
+      "millis": 0.115
+     },
+     {
+      "name": "LLVM Remove Unused Functions and Globals",
+      "millis": 0.005
+     },
+     {
+      "name": "LLVM Module Pass and Verification",
+      "millis": 0.589
+     },
+     {
+      "name": "LLVM Correct Entity Linkage",
+      "millis": 0.004
+     },
+     {
+      "name": "LLVM Object Generation (19 used modules)",
+      "millis": 8.915
+     },
+     {
+      "name": "ld-link",
+      "millis": 45.018
+     }
+    ]
+   },
+   "binary_bytes": {
+    "official": 92432,
+    "odinc": 33960
+   }
+  },
+  "S3_synth_1k": {
+   "source": "work/m1bench/S3_synth_1k.odin",
+   "nonblank_lines": 1140,
+   "build": {
+    "official build -o:none": {
+     "median_s": 0.091777521,
+     "mean_s": 0.09153415420000001,
+     "stddev_s": 0.0012063134981170982,
+     "min_s": 0.08989691600000001,
+     "max_s": 0.093133167,
+     "cv": 0.013178834814831316,
+     "user_mean_s": 0.15984359999999997,
+     "system_mean_s": 0.05046329999999999,
+     "peak_rss_median_bytes": 161693696.0,
+     "instructions_median": 1031999995.0
+    },
+    "odinc build": {
+     "median_s": 0.035926229000000004,
+     "mean_s": 0.035889983300000004,
+     "stddev_s": 0.0003704862773764132,
+     "min_s": 0.035404750000000006,
+     "max_s": 0.036459958,
+     "cv": 0.010322832258782721,
+     "user_mean_s": 0.04398719999999999,
+     "system_mean_s": 0.016323999999999998,
+     "peak_rss_median_bytes": 40140800.0,
+     "instructions_median": 77062519.0
+    }
+   },
+   "check": {
+    "official check": {
+     "median_s": 0.0201880205,
+     "mean_s": 0.020192712300000002,
+     "stddev_s": 0.00019539888120801634,
+     "min_s": 0.019949625000000002,
+     "max_s": 0.020485208,
+     "cv": 0.009676703075099838,
+     "user_mean_s": 0.0301528,
+     "system_mean_s": 0.011462099999999998,
+     "peak_rss_median_bytes": 55205888.0,
+     "instructions_median": 313309246.5
+    },
+    "odinc check": {
+     "median_s": 0.003525396,
+     "mean_s": 0.0035426251,
+     "stddev_s": 6.030596634837314e-05,
+     "min_s": 0.0034695000000000004,
+     "max_s": 0.0036512500000000004,
+     "cv": 0.01702296027552369,
+     "user_mean_s": 0.0022245999999999998,
+     "system_mean_s": 0.0007043,
+     "peak_rss_median_bytes": 4489216.0,
+     "instructions_median": 36101446.0
+    }
+   },
+   "resources": {
+    "official_build": {
+     "wall_s": 0.09,
+     "max_rss_bytes": 161546240,
+     "peak_footprint_bytes": 134529768,
+     "instructions_retired": 1028913873,
+     "cycles_elapsed": 414838718
+    },
+    "odinc_build": {
+     "wall_s": 0.03,
+     "max_rss_bytes": 40026112,
+     "peak_footprint_bytes": 4145608,
+     "instructions_retired": 78904497,
+     "cycles_elapsed": 21930904
+    },
+    "official_check": {
+     "wall_s": 0.02,
+     "max_rss_bytes": 55214080,
+     "peak_footprint_bytes": 36766368,
+     "instructions_retired": 318586274,
+     "cycles_elapsed": 130156983
+    },
+    "odinc_check": {
+     "wall_s": 0.0,
+     "max_rss_bytes": 4489216,
+     "peak_footprint_bytes": 3310024,
+     "instructions_retired": 37510342,
+     "cycles_elapsed": 11053063
+    }
+   },
+   "odinc_phases": {
+    "startup": {
+     "median_ms": 2.787,
+     "min_ms": 2.61775,
+     "max_ms": 2.96125,
+     "median_instructions": 18183518
+    },
+    "read": {
+     "median_ms": 0.03675,
+     "min_ms": 0.036209,
+     "max_ms": 0.039834,
+     "median_instructions": 329924
+    },
+    "parse": {
+     "median_ms": 0.70275,
+     "min_ms": 0.685875,
+     "max_ms": 0.716625,
+     "median_instructions": 7854377
+    },
+    "check": {
+     "median_ms": 0.407625,
+     "min_ms": 0.397416,
+     "max_ms": 0.418708,
+     "median_instructions": 6586479
+    },
+    "lower": {
+     "median_ms": 0.181541,
+     "min_ms": 0.172708,
+     "max_ms": 0.18475,
+     "median_instructions": 2750216
+    },
+    "verify": {
+     "median_ms": 0.045083,
+     "min_ms": 0.044125,
+     "max_ms": 0.053458,
+     "median_instructions": 656072
+    },
+    "codegen": {
+     "median_ms": 2.734084,
+     "min_ms": 2.713625,
+     "max_ms": 2.890042,
+     "median_instructions": 39241841
+    },
+    "write_object": {
+     "median_ms": 0.125958,
+     "min_ms": 0.117416,
+     "max_ms": 0.16025,
+     "median_instructions": 883168
+    },
+    "link": {
+     "median_ms": 29.510542,
+     "min_ms": 29.178917,
+     "max_ms": 29.915333,
+     "median_instructions": 1282142
+    }
+   },
+   "odinc_link_peak_rss_bytes": 40091648,
+   "odinc_peak_rss_bytes": 6717440,
+   "official_phases": {
+    "totals": [
+     {
+      "name": "total_packages",
+      "count": 2
+     },
+     {
+      "name": "total_files",
+      "count": 28
+     },
+     {
+      "name": "total_lines",
+      "count": 12286
+     },
+     {
+      "name": "total_tokens",
+      "count": 83527
+     },
+     {
+      "name": "total_file_size",
+      "count": 372555
+     }
+    ],
+    "timings": [
+     {
+      "name": "Total Time",
+      "millis": 76.891
+     },
+     {
+      "name": "initialization",
+      "millis": 0.158
+     },
+     {
+      "name": "init thread pool",
+      "millis": 0.313
+     },
+     {
+      "name": "init universal",
+      "millis": 0.332
+     },
+     {
+      "name": "init asm tables",
+      "millis": 0.07
+     },
+     {
+      "name": "init checker info",
+      "millis": 0
+     },
+     {
+      "name": "checker info: general",
+      "millis": 0.018
+     },
+     {
+      "name": "init proc queues",
+      "millis": 0.553
+     },
+     {
+      "name": "parse files",
+      "millis": 1.753
+     },
+     {
+      "name": "type check",
+      "millis": 0.0
+     },
+     {
+      "name": "map full filepaths to scope",
+      "millis": 0.007
+     },
+     {
+      "name": "init worker data",
+      "millis": 0.0
+     },
+     {
+      "name": "check_import_entities - export entities, scan 'when' and 'foreign' blocks, sort packages",
+      "millis": 0.064
+     },
+     {
+      "name": "check_import_entities - imports",
+      "millis": 0.037
+     },
+     {
+      "name": "check_import_entities - resolve 'when' and 'foreign' blocks",
+      "millis": 0.094
+     },
+     {
+      "name": "correct type aliases and add entities from packages",
+      "millis": 0.022
+     },
+     {
+      "name": "export entities - post",
+      "millis": 0.005
+     },
+     {
+      "name": "add entities from queues",
+      "millis": 0.0
+     },
+     {
+      "name": "check all global entities",
+      "millis": 0.19
+     },
+     {
+      "name": "check all global entities - build groups",
+      "millis": 0.166
+     },
+     {
+      "name": "check all global entities - check groups",
+      "millis": 0.889
+     },
+     {
+      "name": "check file scope directives",
+      "millis": 0.016
+     },
+     {
+      "name": "init preload",
+      "millis": 0.0
+     },
+     {
+      "name": "add global untyped expression to queue",
+      "millis": 0
+     },
+     {
+      "name": "check procedure bodies",
+      "millis": 1.087
+     },
+     {
+      "name": "check foreign import fullpaths",
+      "millis": 0.009
+     },
+     {
+      "name": "add entities from procedure bodies",
+      "millis": 0.004
+     },
+     {
+      "name": "add basic type information",
+      "millis": 0.005
+     },
+     {
+      "name": "check deferred procedures",
+      "millis": 0.001
+     },
+     {
+      "name": "check objc context provider procedures",
+      "millis": 0.0
+     },
+     {
+      "name": "generate global init order graph nodes",
+      "millis": 0.017
+     },
+     {
+      "name": "start scope usages and type and inline cycles",
+      "millis": 0.043
+     },
+     {
+      "name": "start global init order",
+      "millis": 0.01
+     },
+     {
+      "name": "wait for scope usages",
+      "millis": 0.004
+     },
+     {
+      "name": "generate minimum dependency set",
+      "millis": 0.115
+     },
+     {
+      "name": "check bodies have all been checked",
+      "millis": 0.003
+     },
+     {
+      "name": "check test procedures",
+      "millis": 0.001
+     },
+     {
+      "name": "wait for type and inline cycles",
+      "millis": 0.0
+     },
+     {
+      "name": "wait for global init order",
+      "millis": 0.003
+     },
+     {
+      "name": "check entry point",
+      "millis": 0.0
+     },
+     {
+      "name": "check unchecked (safety measure)",
+      "millis": 0.015
+     },
+     {
+      "name": "check atomics",
+      "millis": 0.005
+     },
+     {
+      "name": "check escapes",
+      "millis": 0.516
+     },
+     {
+      "name": "check unique link names",
+      "millis": 0.007
+     },
+     {
+      "name": "check unique package names",
+      "millis": 0.001
+     },
+     {
+      "name": "sanity checks",
+      "millis": 0.0
+     },
+     {
+      "name": "check instrumentation calls",
+      "millis": 0.0
+     },
+     {
+      "name": "add untyped expression values",
+      "millis": 0.058
+     },
+     {
+      "name": "initialize and check for collisions in type info array",
+      "millis": 0.0
+     },
+     {
+      "name": "sort init and fini procedures",
+      "millis": 0.0
+     },
+     {
+      "name": "check intrinsics.__entry_point usage",
+      "millis": 0.0
+     },
+     {
+      "name": "collate type info stuff",
+      "millis": 0.002
+     },
+     {
+      "name": "type check finish",
+      "millis": 0.482
+     },
+     {
+      "name": "LLVM API Code Gen (   42 modules )",
+      "millis": 0.0
+     },
+     {
+      "name": "LLVM Initializtion",
+      "millis": 0.079
+     },
+     {
+      "name": "LLVM Create Target Machine",
+      "millis": 6.396
+     },
+     {
+      "name": "LLVM Global Variables",
+      "millis": 0.044
+     },
+     {
+      "name": "LLVM Runtime Objective-C Names Creation",
+      "millis": 0.018
+     },
+     {
+      "name": "LLVM Runtime Startup Creation (Global Variables & @(init))",
+      "millis": 0.035
+     },
+     {
+      "name": "LLVM Runtime Cleanup Creation & @(fini)",
+      "millis": 0.039
+     },
+     {
+      "name": "LLVM Global Procedures and Types",
+      "millis": 0.327
+     },
+     {
+      "name": "LLVM Procedure Generation",
+      "millis": 1.171
+     },
+     {
+      "name": "LLVM Procedure Generation (queued)",
+      "millis": 0.041
+     },
+     {
+      "name": "Finalize objc names",
+      "millis": 0.005
+     },
+     {
+      "name": "LLVM Add Foreign Library Paths",
+      "millis": 0.001
+     },
+     {
+      "name": "LLVM Verify Procedures",
+      "millis": 0.342
+     },
+     {
+      "name": "LLVM Function Pass",
+      "millis": 0.143
+     },
+     {
+      "name": "LLVM Remove Unused Functions and Globals",
+      "millis": 0.007
+     },
+     {
+      "name": "LLVM Module Pass and Verification",
+      "millis": 0.718
+     },
+     {
+      "name": "LLVM Correct Entity Linkage",
+      "millis": 0.003
+     },
+     {
+      "name": "LLVM Object Generation (19 used modules)",
+      "millis": 15.307
+     },
+     {
+      "name": "ld-link",
+      "millis": 45.103
+     }
+    ]
+   },
+   "binary_bytes": {
+    "official": 110960,
+    "odinc": 35064
+   }
+  },
+  "S4_synth_10k": {
+   "source": "work/m1bench/S4_synth_10k.odin",
+   "nonblank_lines": 11288,
+   "build": {
+    "official build -o:none": {
+     "median_s": 0.1831186455,
+     "mean_s": 0.183373429,
+     "stddev_s": 0.0016746473377978164,
+     "min_s": 0.181661958,
+     "max_s": 0.185816916,
+     "cv": 0.009132442725918686,
+     "user_mean_s": 0.26292069999999995,
+     "system_mean_s": 0.0549372,
+     "peak_rss_median_bytes": 182394880.0,
+     "instructions_median": 2340714333.5
+    },
+    "odinc build": {
+     "median_s": 0.068166667,
+     "mean_s": 0.06825112520000001,
+     "stddev_s": 0.0005424474430963181,
+     "min_s": 0.06748920900000001,
+     "max_s": 0.069137708,
+     "cv": 0.007947816852934728,
+     "user_mean_s": 0.07505760000000002,
+     "system_mean_s": 0.017841299999999997,
+     "peak_rss_median_bytes": 40386560.0,
+     "instructions_median": 569639011.0
+    }
+   },
+   "check": {
+    "official check": {
+     "median_s": 0.024786958,
+     "mean_s": 0.024820345800000004,
+     "stddev_s": 0.00032166992772571533,
+     "min_s": 0.024373209,
+     "max_s": 0.0254845,
+     "cv": 0.01295992933852337,
+     "user_mean_s": 0.0459717,
+     "system_mean_s": 0.014113999999999998,
+     "peak_rss_median_bytes": 65445888.0,
+     "instructions_median": 417450874.0
+    },
+    "odinc check": {
+     "median_s": 0.0151939375,
+     "mean_s": 0.015226616500000002,
+     "stddev_s": 0.0001345844824976738,
+     "min_s": 0.015010500000000001,
+     "max_s": 0.015459667000000002,
+     "cv": 0.008838764836408258,
+     "user_mean_s": 0.013006899999999998,
+     "system_mean_s": 0.0014787,
+     "peak_rss_median_bytes": 17457152.0,
+     "instructions_median": 200450340.5
+    }
+   },
+   "resources": {
+    "official_build": {
+     "wall_s": 0.18,
+     "max_rss_bytes": 182730752,
+     "peak_footprint_bytes": 155747072,
+     "instructions_retired": 2335255525,
+     "cycles_elapsed": 764667827
+    },
+    "odinc_build": {
+     "wall_s": 0.06,
+     "max_rss_bytes": 40566784,
+     "peak_footprint_bytes": 17367496,
+     "instructions_retired": 571604096,
+     "cycles_elapsed": 128228257
+    },
+    "official_check": {
+     "wall_s": 0.02,
+     "max_rss_bytes": 65421312,
+     "peak_footprint_bytes": 47039160,
+     "instructions_retired": 424763364,
+     "cycles_elapsed": 177515190
+    },
+    "odinc_check": {
+     "wall_s": 0.01,
+     "max_rss_bytes": 17432576,
+     "peak_footprint_bytes": 16253384,
+     "instructions_retired": 201819796,
+     "cycles_elapsed": 50954839
+    }
+   },
+   "odinc_phases": {
+    "startup": {
+     "median_ms": 2.943291,
+     "min_ms": 2.802333,
+     "max_ms": 2.973083,
+     "median_instructions": 18202615
+    },
+    "read": {
+     "median_ms": 0.126375,
+     "min_ms": 0.122375,
+     "max_ms": 0.127583,
+     "median_instructions": 1586801
+    },
+    "parse": {
+     "median_ms": 6.441625,
+     "min_ms": 6.414542,
+     "max_ms": 6.495,
+     "median_instructions": 75248544
+    },
+    "check": {
+     "median_ms": 3.667625,
+     "min_ms": 3.598541,
+     "max_ms": 3.707125,
+     "median_instructions": 62491699
+    },
+    "lower": {
+     "median_ms": 1.627667,
+     "min_ms": 1.613125,
+     "max_ms": 1.716375,
+     "median_instructions": 26245705
+    },
+    "verify": {
+     "median_ms": 0.397125,
+     "min_ms": 0.3905,
+     "max_ms": 0.404833,
+     "median_instructions": 6281968
+    },
+    "codegen": {
+     "median_ms": 22.942667,
+     "min_ms": 22.847917,
+     "max_ms": 23.083583,
+     "median_instructions": 375680111
+    },
+    "write_object": {
+     "median_ms": 0.167417,
+     "min_ms": 0.155916,
+     "max_ms": 0.234583,
+     "median_instructions": 881603
+    },
+    "link": {
+     "median_ms": 30.178042,
+     "min_ms": 29.786625,
+     "max_ms": 30.36075,
+     "median_instructions": 1263933
+    }
+   },
+   "odinc_link_peak_rss_bytes": 40583168,
+   "odinc_peak_rss_bytes": 19988480,
+   "official_phases": {
+    "totals": [
+     {
+      "name": "total_packages",
+      "count": 2
+     },
+     {
+      "name": "total_files",
+      "count": 28
+     },
+     {
+      "name": "total_lines",
+      "count": 22929
+     },
+     {
+      "name": "total_tokens",
+      "count": 136987
+     },
+     {
+      "name": "total_file_size",
+      "count": 530454
+     }
+    ],
+    "timings": [
+     {
+      "name": "Total Time",
+      "millis": 165.201
+     },
+     {
+      "name": "initialization",
+      "millis": 0.16
+     },
+     {
+      "name": "init thread pool",
+      "millis": 0.339
+     },
+     {
+      "name": "init universal",
+      "millis": 0.329
+     },
+     {
+      "name": "init asm tables",
+      "millis": 0.071
+     },
+     {
+      "name": "init checker info",
+      "millis": 0
+     },
+     {
+      "name": "checker info: general",
+      "millis": 0.018
+     },
+     {
+      "name": "init proc queues",
+      "millis": 0.541
+     },
+     {
+      "name": "parse files",
+      "millis": 4.055
+     },
+     {
+      "name": "type check",
+      "millis": 0
+     },
+     {
+      "name": "map full filepaths to scope",
+      "millis": 0.008
+     },
+     {
+      "name": "init worker data",
+      "millis": 0.0
+     },
+     {
+      "name": "check_import_entities - export entities, scan 'when' and 'foreign' blocks, sort packages",
+      "millis": 0.083
+     },
+     {
+      "name": "check_import_entities - imports",
+      "millis": 0.046
+     },
+     {
+      "name": "check_import_entities - resolve 'when' and 'foreign' blocks",
+      "millis": 0.093
+     },
+     {
+      "name": "correct type aliases and add entities from packages",
+      "millis": 0.025
+     },
+     {
+      "name": "export entities - post",
+      "millis": 0.005
+     },
+     {
+      "name": "add entities from queues",
+      "millis": 0.002
+     },
+     {
+      "name": "check all global entities",
+      "millis": 0.196
+     },
+     {
+      "name": "check all global entities - build groups",
+      "millis": 0.228
+     },
+     {
+      "name": "check all global entities - check groups",
+      "millis": 1.058
+     },
+     {
+      "name": "check file scope directives",
+      "millis": 0.041
+     },
+     {
+      "name": "init preload",
+      "millis": 0.0
+     },
+     {
+      "name": "add global untyped expression to queue",
+      "millis": 0.0
+     },
+     {
+      "name": "check procedure bodies",
+      "millis": 2.094
+     },
+     {
+      "name": "check foreign import fullpaths",
+      "millis": 0.009
+     },
+     {
+      "name": "add entities from procedure bodies",
+      "millis": 0.008
+     },
+     {
+      "name": "add basic type information",
+      "millis": 0.006
+     },
+     {
+      "name": "check deferred procedures",
+      "millis": 0.0
+     },
+     {
+      "name": "check objc context provider procedures",
+      "millis": 0.0
+     },
+     {
+      "name": "generate global init order graph nodes",
+      "millis": 0.037
+     },
+     {
+      "name": "start scope usages and type and inline cycles",
+      "millis": 0.039
+     },
+     {
+      "name": "start global init order",
+      "millis": 0.004
+     },
+     {
+      "name": "wait for scope usages",
+      "millis": 0.016
+     },
+     {
+      "name": "generate minimum dependency set",
+      "millis": 0.182
+     },
+     {
+      "name": "check bodies have all been checked",
+      "millis": 0.007
+     },
+     {
+      "name": "check test procedures",
+      "millis": 0.0
+     },
+     {
+      "name": "wait for type and inline cycles",
+      "millis": 0.0
+     },
+     {
+      "name": "wait for global init order",
+      "millis": 0.0
+     },
+     {
+      "name": "check entry point",
+      "millis": 0.0
+     },
+     {
+      "name": "check unchecked (safety measure)",
+      "millis": 0.047
+     },
+     {
+      "name": "check atomics",
+      "millis": 0.005
+     },
+     {
+      "name": "check escapes",
+      "millis": 0.984
+     },
+     {
+      "name": "check unique link names",
+      "millis": 0.006
+     },
+     {
+      "name": "check unique package names",
+      "millis": 0.001
+     },
+     {
+      "name": "sanity checks",
+      "millis": 0.0
+     },
+     {
+      "name": "check instrumentation calls",
+      "millis": 0.0
+     },
+     {
+      "name": "add untyped expression values",
+      "millis": 0.055
+     },
+     {
+      "name": "initialize and check for collisions in type info array",
+      "millis": 0.0
+     },
+     {
+      "name": "sort init and fini procedures",
+      "millis": 0.0
+     },
+     {
+      "name": "check intrinsics.__entry_point usage",
+      "millis": 0.0
+     },
+     {
+      "name": "collate type info stuff",
+      "millis": 0.001
+     },
+     {
+      "name": "type check finish",
+      "millis": 0.397
+     },
+     {
+      "name": "LLVM API Code Gen (   34 modules )",
+      "millis": 0.0
+     },
+     {
+      "name": "LLVM Initializtion",
+      "millis": 0.071
+     },
+     {
+      "name": "LLVM Create Target Machine",
+      "millis": 5.163
+     },
+     {
+      "name": "LLVM Global Variables",
+      "millis": 0.057
+     },
+     {
+      "name": "LLVM Runtime Objective-C Names Creation",
+      "millis": 0.018
+     },
+     {
+      "name": "LLVM Runtime Startup Creation (Global Variables & @(init))",
+      "millis": 0.033
+     },
+     {
+      "name": "LLVM Runtime Cleanup Creation & @(fini)",
+      "millis": 0.037
+     },
+     {
+      "name": "LLVM Global Procedures and Types",
+      "millis": 0.886
+     },
+     {
+      "name": "LLVM Procedure Generation",
+      "millis": 7.801
+     },
+     {
+      "name": "LLVM Procedure Generation (queued)",
+      "millis": 0.046
+     },
+     {
+      "name": "Finalize objc names",
+      "millis": 0.007
+     },
+     {
+      "name": "LLVM Add Foreign Library Paths",
+      "millis": 0.0
+     },
+     {
+      "name": "LLVM Verify Procedures",
+      "millis": 2.361
+     },
+     {
+      "name": "LLVM Function Pass",
+      "millis": 0.695
+     },
+     {
+      "name": "LLVM Remove Unused Functions and Globals",
+      "millis": 0.013
+     },
+     {
+      "name": "LLVM Module Pass and Verification",
+      "millis": 2.903
+     },
+     {
+      "name": "LLVM Correct Entity Linkage",
+      "millis": 0.004
+     },
+     {
+      "name": "LLVM Object Generation (19 used modules)",
+      "millis": 89.327
+     },
+     {
+      "name": "ld-link",
+      "millis": 44.543
+     }
+    ]
+   },
+   "binary_bytes": {
+    "official": 346032,
+    "odinc": 165592
+   }
+  },
+  "S5_synth_100k": {
+   "source": "work/m1bench/S5_synth_100k.odin",
+   "nonblank_lines": 112763,
+   "build": {
+    "official build -o:none": {
+     "median_s": 1.123451791,
+     "mean_s": 1.1234926416,
+     "stddev_s": 0.00511254634428839,
+     "min_s": 1.116145459,
+     "max_s": 1.130580208,
+     "cv": 0.00455058284761657,
+     "user_mean_s": 1.3018766,
+     "system_mean_s": 0.09392059999999999,
+     "peak_rss_median_bytes": 415727616.0,
+     "instructions_median": 15567863908.0
+    },
+    "odinc build": {
+     "median_s": 0.384643083,
+     "mean_s": 0.385335575,
+     "stddev_s": 0.0019455623687246624,
+     "min_s": 0.383729417,
+     "max_s": 0.388707,
+     "cv": 0.005049007916605319,
+     "user_mean_s": 0.3836458,
+     "system_mean_s": 0.029693999999999998,
+     "peak_rss_median_bytes": 148848640.0,
+     "instructions_median": 5522170281.0
+    }
+   },
+   "check": {
+    "official check": {
+     "median_s": 0.0795165,
+     "mean_s": 0.0790255084,
+     "stddev_s": 0.0009577396599213672,
+     "min_s": 0.07737933400000001,
+     "max_s": 0.079673042,
+     "cv": 0.01211937359610036,
+     "user_mean_s": 0.20753879999999997,
+     "system_mean_s": 0.036659,
+     "peak_rss_median_bytes": 168148992.0,
+     "instructions_median": 1441277671.0
+    },
+    "odinc check": {
+     "median_s": 0.137762417,
+     "mean_s": 0.13776485,
+     "stddev_s": 0.0003234536841202972,
+     "min_s": 0.13735887500000002,
+     "max_s": 0.138122417,
+     "cv": 0.0023478680092948036,
+     "user_mean_s": 0.123329,
+     "system_mean_s": 0.012833999999999998,
+     "peak_rss_median_bytes": 148815872.0,
+     "instructions_median": 1875976088.0
+    }
+   },
+   "resources": {
+    "official_build": {
+     "wall_s": 1.17,
+     "max_rss_bytes": 415875072,
+     "peak_footprint_bytes": 388957072,
+     "instructions_retired": 15571507257,
+     "cycles_elapsed": 4327939165
+    },
+    "odinc_build": {
+     "wall_s": 0.43,
+     "max_rss_bytes": 148897792,
+     "peak_footprint_bytes": 147800640,
+     "instructions_retired": 5522002873,
+     "cycles_elapsed": 1263072206
+    },
+    "official_check": {
+     "wall_s": 0.09,
+     "max_rss_bytes": 168378368,
+     "peak_footprint_bytes": 150012648,
+     "instructions_retired": 1462469022,
+     "cycles_elapsed": 744657645
+    },
+    "odinc_check": {
+     "wall_s": 0.13,
+     "max_rss_bytes": 148799488,
+     "peak_footprint_bytes": 147685928,
+     "instructions_retired": 1864958008,
+     "cycles_elapsed": 460383655
+    }
+   },
+   "odinc_phases": {
+    "startup": {
+     "median_ms": 3.205125,
+     "min_ms": 2.946291,
+     "max_ms": 3.379291,
+     "median_instructions": 18475274
+    },
+    "read": {
+     "median_ms": 0.949083,
+     "min_ms": 0.917917,
+     "max_ms": 1.022792,
+     "median_instructions": 13899484
+    },
+    "parse": {
+     "median_ms": 64.729417,
+     "min_ms": 64.422542,
+     "max_ms": 66.576833,
+     "median_instructions": 749865068
+    },
+    "check": {
+     "median_ms": 37.883833,
+     "min_ms": 36.746625,
+     "max_ms": 37.967584,
+     "median_instructions": 631004770
+    },
+    "lower": {
+     "median_ms": 17.546917,
+     "min_ms": 17.328041,
+     "max_ms": 18.452625,
+     "median_instructions": 261257803
+    },
+    "verify": {
+     "median_ms": 4.078583,
+     "min_ms": 4.016292,
+     "max_ms": 4.444041,
+     "median_instructions": 62903660
+    },
+    "codegen": {
+     "median_ms": 232.193625,
+     "min_ms": 229.243625,
+     "max_ms": 233.584208,
+     "median_instructions": 3764424490
+    },
+    "write_object": {
+     "median_ms": 0.383917,
+     "min_ms": 0.310167,
+     "max_ms": 0.4165,
+     "median_instructions": 1584103
+    },
+    "link": {
+     "median_ms": 32.397666,
+     "min_ms": 31.2065,
+     "max_ms": 32.817583,
+     "median_instructions": 1286667
+    }
+   },
+   "odinc_link_peak_rss_bytes": 44351488,
+   "odinc_peak_rss_bytes": 148848640,
+   "official_phases": {
+    "totals": [
+     {
+      "name": "total_packages",
+      "count": 2
+     },
+     {
+      "name": "total_files",
+      "count": 28
+     },
+     {
+      "name": "total_lines",
+      "count": 129354
+     },
+     {
+      "name": "total_tokens",
+      "count": 671587
+     },
+     {
+      "name": "total_file_size",
+      "count": 2124205
+     }
+    ],
+    "timings": [
+     {
+      "name": "Total Time",
+      "millis": 1206.811
+     },
+     {
+      "name": "initialization",
+      "millis": 0.163
+     },
+     {
+      "name": "init thread pool",
+      "millis": 0.302
+     },
+     {
+      "name": "init universal",
+      "millis": 0.329
+     },
+     {
+      "name": "init asm tables",
+      "millis": 0.072
+     },
+     {
+      "name": "init checker info",
+      "millis": 0.0
+     },
+     {
+      "name": "checker info: general",
+      "millis": 0.018
+     },
+     {
+      "name": "init proc queues",
+      "millis": 0.486
+     },
+     {
+      "name": "parse files",
+      "millis": 34.545
+     },
+     {
+      "name": "type check",
+      "millis": 0.0
+     },
+     {
+      "name": "map full filepaths to scope",
+      "millis": 0.025
+     },
+     {
+      "name": "init worker data",
+      "millis": 0.0
+     },
+     {
+      "name": "check_import_entities - export entities, scan 'when' and 'foreign' blocks, sort packages",
+      "millis": 0.483
+     },
+     {
+      "name": "check_import_entities - imports",
+      "millis": 0.04
+     },
+     {
+      "name": "check_import_entities - resolve 'when' and 'foreign' blocks",
+      "millis": 0.182
+     },
+     {
+      "name": "correct type aliases and add entities from packages",
+      "millis": 0.032
+     },
+     {
+      "name": "export entities - post",
+      "millis": 0.004
+     },
+     {
+      "name": "add entities from queues",
+      "millis": 0.007
+     },
+     {
+      "name": "check all global entities",
+      "millis": 0.217
+     },
+     {
+      "name": "check all global entities - build groups",
+      "millis": 0.99
+     },
+     {
+      "name": "check all global entities - check groups",
+      "millis": 5.173
+     },
+     {
+      "name": "check file scope directives",
+      "millis": 0.028
+     },
+     {
+      "name": "init preload",
+      "millis": 0.0
+     },
+     {
+      "name": "add global untyped expression to queue",
+      "millis": 0.0
+     },
+     {
+      "name": "check procedure bodies",
+      "millis": 12.955
+     },
+     {
+      "name": "check foreign import fullpaths",
+      "millis": 0.009
+     },
+     {
+      "name": "add entities from procedure bodies",
+      "millis": 0.029
+     },
+     {
+      "name": "add basic type information",
+      "millis": 0.006
+     },
+     {
+      "name": "check deferred procedures",
+      "millis": 0.002
+     },
+     {
+      "name": "check objc context provider procedures",
+      "millis": 0.0
+     },
+     {
+      "name": "generate global init order graph nodes",
+      "millis": 0.251
+     },
+     {
+      "name": "start scope usages and type and inline cycles",
+      "millis": 0.058
+     },
+     {
+      "name": "start global init order",
+      "millis": 0.005
+     },
+     {
+      "name": "wait for scope usages",
+      "millis": 0.587
+     },
+     {
+      "name": "generate minimum dependency set",
+      "millis": 1.461
+     },
+     {
+      "name": "check bodies have all been checked",
+      "millis": 0.066
+     },
+     {
+      "name": "check test procedures",
+      "millis": 0.0
+     },
+     {
+      "name": "wait for type and inline cycles",
+      "millis": 0.0
+     },
+     {
+      "name": "wait for global init order",
+      "millis": 0.0
+     },
+     {
+      "name": "check entry point",
+      "millis": 0.0
+     },
+     {
+      "name": "check unchecked (safety measure)",
+      "millis": 0.543
+     },
+     {
+      "name": "check atomics",
+      "millis": 0.007
+     },
+     {
+      "name": "check escapes",
+      "millis": 5.547
+     },
+     {
+      "name": "check unique link names",
+      "millis": 0.008
+     },
+     {
+      "name": "check unique package names",
+      "millis": 0.001
+     },
+     {
+      "name": "sanity checks",
+      "millis": 0.0
+     },
+     {
+      "name": "check instrumentation calls",
+      "millis": 0.0
+     },
+     {
+      "name": "add untyped expression values",
+      "millis": 0.123
+     },
+     {
+      "name": "initialize and check for collisions in type info array",
+      "millis": 0.0
+     },
+     {
+      "name": "sort init and fini procedures",
+      "millis": 0.0
+     },
+     {
+      "name": "check intrinsics.__entry_point usage",
+      "millis": 0.0
+     },
+     {
+      "name": "collate type info stuff",
+      "millis": 0.001
+     },
+     {
+      "name": "type check finish",
+      "millis": 1.208
+     },
+     {
+      "name": "LLVM API Code Gen (   31 modules )",
+      "millis": 0.0
+     },
+     {
+      "name": "LLVM Initializtion",
+      "millis": 0.091
+     },
+     {
+      "name": "LLVM Create Target Machine",
+      "millis": 4.883
+     },
+     {
+      "name": "LLVM Global Variables",
+      "millis": 0.297
+     },
+     {
+      "name": "LLVM Runtime Objective-C Names Creation",
+      "millis": 0.016
+     },
+     {
+      "name": "LLVM Runtime Startup Creation (Global Variables & @(init))",
+      "millis": 0.034
+     },
+     {
+      "name": "LLVM Runtime Cleanup Creation & @(fini)",
+      "millis": 0.042
+     },
+     {
+      "name": "LLVM Global Procedures and Types",
+      "millis": 8.213
+     },
+     {
+      "name": "LLVM Procedure Generation",
+      "millis": 77.19
+     },
+     {
+      "name": "LLVM Procedure Generation (queued)",
+      "millis": 0.042
+     },
+     {
+      "name": "Finalize objc names",
+      "millis": 0.007
+     },
+     {
+      "name": "LLVM Add Foreign Library Paths",
+      "millis": 0.0
+     },
+     {
+      "name": "LLVM Verify Procedures",
+      "millis": 23.392
+     },
+     {
+      "name": "LLVM Function Pass",
+      "millis": 10.132
+     },
+     {
+      "name": "LLVM Remove Unused Functions and Globals",
+      "millis": 0.051
+     },
+     {
+      "name": "LLVM Module Pass and Verification",
+      "millis": 25.31
+     },
+     {
+      "name": "LLVM Correct Entity Linkage",
+      "millis": 0.009
+     },
+     {
+      "name": "LLVM Object Generation (17 used modules)",
+      "millis": 939.756
+     },
+     {
+      "name": "ld-link",
+      "millis": 51.345
+     }
+    ]
+   },
+   "binary_bytes": {
+    "official": 2623424,
+    "odinc": 1376536
+   }
+  }
+ }
+}

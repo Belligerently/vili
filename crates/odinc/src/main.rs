@@ -1,0 +1,224 @@
+//! `odinc` command-line driver.
+//!
+//! ```text
+//! odinc check  FILE.odin
+//! odinc interp FILE.odin            run through the OIR interpreter
+//! odinc build  FILE.odin [-o EXE] [--backend NAME] [--emit-oir PATH|-] [--timings PATH] [--keep-obj]
+//! odinc --version
+//! odinc --backends                  list the code generators compiled into this binary
+//! ```
+//! `--backend` selects the code generator explicitly; a backend that is not compiled in is
+//! an error, never a fallback. The default is `DEFAULT_BACKEND` if compiled in.
+//! Compile errors go to stderr as `path(line:col) Error: [category] message`, exit 1.
+
+use odinc::{Timer, sys};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::time::Instant;
+
+fn usage() -> ExitCode {
+    eprintln!("usage: odinc (check|interp|build) FILE.odin [-o EXE] [--backend NAME] [--emit-oir PATH|-] [--timings PATH] [--keep-obj]");
+    ExitCode::from(2)
+}
+
+struct Opts {
+    cmd: String,
+    input: PathBuf,
+    output: Option<PathBuf>,
+    emit_oir: Option<String>,
+    timings: Option<PathBuf>,
+    keep_obj: bool,
+    backend: String,
+}
+
+fn parse_args() -> Option<Opts> {
+    let mut args = std::env::args().skip(1);
+    let cmd = args.next()?;
+    if cmd == "--version" {
+        println!("odinc {} (subset mode; backends: {})", env!("CARGO_PKG_VERSION"), BACKENDS.join(", "));
+        std::process::exit(0);
+    }
+    if cmd == "--backends" {
+        for b in BACKENDS {
+            println!("{b}");
+        }
+        std::process::exit(0);
+    }
+    let mut o = Opts { cmd, input: PathBuf::new(), output: None, emit_oir: None, timings: None, keep_obj: false, backend: DEFAULT_BACKEND.into() };
+    let mut input = None;
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "-o" => o.output = Some(args.next()?.into()),
+            "--emit-oir" => o.emit_oir = Some(args.next()?),
+            "--timings" => o.timings = Some(args.next()?.into()),
+            "--keep-obj" => o.keep_obj = true,
+            "--backend" => o.backend = args.next()?,
+            s if s.starts_with('-') => return None,
+            s => input = Some(PathBuf::from(s)),
+        }
+    }
+    o.input = input?;
+    Some(o)
+}
+
+/// Code generators compiled into this binary.
+const BACKENDS: &[&str] = &[
+    #[cfg(feature = "cranelift")]
+    "cranelift",
+    #[cfg(feature = "native")]
+    "native",
+    #[cfg(feature = "native")]
+    "native-baseline",
+];
+/// The default backend is unchanged until Gate B decides otherwise: Cranelift when compiled
+/// in, otherwise the native backend.
+const DEFAULT_BACKEND: &str = if cfg!(feature = "cranelift") { "cranelift" } else { "native" };
+
+fn main() -> ExitCode {
+    let startup_ns = sys::ns_since_process_start();
+    let startup_instr = sys::usage().instructions;
+    let wall = Instant::now();
+    // The recursive passes are bounded by the parser's nesting limits; this stack size
+    // keeps those bounds safe even in unoptimized builds.
+    std::thread::Builder::new()
+        .stack_size(odinc::FRONTEND_STACK)
+        .spawn(move || driver(startup_ns, startup_instr, wall))
+        .expect("spawn compiler thread")
+        .join()
+        .unwrap_or(ExitCode::from(101))
+}
+
+fn driver(startup_ns: u64, startup_instr: u64, wall: Instant) -> ExitCode {
+    let Some(o) = parse_args() else { return usage() };
+    let mut t = Timer::new();
+    let fe = match odinc::frontend(&o.input, &mut t) {
+        Ok(fe) => fe,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return ExitCode::from(1);
+        }
+    };
+    if let Some(dest) = &o.emit_oir {
+        let text = oir::print::module_str(&fe.module);
+        if dest == "-" {
+            print!("{text}");
+        } else if let Err(e) = std::fs::write(dest, text) {
+            eprintln!("odinc: cannot write {dest}: {e}");
+            return ExitCode::from(1);
+        }
+    }
+    match o.cmd.as_str() {
+        "check" => ExitCode::SUCCESS,
+        "interp" => interp(&fe.module),
+        "build" => {
+            let r = build(&o, &fe, &mut t);
+            let total_ns = wall.elapsed().as_nanos() as u64 + startup_ns;
+            if let (Some(path), Ok(link_rss)) = (&o.timings, &r) {
+                let json = timings_json(&o.backend, &o.input, startup_ns, startup_instr, &t, total_ns, *link_rss);
+                if let Err(e) = std::fs::write(path, json) {
+                    eprintln!("odinc: cannot write {}: {e}", path.display());
+                    return ExitCode::from(1);
+                }
+            }
+            match r {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(msg) => {
+                    eprintln!("{msg}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        _ => usage(),
+    }
+}
+
+fn interp(m: &oir::verify::Verified) -> ExitCode {
+    // The interpreter recurses on the Rust stack once per OIR call (bounded by MAX_DEPTH).
+    let outcome = std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(oir::interp::INTERP_STACK)
+            .spawn_scoped(s, || {
+                let mut it = oir::interp::Interpreter::new(m, odinc::host::LibcHost);
+                it.run_main(odinc::lower::ENTRY)
+            })
+            .expect("spawn interpreter thread")
+            .join()
+            .expect("interpreter thread panicked")
+    });
+    match outcome {
+        Ok(oir::interp::Outcome::Exit(code)) => sys::c_exit(code),
+        // A compiled program dies with SIGTRAP and loses buffered output; do the same.
+        Ok(oir::interp::Outcome::Trap(_)) => sys::trap_now(),
+        Err(e) => {
+            sys::c_flush_stdout();
+            eprintln!("odinc: interpreter limitation: {e}");
+            ExitCode::from(125)
+        }
+    }
+}
+
+fn codegen(backend: &str, m: &oir::verify::Verified) -> Result<Vec<u8>, String> {
+    match backend {
+        #[cfg(feature = "cranelift")]
+        "cranelift" => codegen_cranelift::compile(m),
+        #[cfg(feature = "native")]
+        "native" => codegen_native::compile(m, codegen_native::Mode::Fast),
+        #[cfg(feature = "native")]
+        "native-baseline" => codegen_native::compile(m, codegen_native::Mode::Baseline),
+        _ => {
+            let _ = m;
+            Err(format!(
+                "odinc: backend '{backend}' is not available in this build (available: {}); use 'check' or 'interp' to run without a backend",
+                if BACKENDS.is_empty() { "none".to_string() } else { BACKENDS.join(", ") }
+            ))
+        }
+    }
+}
+
+/// Returns the peak RSS of the linker process.
+fn build(o: &Opts, fe: &odinc::Frontend, t: &mut Timer) -> Result<u64, String> {
+    let exe = o.output.clone().unwrap_or_else(|| o.input.with_extension(""));
+    // `<exe>.o`, unless that would overwrite an object named by `foreign import` (e.g. building
+    // `-o foo.x` next to `foo.o`): then `<exe>.odinc.o`.
+    let mut obj = exe.with_extension("o");
+    let same = |a: &Path, b: &Path| a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y);
+    if fe.foreign_objects.iter().any(|f| same(f, &obj)) {
+        obj = PathBuf::from(format!("{}.odinc.o", exe.display()));
+    }
+    let bytes = codegen(&o.backend, &fe.module)?;
+    t.lap("codegen");
+    std::fs::write(&obj, bytes).map_err(|e| format!("odinc: cannot write {}: {e}", obj.display()))?;
+    t.lap("write_object");
+    let mut cmd = Command::new("clang");
+    cmd.arg("-arch").arg("arm64").arg(&obj);
+    for f in &fe.foreign_objects {
+        cmd.arg(f);
+    }
+    cmd.arg("-o").arg(&exe);
+    let status = cmd.status().map_err(|e| format!("odinc: cannot run clang: {e}"))?;
+    t.lap("link");
+    if !status.success() {
+        return Err(format!("odinc: linking failed ({status})"));
+    }
+    if !o.keep_obj {
+        let _ = std::fs::remove_file(&obj);
+    }
+    Ok(sys::peak_rss(false))
+}
+
+fn timings_json(o_backend: &str, input: &Path, startup_ns: u64, startup_instr: u64, t: &Timer, total_ns: u64, link_rss: u64) -> String {
+    let mut s = String::from("{\n");
+    s += &format!("  \"input\": {:?},\n", input.display().to_string());
+    s += &format!("  \"backend\": {:?},\n", o_backend);
+    s += "  \"phases\": [\n";
+    s += &format!("    {{\"name\": \"startup\", \"ns\": {startup_ns}, \"instructions\": {startup_instr}}}");
+    for p in &t.phases {
+        s += &format!(",\n    {{\"name\": {:?}, \"ns\": {}, \"instructions\": {}}}", p.name, p.ns, p.instructions);
+    }
+    s += "\n  ],\n";
+    s += &format!("  \"total_ns\": {total_ns},\n");
+    s += &format!("  \"peak_rss_bytes\": {},\n", sys::peak_rss(true));
+    s += &format!("  \"link_peak_rss_bytes\": {link_rss}\n");
+    s += "}\n";
+    s
+}

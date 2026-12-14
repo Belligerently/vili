@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["crates/oir", "crates/odinc", "crates/codegen_cranelift", "crates/codegen_native", "crates/difftest"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+# License intentionally unset: project license is deferred (decision D5). See docs/PROVENANCE.md.
+
+[workspace.lints.rust]
+# Unsafe code is denied everywhere; the few FFI call sites opt in locally with a documented justification.
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+
+[workspace.dependencies]
+oir = { path = "crates/oir" }
+odinc = { path = "crates/odinc" }
+codegen_cranelift = { path = "crates/codegen_cranelift" }
+codegen_native = { path = "crates/codegen_native" }
+# Temporary prototyping backend (decision D2a). Exact pins so builds are reproducible.
+cranelift-codegen = "=0.138.1"
+cranelift-frontend = "=0.138.1"
+cranelift-module = "=0.138.1"
+cranelift-object = "=0.138.1"
+target-lexicon = "0.13"
+
+[profile.release]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+# Third-party code (Cranelift) is optimized even in dev builds so tests stay fast.
+opt-level = 2

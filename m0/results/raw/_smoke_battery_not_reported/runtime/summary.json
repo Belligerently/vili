@@ -1,0 +1,136 @@
+{
+  "W7a_syn10k": {
+    "configs": {
+      "C1_none_debug": {
+        "no_arg": "checksum=ecd39de941296a6d steps=1181 acc=3da5f0d1bd63fecf",
+        "with_arg": "checksum=539362191ab61118 steps=1181 acc=a53fc606a4708383",
+        "generated_proc_symbols": 620,
+        "fold_instantiations": 20
+      },
+      "C2_none": {
+        "no_arg": "checksum=ecd39de941296a6d steps=1181 acc=3da5f0d1bd63fecf",
+        "with_arg": "checksum=539362191ab61118 steps=1181 acc=a53fc606a4708383",
+        "generated_proc_symbols": 620,
+        "fold_instantiations": 20,
+        "runtime_median_s": 0.001928479,
+        "runtime_cv": 0.08220190533886852
+      },
+      "C3_minimal": {
+        "no_arg": "checksum=ecd39de941296a6d steps=1181 acc=3da5f0d1bd63fecf",
+        "with_arg": "checksum=539362191ab61118 steps=1181 acc=a53fc606a4708383",
+        "generated_proc_symbols": 620,
+        "fold_instantiations": 20
+      },
+      "C4_speed": {
+        "no_arg": "checksum=ecd39de941296a6d steps=1181 acc=3da5f0d1bd63fecf",
+        "with_arg": "checksum=539362191ab61118 steps=1181 acc=a53fc606a4708383",
+        "generated_proc_symbols": 221,
+        "fold_instantiations": 0,
+        "runtime_median_s": 0.00159525,
+        "runtime_cv": 0.03381232000723574
+      }
+    },
+    "manifest": {
+      "packages": 20,
+      "procs_per_package": 30,
+      "seed": 20261213,
+      "generated_procs": 620,
+      "generated_lines": 9089,
+      "edit_hooks": {
+        "e3": "p0000/p0000.odin EDIT_E3 (leaf body)",
+        "e4": "p0000/p0000.odin EDIT_E4 (exported signature)",
+        "e5": "common/common.odin EDIT_E5 (widely imported constant)"
+      }
+    },
+    "checksums_agree_across_configs": true,
+    "checksum_changes_with_input": true,
+    "all_generated_procs_present_at_o_none": true
+  },
+  "W7b_syn100k": {
+    "configs": {
+      "C1_none_debug": {
+        "no_arg": "checksum=9db4177bf2ba6170 steps=12735 acc=904c33359fb8b928",
+        "with_arg": "checksum=a447d3e5b3ac710c steps=12735 acc=3fcf0b305498a8f0",
+        "generated_proc_symbols": 6500,
+        "fold_instantiations": 100
+      },
+      "C2_none": {
+        "no_arg": "checksum=9db4177bf2ba6170 steps=12735 acc=904c33359fb8b928",
+        "with_arg": "checksum=a447d3e5b3ac710c steps=12735 acc=3fcf0b305498a8f0",
+        "generated_proc_symbols": 6500,
+        "fold_instantiations": 100,
+        "runtime_median_s": 0.0027315205,
+        "runtime_cv": 0.054542037345837
+      },
+      "C3_minimal": {
+        "no_arg": "checksum=9db4177bf2ba6170 steps=12735 acc=904c33359fb8b928",
+        "with_arg": "checksum=a447d3e5b3ac710c steps=12735 acc=3fcf0b305498a8f0",
+        "generated_proc_symbols": 6500,
+        "fold_instantiations": 100
+      },
+      "C4_speed": {
+        "no_arg": "checksum=9db4177bf2ba6170 steps=12735 acc=904c33359fb8b928",
+        "with_arg": "checksum=a447d3e5b3ac710c steps=12735 acc=3fcf0b305498a8f0",
+        "generated_proc_symbols": 2393,
+        "fold_instantiations": 0,
+        "runtime_median_s": 0.0019546875,
+        "runtime_cv": 0.040615320924556775
+      }
+    },
+    "manifest": {
+      "packages": 100,
+      "procs_per_package": 64,
+      "seed": 20261213,
+      "generated_procs": 6500,
+      "generated_lines": 94583,
+      "edit_hooks": {
+        "e3": "p0000/p0000.odin EDIT_E3 (leaf body)",
+        "e4": "p0000/p0000.odin EDIT_E4 (exported signature)",
+        "e5": "common/common.odin EDIT_E5 (widely imported constant)"
+      }
+    },
+    "checksums_agree_across_configs": true,
+    "checksum_changes_with_input": true,
+    "all_generated_procs_present_at_o_none": true
+  },
+  "tests_benchmark_bytes__C2_none": {
+    "returncode": 0,
+    "median_s": 3.608753417,
+    "cv": 0.008906362188944953
+  },
+  "tests_benchmark_bytes__C4_speed": {
+    "returncode": 0,
+    "median_s": 0.8339759160000001,
+    "cv": 0.0006675414857358741
+  },
+  "tests_benchmark_hash__C2_none": {
+    "returncode": 0,
+    "median_s": 5.492807584,
+    "cv": 0.0011046653493227696
+  },
+  "tests_benchmark_hash__C4_speed": {
+    "returncode": 0,
+    "median_s": 0.44990429200000004,
+    "cv": 0.0006614265484714393
+  },
+  "tests_benchmark_strings__C2_none": {
+    "returncode": 0,
+    "median_s": 0.343842916,
+    "cv": 0.007916597229814666
+  },
+  "tests_benchmark_strings__C4_speed": {
+    "returncode": 0,
+    "median_s": 0.041858167,
+    "cv": 0.0022463769830571474
+  },
+  "tests_benchmark_runtime__C2_none": {
+    "returncode": 0,
+    "median_s": 2.581688625,
+    "cv": 0.0003886997314641635
+  },
+  "tests_benchmark_runtime__C4_speed": {
+    "returncode": 0,
+    "median_s": 0.683287709,
+    "cv": 0.0013875029508505542
+  }
+}

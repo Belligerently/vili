@@ -1,0 +1,201 @@
+Total Time                                                                               -  3762.901 ms - 100.00%
+initialization                                                                           -     0.266 ms -   0.00%
+init thread pool                                                                         -     0.057 ms -   0.00%
+init universal                                                                           -     0.307 ms -   0.00%
+init asm tables                                                                          -     0.073 ms -   0.00%
+init checker info                                                                        -     0.000 ms -   0.00%
+checker info: general                                                                    -     0.015 ms -   0.00%
+init proc queues                                                                         -     0.489 ms -   0.01%
+parse files                                                                              -    43.311 ms -   1.15%
+type check                                                                               -     0.000 ms -   0.00%
+map full filepaths to scope                                                              -     0.096 ms -   0.00%
+init worker data                                                                         -     0.000 ms -   0.00%
+check_import_entities - export entities, scan 'when' and 'foreign' blocks, sort packages -     1.356 ms -   0.03%
+check_import_entities - imports                                                          -     0.164 ms -   0.00%
+check_import_entities - resolve 'when' and 'foreign' blocks                              -     0.736 ms -   0.01%
+correct type aliases and add entities from packages                                      -     0.087 ms -   0.00%
+export entities - post                                                                   -     0.024 ms -   0.00%
+add entities from queues                                                                 -     0.003 ms -   0.00%
+check all global entities                                                                -     0.196 ms -   0.00%
+check all global entities - build groups                                                 -     3.145 ms -   0.08%
+check all global entities - check groups                                                 -    26.598 ms -   0.70%
+check file scope directives                                                              -     0.059 ms -   0.00%
+init preload                                                                             -     0.000 ms -   0.00%
+add global untyped expression to queue                                                   -     0.000 ms -   0.00%
+check procedure bodies                                                                   -    46.545 ms -   1.23%
+check foreign import fullpaths                                                           -     0.028 ms -   0.00%
+add entities from procedure bodies                                                       -     0.057 ms -   0.00%
+add basic type information                                                               -     0.003 ms -   0.00%
+check deferred procedures                                                                -     0.011 ms -   0.00%
+check objc context provider procedures                                                   -     0.000 ms -   0.00%
+generate global init order graph nodes                                                   -     0.392 ms -   0.01%
+start scope usages and type and inline cycles                                            -     0.013 ms -   0.00%
+start global init order                                                                  -     0.000 ms -   0.00%
+wait for scope usages                                                                    -     1.667 ms -   0.04%
+generate minimum dependency set                                                          -     2.500 ms -   0.06%
+check bodies have all been checked                                                       -     0.097 ms -   0.00%
+check test procedures                                                                    -     0.000 ms -   0.00%
+wait for type and inline cycles                                                          -     0.000 ms -   0.00%
+wait for global init order                                                               -     0.128 ms -   0.00%
+check entry point                                                                        -     0.001 ms -   0.00%
+check unchecked (safety measure)                                                         -     0.724 ms -   0.01%
+check atomics                                                                            -     0.154 ms -   0.00%
+check escapes                                                                            -    58.542 ms -   1.55%
+check unique link names                                                                  -     0.120 ms -   0.00%
+check unique package names                                                               -     0.005 ms -   0.00%
+sanity checks                                                                            -     0.000 ms -   0.00%
+check instrumentation calls                                                              -     0.000 ms -   0.00%
+add untyped expression values                                                            -     1.118 ms -   0.02%
+initialize and check for collisions in type info array                                   -     0.103 ms -   0.00%
+sort init and fini procedures                                                            -     0.001 ms -   0.00%
+check intrinsics.__entry_point usage                                                     -     0.000 ms -   0.00%
+collate type info stuff                                                                  -     0.000 ms -   0.00%
+type check finish                                                                        -     4.695 ms -   0.12%
+LLVM API Code Gen (  138 modules )                                                       -     0.000 ms -   0.00%
+LLVM Initializtion                                                                       -     0.084 ms -   0.00%
+LLVM Create Target Machine                                                               -    21.113 ms -   0.56%
+LLVM Global Variables                                                                    -     0.365 ms -   0.00%
+LLVM Runtime Objective-C Names Creation                                                  -     0.003 ms -   0.00%
+LLVM Runtime Startup Creation (Global Variables & @(init))                               -     0.106 ms -   0.00%
+LLVM Runtime Cleanup Creation & @(fini)                                                  -     0.073 ms -   0.00%
+LLVM Global Procedures and Types                                                         -    31.835 ms -   0.84%
+LLVM Procedure Generation                                                                -   220.823 ms -   5.86%
+LLVM Procedure Generation (queued)                                                       -     0.014 ms -   0.00%
+Finalize objc names                                                                      -     0.005 ms -   0.00%
+LLVM Debug Types Modules                                                                 -     8.411 ms -   0.22%
+LLVM Debug Info Complete Types and Finalize                                              -     0.349 ms -   0.00%
+LLVM Add Foreign Library Paths                                                           -     0.007 ms -   0.00%
+LLVM Verify Procedures                                                                   -     0.006 ms -   0.00%
+LLVM Function Pass                                                                       -    16.576 ms -   0.44%
+LLVM Remove Unused Functions and Globals                                                 -     0.305 ms -   0.00%
+LLVM Module Pass and Verification                                                        -    90.366 ms -   2.40%
+LLVM Correct Entity Linkage                                                              -     0.035 ms -   0.00%
+LLVM Object Generation (109 used modules)                                                -     1.317 ms -   0.03%
+LLVM Generate Object: bin-builtin$debug_types$4-11fa79c30.o                              -     1.240 ms -   0.03%
+LLVM Generate Object: bin-strconv-zmij-11fa67b40.o                                       -    22.228 ms -   0.59%
+LLVM Generate Object: bin-runtime-print-11fa5b4e0.o                                      -    29.718 ms -   0.78%
+LLVM Generate Object: bin-math-11fa69970.o                                               -     2.485 ms -   0.06%
+LLVM Generate Object: bin-utf8-11fa68c80.o                                               -     4.298 ms -   0.11%
+LLVM Generate Object: bin-strconv_decimal-11fa6b350.o                                    -     4.888 ms -   0.12%
+LLVM Generate Object: bin-runtime-default_temp_allocator_arena-11fa57cd0.o               -     7.799 ms -   0.20%
+LLVM Generate Object: bin-math_big-11fa71ad0.o                                           -    20.990 ms -   0.55%
+LLVM Generate Object: bin-runtime-random_generator_chacha8_simd128-11fa5cec0.o           -     4.314 ms -   0.11%
+LLVM Generate Object: bin-sync-11fa65020.o                                               -     4.022 ms -   0.10%
+LLVM Generate Object: bin-mem_virtual-11fa700f0.o                                        -    14.515 ms -   0.38%
+LLVM Generate Object: bin-unicode-inrange-11fa68830.o                                    -     4.152 ms -   0.11%
+LLVM Generate Object: bin-runtime-error_checks-11fa596b0.o                               -     7.950 ms -   0.21%
+LLVM Generate Object: bin-odin_tokenizer-11fa6e2c0.o                                     -    17.059 ms -   0.45%
+LLVM Generate Object: bin-encoding_endian-11fa72c10.o                                    -     1.105 ms -   0.02%
+LLVM Generate Object: bin-runtime-internal_i128-11fa5a7f0.o                              -     5.585 ms -   0.14%
+LLVM Generate Object: bin-libc-11fa665b0.o                                               -     0.787 ms -   0.02%
+LLVM Generate Object: bin-slice-hodgepodge_sort$5-11fa76cc0.o                            -    31.453 ms -   0.83%
+LLVM Generate Object: bin-runtime-core_builtin$2-11fa752e0.o                             -    31.978 ms -   0.84%
+LLVM Generate Object: bin-slice-hodgepodge_sort$7-11fa77560.o                            -    28.143 ms -   0.74%
+LLVM Generate Object: bin-filepath-11fa6d5d0.o                                           -     6.619 ms -   0.17%
+LLVM Generate Object: bin-runtime-default_temporary_allocator-11fa58120.o                -     2.001 ms -   0.05%
+LLVM Generate Object: bin-odin_format-11fa73d50.o                                        -     2.425 ms -   0.06%
+LLVM Generate Object: bin-hash-11fa734b0.o                                               -     0.750 ms -   0.01%
+LLVM Generate Object: bin-io-11fa66a00.o                                                 -    15.661 ms -   0.41%
+LLVM Generate Object: bin-main-11fa5dbb0.o                                               -     4.607 ms -   0.12%
+LLVM Generate Object: bin-fmt-fmt_os-11fa5e8a0.o                                         -     1.261 ms -   0.03%
+LLVM Generate Object: bin-encoding_json-marshal-11fa6eb60.o                              -    71.914 ms -   1.91%
+LLVM Generate Object: bin-bufio-11fa69520.o                                              -     2.834 ms -   0.07%
+LLVM Generate Object: bin-common-11fa5fe30.o                                             -    24.379 ms -   0.64%
+LLVM Generate Object: bin-slice-hodgepodge_sort$4-11fa76870.o                            -    30.269 ms -   0.80%
+LLVM Generate Object: bin-runtime-heap_allocator_unix-11fa59f50.o                        -     0.879 ms -   0.02%
+LLVM Generate Object: bin-slice-hodgepodge_sort$1-11fa75b80.o                            -    31.069 ms -   0.82%
+LLVM Generate Object: bin-server-documents-11fa620b0.o                                   -    68.237 ms -   1.81%
+LLVM Generate Object: bin-server-workspace-11fa63ee0.o                                   -     6.003 ms -   0.15%
+LLVM Generate Object: bin-runtime-dynamic_array_internal-11fa589c0.o                     -     2.223 ms -   0.05%
+LLVM Generate Object: bin-builtin$debug_types$5-11fa7a080.o                              -     1.175 ms -   0.03%
+LLVM Generate Object: bin-runtime-random_generator_chacha8-11fa5c620.o                   -     2.571 ms -   0.06%
+LLVM Generate Object: bin-encoding_json-unparse-11fa6f400.o                              -     1.942 ms -   0.05%
+LLVM Generate Object: bin-slice-hodgepodge_sort$6-11fa77110.o                            -    28.774 ms -   0.76%
+LLVM Generate Object: bin-kqueue-11fa6fca0.o                                             -     0.973 ms -   0.02%
+LLVM Generate Object: bin-odin_ast-11fa6da20.o                                           -    51.981 ms -   1.38%
+LLVM Generate Object: bin-time-11fa64780.o                                               -     3.162 ms -   0.08%
+LLVM Generate Object: bin-runtime-os_specific_darwin-11fa5b090.o                         -     0.903 ms -   0.02%
+LLVM Generate Object: bin-slashpath-11fa71f20.o                                          -     7.494 ms -   0.19%
+LLVM Generate Object: bin-odin_parser-file_tags-11fa727c0.o                              -   133.042 ms -   3.53%
+LLVM Generate Object: bin-encoding_json-tokenizer$3-11fa78af0.o                          -    13.921 ms -   0.36%
+LLVM Generate Object: bin-thread-11fa5f9e0.o                                             -     4.753 ms -   0.12%
+LLVM Generate Object: bin-os-11fa5f590.o                                                 -   116.246 ms -   3.08%
+LLVM Generate Object: bin-bytes-11fa6aab0.o                                              -     4.081 ms -   0.10%
+LLVM Generate Object: bin-server-hover-11fa62500.o                                       -    90.556 ms -   2.40%
+LLVM Generate Object: bin-odin_tool_format-11fa70540.o                                   -     2.503 ms -   0.06%
+LLVM Generate Object: bin-builtin$debug_types$8-11fa7ad70.o                              -     0.765 ms -   0.02%
+LLVM Generate Object: bin-runtime-core-11fa56740.o                                       -     2.335 ms -   0.06%
+LLVM Generate Object: bin-slice-hodgepodge_sort$2-11fa75fd0.o                            -    30.323 ms -   0.80%
+LLVM Generate Object: bin-mem-11fa5f140.o                                                -    26.975 ms -   0.71%
+LLVM Generate Object: bin-math_bits-11fa69dc0.o                                          -     1.087 ms -   0.02%
+LLVM Generate Object: bin-encoding_json-tokenizer$2-11fa786a0.o                          -    17.453 ms -   0.46%
+LLVM Generate Object: bin-slice-hodgepodge_sort-11fa6c490.o                              -     2.037 ms -   0.05%
+LLVM Generate Object: bin-runtime-default_allocators_nil-11fa57880.o                     -     0.944 ms -   0.02%
+LLVM Generate Object: bin-reflect-11fa6a210.o                                            -    53.283 ms -   1.41%
+LLVM Generate Object: bin-server-action-11fa606d0.o                                      -   232.670 ms -   6.18%
+LLVM Generate Object: bin-log-11fa5ecf0.o                                                -     3.140 ms -   0.08%
+LLVM Generate Object: bin-fmt-doc-11fa5e450.o                                            -    81.298 ms -   2.16%
+LLVM Generate Object: bin-container_queue-11fa6de70.o                                    -     2.970 ms -   0.07%
+LLVM Generate Object: bin-runtime-thread_management-11fa5d310.o                          -     0.977 ms -   0.02%
+LLVM Generate Object: bin-runtime-core_builtin-11fa56b90.o                               -     8.904 ms -   0.23%
+LLVM Generate Object: bin-server-ast-11fa60b20.o                                         -    69.770 ms -   1.85%
+LLVM Generate Object: bin-server-builtins-11fa60f70.o                                    -    80.064 ms -   2.12%
+LLVM Generate Object: bin-runtime-internal-11fa5a3a0.o                                   -    13.592 ms -   0.36%
+LLVM Generate Object: bin-builtin$debug_types$6-11fa7a4d0.o                              -     1.164 ms -   0.03%
+LLVM Generate Object: bin-builtin$debug_types$3-11fa797e0.o                              -     0.795 ms -   0.02%
+LLVM Generate Object: bin-utf16-11fa690d0.o                                              -     2.382 ms -   0.06%
+LLVM Generate Object: bin-runtime-os_specific-11fa5ac40.o                                -     0.822 ms -   0.02%
+LLVM Generate Object: bin-server-definition-11fa61c60.o                                  -    80.564 ms -   2.14%
+LLVM Generate Object: bin-runtime-udivmod128-11fa5d760.o                                 -     2.523 ms -   0.06%
+LLVM Generate Object: bin-server-collector-11fa613c0.o                                   -    54.078 ms -   1.43%
+LLVM Generate Object: bin-runtime-entry_unix-11fa59260.o                                 -     1.107 ms -   0.02%
+LLVM Generate Object: bin-server-completion-11fa61810.o                                  -   116.008 ms -   3.08%
+LLVM Generate Object: bin-terminal-11fa6b7a0.o                                           -     3.971 ms -   0.10%
+LLVM Generate Object: bin-slice-hodgepodge_sort$8-11fa779b0.o                            -    30.808 ms -   0.81%
+LLVM Generate Object: bin-encoding_base64-11fa71680.o                                    -     8.361 ms -   0.22%
+LLVM Generate Object: bin-server-lens-11fa62950.o                                        -    62.813 ms -   1.66%
+LLVM Generate Object: bin-runtime-core_builtin$3-11fa75730.o                             -    31.806 ms -   0.84%
+LLVM Generate Object: bin-runtime-heap_allocator-11fa59b00.o                             -     2.867 ms -   0.07%
+LLVM Generate Object: bin-encoding_json-tokenizer$1-11fa78250.o                          -    18.682 ms -   0.49%
+LLVM Generate Object: bin-builtin$debug_types$1-11fa78f40.o                              -     1.168 ms -   0.03%
+LLVM Generate Object: bin-strconv-deprecated-11fa672a0.o                                 -     4.979 ms -   0.13%
+LLVM Generate Object: bin-encoding_cbor-unmarshal-11fa71230.o                            -    69.192 ms -   1.83%
+LLVM Generate Object: bin-server-memory_index-11fa62da0.o                                -    46.984 ms -   1.24%
+LLVM Generate Object: bin-slice-hodgepodge_sort$3-11fa76420.o                            -    33.353 ms -   0.88%
+LLVM Generate Object: bin-builtin-11fa53c50.o                                            -    23.297 ms -   0.61%
+LLVM Generate Object: bin-runtime-procs-11fa5b930.o                                      -     0.732 ms -   0.01%
+LLVM Generate Object: bin-encoding_json-tokenizer-11fa6efb0.o                            -   103.580 ms -   2.75%
+LLVM Generate Object: bin-posix-11fa66160.o                                              -     2.306 ms -   0.06%
+LLVM Generate Object: bin-strings-11fa6a660.o                                            -    32.803 ms -   0.87%
+LLVM Generate Object: bin-odin_printer-document-11fa745f0.o                              -   169.900 ms -   4.51%
+LLVM Generate Object: bin-encoding_cbor-cbor-11fa70de0.o                                 -   126.691 ms -   3.36%
+LLVM Generate Object: bin-server-snippets-11fa63a90.o                                    -    61.614 ms -   1.63%
+LLVM Generate Object: bin-runtime-dynamic_map_internal-11fa58e10.o                       -    12.204 ms -   0.32%
+LLVM Generate Object: bin-unicode-doc-11fa683e0.o                                        -     3.608 ms -   0.09%
+LLVM Generate Object: bin-server-reader-11fa631f0.o                                      -    99.709 ms -   2.64%
+LLVM Generate Object: bin-runtime-core_builtin$1-11fa74e90.o                             -    30.601 ms -   0.81%
+LLVM Generate Object: bin-slice-hodgepodge_sort$9-11fa77e00.o                            -    33.344 ms -   0.88%
+LLVM Generate Object: bin-builtin$debug_types$2-11fa79390.o                              -     1.115 ms -   0.02%
+LLVM Generate Object: bin-slice-map-11fa6c8e0.o                                          -     6.450 ms -   0.17%
+LLVM Generate Object: bin-server-response-11fa63640.o                                    -    64.109 ms -   1.70%
+LLVM Generate Object: bin-strconv-generic_float-11fa676f0.o                              -    59.687 ms -   1.58%
+LLVM Generate Object: bin-builtin$debug_types$7-11fa7a920.o                              -     1.192 ms -   0.03%
+ld-link                                                                                  -   161.256 ms -   4.28%
+        3.78 real         3.78 user         0.16 sys
+           690274304  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               55523  page reclaims
+                 228  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                  12  voluntary context switches
+                 461  involuntary context switches
+         44021320845  instructions retired
+         12659293315  cycles elapsed
+           661750816  peak memory footprint

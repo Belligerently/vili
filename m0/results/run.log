@@ -1,0 +1,527 @@
+[18:04:19] wrote m0/env/env.json
+=== 2026-12-13 18:04:19 batch: matrix (power: AC Power)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+[18:04:19] matrix: W1_runtime_hello__C1_none_debug: 3 instrumented runs
+[18:04:21]   attempt 0: median 126.1 ms, cv 2.7%
+[18:04:26] matrix: W1_runtime_hello__C2_none: 3 instrumented runs
+[18:04:28]   attempt 0: median 89.8 ms, cv 2.8%
+[18:04:33] matrix: W1_runtime_hello__C3_minimal: 3 instrumented runs
+[18:04:35]   attempt 0: median 90.1 ms, cv 3.3%
+[18:04:40] matrix: W1_runtime_hello__C4_speed: 3 instrumented runs
+[18:04:43]   attempt 0: median 168.4 ms, cv 4.0%
+[18:04:48] matrix: W1_runtime_hello__C5_check: 3 instrumented runs
+[18:04:48]   attempt 0: median 19.9 ms, cv 3.2%
+[18:04:53] matrix: W2_fmt_hello__C1_none_debug: 5 instrumented runs
+[18:04:58]   attempt 0: median 273.7 ms, cv 2.7%
+[18:05:03] matrix: W2_fmt_hello__C2_none: 3 instrumented runs
+[18:05:07]   attempt 0: median 216.0 ms, cv 1.8%
+[18:05:12] matrix: W2_fmt_hello__C3_minimal: 5 instrumented runs
+[18:05:16]   attempt 0: median 192.4 ms, cv 3.7%
+[18:05:21] matrix: W2_fmt_hello__C4_speed: 3 instrumented runs
+[18:05:46]   attempt 0: median 1542.4 ms, cv 1.3%
+[18:05:51] matrix: W2_fmt_hello__C5_check: 3 instrumented runs
+[18:05:52]   attempt 0: median 48.3 ms, cv 3.2%
+[18:05:57] matrix: W3_demo__C1_none_debug: 5 instrumented runs
+[18:06:04]   attempt 0: median 386.5 ms, cv 1.9%
+[18:06:09] matrix: W3_demo__C2_none: 3 instrumented runs
+[18:06:15]   attempt 0: median 309.0 ms, cv 0.9%
+[18:06:20] matrix: W3_demo__C3_minimal: 5 instrumented runs
+[18:06:25]   attempt 0: median 279.3 ms, cv 1.4%
+[18:06:30] matrix: W3_demo__C4_speed: 3 instrumented runs
+[18:07:26]   attempt 0: median 3471.2 ms, cv 1.4%
+[18:07:31] matrix: W3_demo__C5_check: 3 instrumented runs
+[18:07:32]   attempt 0: median 52.7 ms, cv 1.9%
+[18:07:37] matrix: W4_core_all__C5_check: 3 instrumented runs
+[18:07:43]   attempt 0: median 387.7 ms, cv 0.6%
+[18:07:48] matrix: W5_tests_core__C1_none_debug: 5 instrumented runs
+[18:09:59]   attempt 0: median 7327.6 ms, cv 1.4%
+[18:10:04] matrix: W5_tests_core__C2_none: 3 instrumented runs
+[18:12:09]   attempt 0: median 8714.4 ms, cv 6.1%
+[18:14:04]   attempt 1: median 8515.7 ms, cv 3.9%
+[18:14:09] matrix: W5_tests_core__C3_minimal: 5 instrumented runs
+[18:16:48]   attempt 0: median 9068.5 ms, cv 1.7%
+[18:16:53] matrix: W5_tests_core__C4_speed: 3 instrumented runs
+[18:42:28]   attempt 0: median 169263.7 ms, cv 0.1%
+[18:42:33] matrix: W5_tests_core__C5_check: 3 instrumented runs
+Traceback (most recent call last):
+  File "<repo>/m0/scripts/bench.py", line 567, in <module>
+    main()
+  File "<repo>/m0/scripts/bench.py", line 562, in main
+    {"env": batch_env, "matrix": batch_matrix, "link": batch_link, "edits": batch_edits,
+  File "<repo>/m0/scripts/bench.py", line 314, in batch_matrix
+    measure_cell("matrix", wl, cfg, flags, mode, n)
+  File "<repo>/m0/scripts/bench.py", line 230, in measure_cell
+    instr.append(instrumented_run(mode, wl, flags, outdir, k, rawdir, extra))
+  File "<repo>/m0/scripts/bench.py", line 202, in instrumented_run
+    raise RuntimeError(f"build failed ({wl}): {r.stdout[-1500:]} {r.stderr[-1500:]}")
+RuntimeError: build failed (W5_tests_core):  Unknown flag for 'odin check': 'all-packages'
+'all-packages' is supported with the following commands:
+	build, doc, test
+        0.03 real         0.02 user         0.00 sys
+            19955712  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                1501  page reclaims
+                 105  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   3  voluntary context switches
+                  30  involuntary context switches
+           170451360  instructions retired
+            50982752  cycles elapsed
+             3179024  peak memory footprint
+
+=== 2026-12-13 18:43:03 batch: link (power: AC Power)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+[18:43:04] link: W2_fmt_hello__C1_none_debug: ld-link
+[18:43:05] link: W2_fmt_hello__C1_none_debug: dsymutil
+[18:43:10] link: W2_fmt_hello__C3_minimal: ld-link
+[18:43:16] link: W3_demo__C1_none_debug: ld-link
+[18:43:17] link: W3_demo__C1_none_debug: dsymutil
+[18:43:23] link: W3_demo__C3_minimal: ld-link
+[18:43:38] link: W5_tests_core__C1_none_debug: ld-link
+Traceback (most recent call last):
+  File "<repo>/m0/scripts/bench.py", line 567, in <module>
+    main()
+  File "<repo>/m0/scripts/bench.py", line 562, in main
+    {"env": batch_env, "matrix": batch_matrix, "link": batch_link, "edits": batch_edits,
+  File "<repo>/m0/scripts/bench.py", line 357, in batch_link
+    res = hyperfine(f"sh {q(script)}", cwd, os.path.join(rawdir, f"{kind}_hyperfine.json"),
+  File "<repo>/m0/scripts/bench.py", line 138, in hyperfine
+    raise RuntimeError(f"hyperfine failed: {r.stderr[-2000:]}")
+RuntimeError: hyperfine failed: Error: Command 'sh '<repo>/m0/results/raw/link/W5_tests_core__C1_none_debug/ld-link.sh'' terminated with non-zero exit code 1 in the first warmup run. Use the '-i'/'--ignore-failure' option if you want to ignore this. Alternatively, use the '--show-output' option to debug what went wrong.
+
+=== 2026-12-13 18:44:08 batch: edits (power: AC Power)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+[18:44:08] edits: W3_demo: e1_noop
+[18:44:18] edits: W3_demo: e2_noop_cached
+[18:44:29] edits: W3_demo: e2b_noop_cached_nodebug
+[18:44:35] edits: W3_demo: e3_leaf_body
+[18:44:46] edits: W6a_ols: e1_noop
+[18:45:04] edits: W6a_ols: e2_noop_cached
+[18:45:23] edits: W6a_ols: e2b_noop_cached_nodebug
+[18:45:30] edits: W6a_ols: e3_leaf_body
+[18:45:49] edits: W7b_syn100k: e1_noop
+[18:46:12] edits: W7b_syn100k: e2_noop_cached
+[18:46:37] edits: W7b_syn100k: e2b_noop_cached_nodebug
+[18:46:44] edits: W7b_syn100k: e3_leaf_body
+[18:47:10] edits: W7b_syn100k: e4_signature
+[18:47:40] edits: W7b_syn100k: e5_common_const
+[18:48:09] edits: W7b_syn100k: e3_leaf_body_cached_nodebug
+=== 2026-12-13 18:49:02 batch: threads (power: AC Power)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+[18:49:02] threads: W3_demo__C1_none_debug__t1: 3 instrumented runs
+[18:49:12]   attempt 0: median 991.7 ms, cv 0.3%
+[18:49:17] threads: W3_demo__C1_none_debug__t2: 3 instrumented runs
+[18:49:21]   attempt 0: median 481.2 ms, cv 0.1%
+[18:49:26] threads: W3_demo__C1_none_debug__t4: 3 instrumented runs
+[18:49:30]   attempt 0: median 378.2 ms, cv 0.7%
+[18:49:35] threads: W3_demo__C1_none_debug__t8: 3 instrumented runs
+[18:49:38]   attempt 0: median 376.5 ms, cv 1.1%
+[18:49:43] threads: W3_demo__C5_check__t1: 3 instrumented runs
+[18:49:44]   attempt 0: median 89.2 ms, cv 0.3%
+[18:49:49] threads: W3_demo__C5_check__t2: 3 instrumented runs
+[18:49:50]   attempt 0: median 62.3 ms, cv 0.2%
+[18:49:55] threads: W3_demo__C5_check__t4: 3 instrumented runs
+[18:49:55]   attempt 0: median 53.0 ms, cv 1.3%
+[18:50:00] threads: W3_demo__C5_check__t8: 3 instrumented runs
+[18:50:01]   attempt 0: median 52.2 ms, cv 0.6%
+[18:50:06] threads: W5_tests_core__C1_none_debug__t1: 3 instrumented runs
+[18:54:13]   attempt 0: median 27162.5 ms, cv 3.8%
+[18:54:18] threads: W5_tests_core__C1_none_debug__t2: 3 instrumented runs
+[18:56:02]   attempt 0: median 11411.1 ms, cv 3.4%
+[18:56:07] threads: W5_tests_core__C1_none_debug__t4: 3 instrumented runs
+[18:57:31]   attempt 0: median 9985.0 ms, cv 6.7%
+[18:59:03]   attempt 1: median 15126.3 ms, cv 11.8%
+[19:00:18]   attempt 2: median 11101.9 ms, cv 0.9%
+[19:00:23] threads: W5_tests_core__C1_none_debug__t8: 3 instrumented runs
+[19:01:44]   attempt 0: median 9121.8 ms, cv 2.0%
+[19:01:49] threads: W5_tests_core__C5_check__t1: 3 instrumented runs
+Traceback (most recent call last):
+  File "<repo>/m0/scripts/bench.py", line 567, in <module>
+    
+  File "<repo>/m0/scripts/bench.py", line 562, in main
+    ap.add_argument("--allow-battery", action="store_true",
+  File "<repo>/m0/scripts/bench.py", line 487, in batch_threads
+    tag = f"{wl}__{cfg}__t{t}"
+  File "<repo>/m0/scripts/bench.py", line 230, in measure_cell
+    log(f"{batch}: {cell}: {n_instr} instrumented runs")
+  File "<repo>/m0/scripts/bench.py", line 202, in instrumented_run
+    with open(os.path.join(rawdir, f"instr_{k}.stdout.txt"), "w") as f:
+RuntimeError: build failed (W5_tests_core):  Unknown flag for 'odin check': 'all-packages'
+'all-packages' is supported with the following commands:
+	build, doc, test
+        0.03 real         0.02 user         0.00 sys
+            20021248  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                1506  page reclaims
+                 103  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                  25  involuntary context switches
+           169126092  instructions retired
+            49555815  cycles elapsed
+             3179024  peak memory footprint
+
+=== 2026-12-13 19:02:19 batch: runtime (power: AC Power)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+[19:02:21] runtime: W7a_syn10k C2_none
+[19:02:27] runtime: W7a_syn10k C4_speed
+[19:02:29] runtime: W7b_syn100k C2_none
+[19:02:59] runtime: W7b_syn100k C4_speed
+[19:02:59] runtime: tests/benchmark/bytes C2_none
+[19:03:28] runtime: tests/benchmark/bytes C4_speed
+[19:03:34] runtime: tests/benchmark/hash C2_none
+[19:04:15] runtime: tests/benchmark/hash C4_speed
+[19:04:19] runtime: tests/benchmark/strings C2_none
+[19:04:24] runtime: tests/benchmark/strings C4_speed
+[19:04:25] runtime: tests/benchmark/runtime C2_none
+[19:04:46] runtime: tests/benchmark/runtime C4_speed
+=== 2026-12-13 19:05:21 all batches done
+=== 2026-12-13 19:05:32 batch (run 2): matrix (power: Now drawing from 'AC Power')
+[19:05:32] skip existing W1_runtime_hello__C1_none_debug
+[19:05:32] skip existing W1_runtime_hello__C2_none
+[19:05:32] skip existing W1_runtime_hello__C3_minimal
+[19:05:32] skip existing W1_runtime_hello__C4_speed
+[19:05:32] skip existing W1_runtime_hello__C5_check
+[19:05:32] skip existing W2_fmt_hello__C1_none_debug
+[19:05:32] skip existing W2_fmt_hello__C2_none
+[19:05:32] skip existing W2_fmt_hello__C3_minimal
+[19:05:32] skip existing W2_fmt_hello__C4_speed
+[19:05:32] skip existing W2_fmt_hello__C5_check
+[19:05:32] skip existing W3_demo__C1_none_debug
+[19:05:32] skip existing W3_demo__C2_none
+[19:05:32] skip existing W3_demo__C3_minimal
+[19:05:32] skip existing W3_demo__C4_speed
+[19:05:32] skip existing W3_demo__C5_check
+[19:05:32] skip existing W4_core_all__C5_check
+[19:05:32] skip existing W5_tests_core__C1_none_debug
+[19:05:32] skip existing W5_tests_core__C2_none
+[19:05:32] skip existing W5_tests_core__C3_minimal
+[19:05:32] skip existing W5_tests_core__C4_speed
+[19:05:32] matrix: W5_tests_core__C5_check: 3 instrumented runs
+Traceback (most recent call last):
+  File "<repo>/m0/scripts/bench.py", line 570, in <module>
+    main()
+  File "<repo>/m0/scripts/bench.py", line 565, in main
+    {"env": batch_env, "matrix": batch_matrix, "link": batch_link, "edits": batch_edits,
+  File "<repo>/m0/scripts/bench.py", line 317, in batch_matrix
+    measure_cell("matrix", wl, cfg, flags, mode, n)
+  File "<repo>/m0/scripts/bench.py", line 233, in measure_cell
+    instr.append(instrumented_run(mode, wl, flags, outdir, k, rawdir, extra))
+  File "<repo>/m0/scripts/bench.py", line 205, in instrumented_run
+    raise RuntimeError(f"build failed ({wl}): {r.stdout[-1500:]} {r.stderr[-1500:]}")
+RuntimeError: build failed (W5_tests_core):  <repo>/third_party/odin/tests/core/normal.odin(1:1) Error: Undefined entry point procedure 'main' 
+	package tests_core 
+	^~~~~~^ 
+<repo>/third_party/odin/tests/core/sync/chan/test_core_sync_chan.odin(591:2) Error: '__try_select_raw_pause' is not declared by 'chan' 
+	chan.__try_select_raw_pause = proc() { 
+	^~~~~~~~~~~~~~~~~~~~~~~~~~^ 
+<repo>/third_party/odin/tests/core/sync/chan/test_core_sync_chan.odin(601:8) Error: '__try_select_raw_pause' is not declared by 'chan' 
+	defer chan.__try_select_raw_pause = nil 
+	      ^~~~~~~~~~~~~~~~~~~~~~~~~~^ 
+        0.45 real         1.97 user         0.59 sys
+          1180205056  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+              106466  page reclaims
+                 124  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                  52  voluntary context switches
+                7114  involuntary context switches
+         13922490176  instructions retired
+          7313311455  cycles elapsed
+          1208567248  peak memory footprint
+
+batch matrix exit=1
+=== 2026-12-13 19:06:03 batch (run 2): link (power: Now drawing from 'AC Power')
+[19:06:03] link: W2_fmt_hello__C1_none_debug: ld-link
+[19:06:04] link: W2_fmt_hello__C1_none_debug: dsymutil
+[19:06:10] link: W2_fmt_hello__C3_minimal: ld-link
+[19:06:16] link: W3_demo__C1_none_debug: ld-link
+[19:06:16] link: W3_demo__C1_none_debug: dsymutil
+[19:06:22] link: W3_demo__C3_minimal: ld-link
+[19:06:38] link: W5_tests_core__C1_none_debug: ld-link
+[19:06:39] link: W5_tests_core__C1_none_debug: dsymutil
+[19:06:57] link: W5_tests_core__C3_minimal: ld-link
+[19:07:05] link: W6a_ols__C1_none_debug: ld-link
+[19:07:06] link: W6a_ols__C1_none_debug: dsymutil
+[19:07:13] link: W6a_ols__C3_minimal: ld-link
+batch link exit=0
+=== 2026-12-13 19:07:49 batch (run 2): threads (power: Now drawing from 'AC Power')
+[19:07:49] threads: W5_tests_core__C5_check__t1: 3 instrumented runs
+Traceback (most recent call last):
+  File "<repo>/m0/scripts/bench.py", line 570, in <module>
+    main()
+  File "<repo>/m0/scripts/bench.py", line 565, in main
+    {"env": batch_env, "matrix": batch_matrix, "link": batch_link, "edits": batch_edits,
+  File "<repo>/m0/scripts/bench.py", line 490, in batch_threads
+    measure_cell("threads", wl, cfg, flags, mode, 3, extra=[f"-thread-count:{t}"], tag=tag,
+  File "<repo>/m0/scripts/bench.py", line 233, in measure_cell
+    instr.append(instrumented_run(mode, wl, flags, outdir, k, rawdir, extra))
+  File "<repo>/m0/scripts/bench.py", line 205, in instrumented_run
+    raise RuntimeError(f"build failed ({wl}): {r.stdout[-1500:]} {r.stderr[-1500:]}")
+RuntimeError: build failed (W5_tests_core):  <repo>/third_party/odin/tests/core/normal.odin(1:1) Error: Undefined entry point procedure 'main' 
+	package tests_core 
+	^~~~~~^ 
+<repo>/third_party/odin/tests/core/sync/chan/test_core_sync_chan.odin(591:2) Error: '__try_select_raw_pause' is not declared by 'chan' 
+	chan.__try_select_raw_pause = proc() { 
+	^~~~~~~~~~~~~~~~~~~~~~~~~~^ 
+<repo>/third_party/odin/tests/core/sync/chan/test_core_sync_chan.odin(601:8) Error: '__try_select_raw_pause' is not declared by 'chan' 
+	defer chan.__try_select_raw_pause = nil 
+	      ^~~~~~~~~~~~~~~~~~~~~~~~~~^ 
+        0.77 real         1.08 user         0.14 sys
+          1210662912  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               74231  page reclaims
+                  62  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                  33  involuntary context switches
+         13141648574  instructions retired
+          4101757181  cycles elapsed
+          1192346992  peak memory footprint
+
+batch threads exit=1
+=== 2026-12-13 19:08:31 batch (run 3): matrix (power: Now drawing from 'AC Power')
+[19:08:31] skip existing W1_runtime_hello__C1_none_debug
+[19:08:31] skip existing W1_runtime_hello__C2_none
+[19:08:31] skip existing W1_runtime_hello__C3_minimal
+[19:08:31] skip existing W1_runtime_hello__C4_speed
+[19:08:31] skip existing W1_runtime_hello__C5_check
+[19:08:31] skip existing W2_fmt_hello__C1_none_debug
+[19:08:31] skip existing W2_fmt_hello__C2_none
+[19:08:31] skip existing W2_fmt_hello__C3_minimal
+[19:08:31] skip existing W2_fmt_hello__C4_speed
+[19:08:31] skip existing W2_fmt_hello__C5_check
+[19:08:31] skip existing W3_demo__C1_none_debug
+[19:08:31] skip existing W3_demo__C2_none
+[19:08:31] skip existing W3_demo__C3_minimal
+[19:08:31] skip existing W3_demo__C4_speed
+[19:08:31] skip existing W3_demo__C5_check
+[19:08:31] skip existing W4_core_all__C5_check
+[19:08:31] skip existing W5_tests_core__C1_none_debug
+[19:08:31] skip existing W5_tests_core__C2_none
+[19:08:31] skip existing W5_tests_core__C3_minimal
+[19:08:31] skip existing W5_tests_core__C4_speed
+[19:08:31] matrix: W5_tests_core__C5_check: 3 instrumented runs
+Traceback (most recent call last):
+  File "<repo>/m0/scripts/bench.py", line 572, in <module>
+    main()
+  File "<repo>/m0/scripts/bench.py", line 567, in main
+    {"env": batch_env, "matrix": batch_matrix, "link": batch_link, "edits": batch_edits,
+  File "<repo>/m0/scripts/bench.py", line 319, in batch_matrix
+    measure_cell("matrix", wl, cfg, flags, mode, n)
+  File "<repo>/m0/scripts/bench.py", line 235, in measure_cell
+    instr.append(instrumented_run(mode, wl, flags, outdir, k, rawdir, extra))
+  File "<repo>/m0/scripts/bench.py", line 207, in instrumented_run
+    raise RuntimeError(f"build failed ({wl}): {r.stdout[-1500:]} {r.stderr[-1500:]}")
+RuntimeError: build failed (W5_tests_core):  <repo>/third_party/odin/tests/core/sync/chan/test_core_sync_chan.odin(591:2) Error: '__try_select_raw_pause' is not declared by 'chan' 
+	chan.__try_select_raw_pause = proc() { 
+	^~~~~~~~~~~~~~~~~~~~~~~~~~^ 
+<repo>/third_party/odin/tests/core/sync/chan/test_core_sync_chan.odin(601:8) Error: '__try_select_raw_pause' is not declared by 'chan' 
+	defer chan.__try_select_raw_pause = nil 
+	      ^~~~~~~~~~~~~~~~~~~~~~~~~~^ 
+        0.41 real         1.94 user         0.45 sys
+          1226735616  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               75227  page reclaims
+                 124  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                4103  involuntary context switches
+         13450744121  instructions retired
+          6817501527  cycles elapsed
+          1208894928  peak memory footprint
+
+batch matrix exit=1
+=== 2026-12-13 19:09:02 batch (run 3): threads (power: Now drawing from 'AC Power')
+[19:09:02] threads: W5_tests_core__C5_check__t1: 3 instrumented runs
+Traceback (most recent call last):
+  File "<repo>/m0/scripts/bench.py", line 572, in <module>
+    main()
+  File "<repo>/m0/scripts/bench.py", line 567, in main
+    {"env": batch_env, "matrix": batch_matrix, "link": batch_link, "edits": batch_edits,
+  File "<repo>/m0/scripts/bench.py", line 492, in batch_threads
+    measure_cell("threads", wl, cfg, flags, mode, 3, extra=[f"-thread-count:{t}"], tag=tag,
+  File "<repo>/m0/scripts/bench.py", line 235, in measure_cell
+    instr.append(instrumented_run(mode, wl, flags, outdir, k, rawdir, extra))
+  File "<repo>/m0/scripts/bench.py", line 207, in instrumented_run
+    raise RuntimeError(f"build failed ({wl}): {r.stdout[-1500:]} {r.stderr[-1500:]}")
+RuntimeError: build failed (W5_tests_core):  <repo>/third_party/odin/tests/core/sync/chan/test_core_sync_chan.odin(591:2) Error: '__try_select_raw_pause' is not declared by 'chan' 
+	chan.__try_select_raw_pause = proc() { 
+	^~~~~~~~~~~~~~~~~~~~~~~~~~^ 
+<repo>/third_party/odin/tests/core/sync/chan/test_core_sync_chan.odin(601:8) Error: '__try_select_raw_pause' is not declared by 'chan' 
+	defer chan.__try_select_raw_pause = nil 
+	      ^~~~~~~~~~~~~~~~~~~~~~~~~~^ 
+        0.78 real         1.08 user         0.15 sys
+          1210646528  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               74231  page reclaims
+                  62  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                  38  involuntary context switches
+         13231130201  instructions retired
+          4166894350  cycles elapsed
+          1192347016  peak memory footprint
+
+batch threads exit=1
+=== 2026-12-13 19:09:52 batch (run 4): matrix (power: Now drawing from 'AC Power')
+[19:09:53] skip existing W1_runtime_hello__C1_none_debug
+[19:09:53] skip existing W1_runtime_hello__C2_none
+[19:09:53] skip existing W1_runtime_hello__C3_minimal
+[19:09:53] skip existing W1_runtime_hello__C4_speed
+[19:09:53] skip existing W1_runtime_hello__C5_check
+[19:09:53] skip existing W2_fmt_hello__C1_none_debug
+[19:09:53] skip existing W2_fmt_hello__C2_none
+[19:09:53] skip existing W2_fmt_hello__C3_minimal
+[19:09:53] skip existing W2_fmt_hello__C4_speed
+[19:09:53] skip existing W2_fmt_hello__C5_check
+[19:09:53] skip existing W3_demo__C1_none_debug
+[19:09:53] skip existing W3_demo__C2_none
+[19:09:53] skip existing W3_demo__C3_minimal
+[19:09:53] skip existing W3_demo__C4_speed
+[19:09:53] skip existing W3_demo__C5_check
+[19:09:53] skip existing W4_core_all__C5_check
+[19:09:53] skip existing W5_tests_core__C1_none_debug
+[19:09:53] skip existing W5_tests_core__C2_none
+[19:09:53] skip existing W5_tests_core__C3_minimal
+[19:09:53] skip existing W5_tests_core__C4_speed
+[19:09:53] matrix: W6a_ols__C1_none_debug: 5 instrumented runs
+[19:10:12]   attempt 0: median 1032.2 ms, cv 1.0%
+[19:10:17] matrix: W6a_ols__C2_none: 3 instrumented runs
+[19:10:30]   attempt 0: median 801.9 ms, cv 0.6%
+[19:10:35] matrix: W6a_ols__C3_minimal: 5 instrumented runs
+[19:10:49]   attempt 0: median 781.7 ms, cv 0.8%
+[19:10:54] matrix: W6a_ols__C4_speed: 3 instrumented runs
+[19:15:34]   attempt 0: median 17504.1 ms, cv 0.1%
+[19:15:39] matrix: W6a_ols__C5_check: 3 instrumented runs
+[19:15:41]   attempt 0: median 99.1 ms, cv 2.8%
+[19:15:46] matrix: W6b_karl2d_snake__C1_none_debug: 5 instrumented runs
+[19:16:01]   attempt 0: median 829.8 ms, cv 1.6%
+[19:16:06] matrix: W6b_karl2d_snake__C2_none: 3 instrumented runs
+[19:16:17]   attempt 0: median 664.8 ms, cv 0.7%
+[19:16:22] matrix: W6b_karl2d_snake__C3_minimal: 5 instrumented runs
+[19:16:34]   attempt 0: median 665.3 ms, cv 2.2%
+[19:16:39] matrix: W6b_karl2d_snake__C4_speed: 3 instrumented runs
+[19:19:31]   attempt 0: median 10705.6 ms, cv 0.1%
+[19:19:36] matrix: W6b_karl2d_snake__C5_check: 3 instrumented runs
+[19:19:38]   attempt 0: median 165.9 ms, cv 1.7%
+[19:19:43] matrix: W6c_http_complete__C1_none_debug: 5 instrumented runs
+[19:19:50]   attempt 0: median 350.3 ms, cv 0.7%
+[19:19:55] matrix: W6c_http_complete__C2_none: 3 instrumented runs
+[19:20:00]   attempt 0: median 273.0 ms, cv 2.4%
+[19:20:05] matrix: W6c_http_complete__C3_minimal: 5 instrumented runs
+[19:20:09]   attempt 0: median 255.2 ms, cv 1.1%
+[19:20:14] matrix: W6c_http_complete__C4_speed: 3 instrumented runs
+[19:21:04]   attempt 0: median 3103.7 ms, cv 0.7%
+[19:21:09] matrix: W6c_http_complete__C5_check: 3 instrumented runs
+[19:21:10]   attempt 0: median 60.9 ms, cv 1.4%
+[19:21:15] matrix: W7a_syn10k__C1_none_debug: 3 instrumented runs
+[19:21:21]   attempt 0: median 335.1 ms, cv 1.4%
+[19:21:26] matrix: W7a_syn10k__C2_none: 3 instrumented runs
+[19:21:30]   attempt 0: median 262.2 ms, cv 1.0%
+[19:21:35] matrix: W7a_syn10k__C3_minimal: 3 instrumented runs
+[19:21:40]   attempt 0: median 245.5 ms, cv 0.4%
+[19:21:45] matrix: W7a_syn10k__C4_speed: 3 instrumented runs
+[19:23:16]   attempt 0: median 5727.4 ms, cv 0.2%
+[19:23:21] matrix: W7a_syn10k__C5_check: 3 instrumented runs
+[19:23:22]   attempt 0: median 53.5 ms, cv 1.8%
+[19:23:27] matrix: W7b_syn100k__C1_none_debug: 5 instrumented runs
+[19:23:50]   attempt 0: median 1268.7 ms, cv 1.4%
+[19:23:55] matrix: W7b_syn100k__C2_none: 3 instrumented runs
+[19:24:12]   attempt 0: median 1013.8 ms, cv 0.9%
+[19:24:17] matrix: W7b_syn100k__C3_minimal: 5 instrumented runs
+[19:24:34]   attempt 0: median 949.8 ms, cv 1.0%
+[19:24:39] matrix: W7b_syn100k__C4_speed: 3 instrumented runs
+[19:32:12]   attempt 0: median 28279.5 ms, cv 0.1%
+[19:32:17] matrix: W7b_syn100k__C5_check: 3 instrumented runs
+[19:32:18]   attempt 0: median 109.1 ms, cv 1.7%
+batch matrix exit=0
+=== 2026-12-13 19:32:54 batch (run 4): threads (power: Now drawing from 'AC Power')
+[19:32:54] threads: W6a_ols__C1_none_debug__t1: 3 instrumented runs
+[19:33:28]   attempt 0: median 3799.4 ms, cv 0.1%
+[19:33:33] threads: W6a_ols__C1_none_debug__t2: 3 instrumented runs
+[19:33:48]   attempt 0: median 1609.0 ms, cv 0.1%
+[19:33:53] threads: W6a_ols__C1_none_debug__t4: 3 instrumented runs
+[19:34:04]   attempt 0: median 1215.2 ms, cv 3.4%
+[19:34:09] threads: W6a_ols__C1_none_debug__t8: 3 instrumented runs
+[19:34:18]   attempt 0: median 1025.6 ms, cv 0.3%
+[19:34:23] threads: W6a_ols__C5_check__t1: 3 instrumented runs
+[19:34:25]   attempt 0: median 206.7 ms, cv 0.4%
+[19:34:30] threads: W6a_ols__C5_check__t2: 3 instrumented runs
+[19:34:31]   attempt 0: median 131.5 ms, cv 0.6%
+[19:34:36] threads: W6a_ols__C5_check__t4: 3 instrumented runs
+[19:34:37]   attempt 0: median 106.4 ms, cv 1.1%
+[19:34:42] threads: W6a_ols__C5_check__t8: 3 instrumented runs
+[19:34:43]   attempt 0: median 97.7 ms, cv 0.8%
+[19:34:48] threads: W7b_syn100k__C1_none_debug__t1: 3 instrumented runs
+[19:35:32]   attempt 0: median 4778.0 ms, cv 0.1%
+[19:35:37] threads: W7b_syn100k__C1_none_debug__t2: 3 instrumented runs
+[19:35:55]   attempt 0: median 1990.3 ms, cv 0.1%
+[19:36:00] threads: W7b_syn100k__C1_none_debug__t4: 3 instrumented runs
+[19:36:13]   attempt 0: median 1481.5 ms, cv 0.5%
+[19:36:18] threads: W7b_syn100k__C1_none_debug__t8: 3 instrumented runs
+[19:36:30]   attempt 0: median 1267.9 ms, cv 0.6%
+[19:36:35] threads: W7b_syn100k__C5_check__t1: 3 instrumented runs
+[19:36:37]   attempt 0: median 196.6 ms, cv 0.5%
+[19:36:42] threads: W7b_syn100k__C5_check__t2: 3 instrumented runs
+[19:36:43]   attempt 0: median 136.2 ms, cv 0.9%
+[19:36:48] threads: W7b_syn100k__C5_check__t4: 3 instrumented runs
+[19:36:49]   attempt 0: median 111.9 ms, cv 0.8%
+[19:36:54] threads: W7b_syn100k__C5_check__t8: 3 instrumented runs
+[19:36:55]   attempt 0: median 108.5 ms, cv 0.6%
+batch threads exit=0
+=== 2026-12-13 19:39:17 batch (optional W7c): matrix W7c C5 (power: Now drawing from 'AC Power')
+[19:39:17] matrix: W7c_syn1m__C5_check: 3 instrumented runs
+[19:39:35]   attempt 0: median 1103.9 ms, cv 0.9%

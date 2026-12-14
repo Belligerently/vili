@@ -1,0 +1,404 @@
+//! TEMPORARY prototyping backend (decision D2a): OIR → Cranelift → arm64 Mach-O object.
+//!
+//! This crate is the only place that knows about Cranelift. It can be deleted (and the
+//! `cranelift` feature of `odinc` disabled) without touching OIR or the frontend.
+//!
+//! OIR semantics that Cranelift does not provide directly are expanded here:
+//! * integer division/remainder: a zero divisor executes `brk` (SIGTRAP, like the
+//!   official compiler's `llvm.trap`), `MIN / -1 == MIN` and `MIN % -1 == 0`;
+//! * shifts: amounts >= the bit width give 0 (or the sign fill for `ashr`) instead of
+//!   Cranelift's modulo-width behaviour;
+//! * float→int: saturating conversion at the width OIR specifies, then truncation;
+//! * C variadic calls: Cranelift has no varargs, so the call uses a padded signature in
+//!   which dummy arguments fill x0–x7 and v0–v7, forcing every variadic argument onto
+//!   the stack in 8-byte slots, which is where Apple arm64 passes variadic arguments.
+
+use cranelift_codegen::Context;
+use cranelift_codegen::ir::condcodes::{FloatCC as CFloatCC, IntCC as CIntCC};
+use cranelift_codegen::ir::{self, AbiParam as CAbiParam, ArgumentExtension, Block, InstBuilder, MemFlagsData, TrapCode, Type, Value, types};
+use cranelift_codegen::isa::{self, CallConv as CCallConv};
+use cranelift_codegen::settings::{self, Configurable};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use cranelift_module::{DataDescription, DataId, FuncId, Linkage as CLinkage, Module};
+use cranelift_object::{ObjectBuilder, ObjectModule};
+use oir::{BinOp, CastOp, Ext, FloatCC, InstKind, IntCC, Linkage, Term, Ty, UnOp};
+
+pub const TRIPLE: &str = "aarch64-apple-darwin";
+
+/// Compile a verified OIR module to the bytes of a Mach-O relocatable object.
+pub fn compile(m: &oir::verify::Verified) -> Result<Vec<u8>, String> {
+    compile_with_stats(m).map(|(obj, _)| obj)
+}
+
+/// Phase timings of one compilation (for benchmarks; same meaning as in `codegen_native`
+/// where the phases correspond).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stats {
+    /// ISA construction and symbol declarations.
+    pub setup_ns: u64,
+    /// OIR -> Cranelift IR translation (`cranelift_frontend`).
+    pub translate_ns: u64,
+    /// `define_function`: legalization, lowering, register allocation (regalloc2),
+    /// emission, branch relaxation.
+    pub codegen_ns: u64,
+    /// `finish().emit()`: Mach-O serialization by `cranelift_object` / `object`.
+    pub object_ns: u64,
+}
+
+/// [`compile`], also returning [`Stats`].
+pub fn compile_with_stats(m: &oir::verify::Verified) -> Result<(Vec<u8>, Stats), String> {
+    let m: &oir::Module = m;
+    let t_start = std::time::Instant::now();
+    let mut st = Stats::default();
+    let mut flags = settings::builder();
+    flags.set("opt_level", "none").map_err(|e| e.to_string())?;
+    flags.set("is_pic", "true").map_err(|e| e.to_string())?;
+    // Apple arm64 ABI: x29 always addresses a valid frame record; keeps lldb backtraces
+    // complete without unwind tables.
+    flags.set("preserve_frame_pointers", "true").map_err(|e| e.to_string())?;
+    flags.set("enable_verifier", if cfg!(debug_assertions) { "true" } else { "false" }).map_err(|e| e.to_string())?;
+    let triple: target_lexicon::Triple = TRIPLE.parse().map_err(|e| format!("{e:?}"))?;
+    let isa = isa::lookup(triple).map_err(|e| e.to_string())?.finish(settings::Flags::new(flags)).map_err(|e| e.to_string())?;
+    let builder = ObjectBuilder::new(isa, m.name.clone(), cranelift_module::default_libcall_names()).map_err(|e| e.to_string())?;
+    let mut module = ObjectModule::new(builder);
+    let cc = CCallConv::AppleAarch64;
+
+    // Declarations, in OIR order (deterministic output).
+    let mut funcs = Vec::new();
+    for f in &m.funcs {
+        let sig = signature(&f.sig, cc);
+        let linkage = match f.linkage {
+            Linkage::Local => CLinkage::Local,
+            Linkage::Export => CLinkage::Export,
+        };
+        funcs.push(module.declare_function(&f.name, linkage, &sig).map_err(|e| e.to_string())?);
+    }
+    let mut externs = Vec::new();
+    for x in &m.externs {
+        let sig = signature(&x.sig, cc);
+        externs.push(module.declare_function(&x.name, CLinkage::Import, &sig).map_err(|e| e.to_string())?);
+    }
+    let mut globals = Vec::new();
+    for g in &m.globals {
+        let id = module.declare_data(&g.name, CLinkage::Local, true, false).map_err(|e| e.to_string())?;
+        let mut d = DataDescription::new();
+        let size = (g.ty.bits() / 8) as usize;
+        d.define(g.init.to_le_bytes()[..size].to_vec().into_boxed_slice());
+        d.set_align(size as u64);
+        module.define_data(id, &d).map_err(|e| e.to_string())?;
+        globals.push(id);
+    }
+    let mut data = Vec::new();
+    for x in &m.data {
+        let id = module.declare_data(&x.name, CLinkage::Local, false, false).map_err(|e| e.to_string())?;
+        let mut d = DataDescription::new();
+        d.define(x.bytes.clone().into_boxed_slice());
+        module.define_data(id, &d).map_err(|e| e.to_string())?;
+        data.push(id);
+    }
+
+    let mut ctx = module.make_context();
+    let mut fctx = FunctionBuilderContext::new();
+    let items = Items { funcs: &funcs, externs: &externs, globals: &globals, data: &data };
+    st.setup_ns = t_start.elapsed().as_nanos() as u64;
+    for (i, f) in m.funcs.iter().enumerate() {
+        let t0 = std::time::Instant::now();
+        ctx.func.signature = signature(&f.sig, cc);
+        translate(&mut module, &mut ctx, &mut fctx, m, f, &items, cc)?;
+        let t1 = std::time::Instant::now();
+        module.define_function(funcs[i], &mut ctx).map_err(|e| format!("{}: {e:?}", f.name))?;
+        module.clear_context(&mut ctx);
+        st.translate_ns += (t1 - t0).as_nanos() as u64;
+        st.codegen_ns += t1.elapsed().as_nanos() as u64;
+    }
+    let t0 = std::time::Instant::now();
+    let obj = module.finish().emit().map_err(|e| e.to_string())?;
+    st.object_ns = t0.elapsed().as_nanos() as u64;
+    Ok((obj, st))
+}
+
+struct Items<'a> {
+    funcs: &'a [FuncId],
+    externs: &'a [FuncId],
+    globals: &'a [DataId],
+    data: &'a [DataId],
+}
+
+fn cty(t: Ty) -> Type {
+    match t {
+        Ty::I8 => types::I8,
+        Ty::I16 => types::I16,
+        Ty::I32 => types::I32,
+        Ty::I64 | Ty::Ptr => types::I64,
+        Ty::F32 => types::F32,
+        Ty::F64 => types::F64,
+    }
+}
+
+fn abi(p: &oir::AbiParam) -> CAbiParam {
+    let mut a = CAbiParam::new(cty(p.ty));
+    a.extension = match p.ext {
+        Ext::None => ArgumentExtension::None,
+        Ext::Sext => ArgumentExtension::Sext,
+        Ext::Zext => ArgumentExtension::Uext,
+    };
+    a
+}
+
+fn signature(s: &oir::Sig, cc: CCallConv) -> ir::Signature {
+    let mut sig = ir::Signature::new(cc);
+    sig.params.extend(s.params.iter().map(abi));
+    sig.returns.extend(s.ret.iter().map(abi));
+    sig
+}
+
+fn translate(
+    module: &mut ObjectModule,
+    ctx: &mut Context,
+    fctx: &mut FunctionBuilderContext,
+    m: &oir::Module,
+    f: &oir::Func,
+    items: &Items,
+    cc: CCallConv,
+) -> Result<(), String> {
+    let mut b = FunctionBuilder::new(&mut ctx.func, fctx);
+    let blocks: Vec<Block> = f.blocks.iter().map(|_| b.create_block()).collect();
+    let vars: Vec<Variable> = f.locals.iter().map(|t| b.declare_var(cty(*t))).collect();
+    let mut vals: Vec<Option<Value>> = vec![None; f.value_types.len()];
+
+    // Entry: copy parameters into their locals and zero-initialise the rest.
+    b.append_block_params_for_function_params(blocks[0]);
+    b.switch_to_block(blocks[0]);
+    let params: Vec<Value> = b.block_params(blocks[0]).to_vec();
+    for (i, v) in params.into_iter().enumerate() {
+        b.def_var(vars[i], v);
+    }
+    for (i, t) in f.locals.iter().enumerate().skip(f.sig.params.len()) {
+        let z = zero(&mut b, *t);
+        b.def_var(vars[i], z);
+    }
+
+    for (bi, blk) in f.blocks.iter().enumerate() {
+        if bi != 0 {
+            b.switch_to_block(blocks[bi]);
+        }
+        for inst in &blk.insts {
+            let get = |v: oir::ValueId| vals[v.index()].expect("OIR value defined before use (verified)");
+            let r: Option<Value> = match &inst.kind {
+                InstKind::Iconst { ty, imm } => Some(b.ins().iconst(cty(*ty), *imm as i64)),
+                InstKind::Fconst { ty: Ty::F32, value } => Some(b.ins().f32const(*value as f32)),
+                InstKind::Fconst { value, .. } => Some(b.ins().f64const(*value)),
+                InstKind::LocalGet(l) => Some(b.use_var(vars[l.index()])),
+                InstKind::LocalSet(l, v) => {
+                    b.def_var(vars[l.index()], get(*v));
+                    None
+                }
+                InstKind::GlobalGet(g) => {
+                    let gv = module.declare_data_in_func(items.globals[g.index()], b.func);
+                    let addr = b.ins().symbol_value(types::I64, gv);
+                    Some(b.ins().load(cty(m.globals[g.index()].ty), MemFlagsData::trusted(), addr, 0))
+                }
+                InstKind::GlobalSet(g, v) => {
+                    let gv = module.declare_data_in_func(items.globals[g.index()], b.func);
+                    let addr = b.ins().symbol_value(types::I64, gv);
+                    b.ins().store(MemFlagsData::trusted(), get(*v), addr, 0);
+                    None
+                }
+                InstKind::DataAddr(d) => {
+                    let gv = module.declare_data_in_func(items.data[d.index()], b.func);
+                    Some(b.ins().symbol_value(types::I64, gv))
+                }
+                InstKind::Bin { op, ty, a, b: y } => Some(binop(&mut b, *op, *ty, get(*a), get(*y))),
+                InstKind::Un { op, a, .. } => Some(match op {
+                    UnOp::Neg => b.ins().ineg(get(*a)),
+                    UnOp::Not => b.ins().bnot(get(*a)),
+                    UnOp::FNeg => b.ins().fneg(get(*a)),
+                }),
+                InstKind::Icmp { cc, a, b: y, .. } => Some(b.ins().icmp(intcc(*cc), get(*a), get(*y))),
+                InstKind::Fcmp { cc, a, b: y, .. } => Some(b.ins().fcmp(floatcc(*cc), get(*a), get(*y))),
+                InstKind::Cast { op, from, to, a } => Some(cast(&mut b, *op, *from, *to, get(*a))),
+                InstKind::Call { func, args } => {
+                    let fref = module.declare_func_in_func(items.funcs[func.index()], b.func);
+                    let args: Vec<Value> = args.iter().map(|v| get(*v)).collect();
+                    let call = b.ins().call(fref, &args);
+                    b.inst_results(call).first().copied()
+                }
+                InstKind::CallExtern { ext, args, fixed } => {
+                    let x = &m.externs[ext.index()];
+                    let fref = module.declare_func_in_func(items.externs[ext.index()], b.func);
+                    let args: Vec<Value> = args.iter().map(|v| get(*v)).collect();
+                    let call = if x.variadic { variadic_call(&mut b, fref, &x.sig, &args, *fixed, cc) } else { b.ins().call(fref, &args) };
+                    b.inst_results(call).first().copied()
+                }
+            };
+            if let (Some(id), Some(v)) = (inst.result, r) {
+                vals[id.index()] = Some(v);
+            }
+        }
+        match &blk.term {
+            Term::Jump(t) => {
+                b.ins().jump(blocks[t.index()], &[]);
+            }
+            Term::Br { cond, then_, else_ } => {
+                let c = vals[cond.index()].expect("defined");
+                b.ins().brif(c, blocks[then_.index()], &[], blocks[else_.index()], &[]);
+            }
+            Term::Ret(v) => {
+                let rv: Vec<Value> = v.iter().map(|v| vals[v.index()].expect("defined")).collect();
+                b.ins().return_(&rv);
+            }
+            Term::Unreachable => {
+                b.ins().trap(TrapCode::user(1).unwrap());
+            }
+        }
+    }
+    b.seal_all_blocks();
+    let cfg = module.target_config();
+    b.finalize(cfg);
+    Ok(())
+}
+
+fn zero(b: &mut FunctionBuilder, t: Ty) -> Value {
+    match t {
+        Ty::F32 => b.ins().f32const(0.0),
+        Ty::F64 => b.ins().f64const(0.0),
+        _ => b.ins().iconst(cty(t), 0),
+    }
+}
+
+fn intcc(cc: IntCC) -> CIntCC {
+    match cc {
+        IntCC::Eq => CIntCC::Equal,
+        IntCC::Ne => CIntCC::NotEqual,
+        IntCC::Slt => CIntCC::SignedLessThan,
+        IntCC::Sle => CIntCC::SignedLessThanOrEqual,
+        IntCC::Sgt => CIntCC::SignedGreaterThan,
+        IntCC::Sge => CIntCC::SignedGreaterThanOrEqual,
+        IntCC::Ult => CIntCC::UnsignedLessThan,
+        IntCC::Ule => CIntCC::UnsignedLessThanOrEqual,
+        IntCC::Ugt => CIntCC::UnsignedGreaterThan,
+        IntCC::Uge => CIntCC::UnsignedGreaterThanOrEqual,
+    }
+}
+
+fn floatcc(cc: FloatCC) -> CFloatCC {
+    match cc {
+        FloatCC::Eq => CFloatCC::Equal,
+        FloatCC::Ne => CFloatCC::NotEqual,
+        FloatCC::Lt => CFloatCC::LessThan,
+        FloatCC::Le => CFloatCC::LessThanOrEqual,
+        FloatCC::Gt => CFloatCC::GreaterThan,
+        FloatCC::Ge => CFloatCC::GreaterThanOrEqual,
+    }
+}
+
+/// Branch to a block that executes `brk` (SIGTRAP) when `divisor` is zero.
+fn trap_if_zero(b: &mut FunctionBuilder, divisor: Value) {
+    let is_zero = b.ins().icmp_imm_s(CIntCC::Equal, divisor, 0);
+    let trap = b.create_block();
+    let cont = b.create_block();
+    b.ins().brif(is_zero, trap, &[], cont, &[]);
+    b.switch_to_block(trap);
+    b.set_cold_block(trap);
+    b.ins().debugtrap();
+    b.ins().trap(TrapCode::INTEGER_DIVISION_BY_ZERO);
+    b.switch_to_block(cont);
+}
+
+fn binop(b: &mut FunctionBuilder, op: BinOp, ty: Ty, x: Value, y: Value) -> Value {
+    let t = cty(ty);
+    let bits = ty.bits() as i64;
+    match op {
+        BinOp::Add => b.ins().iadd(x, y),
+        BinOp::Sub => b.ins().isub(x, y),
+        BinOp::Mul => b.ins().imul(x, y),
+        BinOp::UDiv => {
+            trap_if_zero(b, y);
+            b.ins().udiv(x, y)
+        }
+        BinOp::URem => {
+            trap_if_zero(b, y);
+            b.ins().urem(x, y)
+        }
+        BinOp::SDiv | BinOp::SRem => {
+            trap_if_zero(b, y);
+            // Divisor -1: MIN / -1 == MIN (= wrapping negation) and MIN % -1 == 0.
+            let is_m1 = b.ins().icmp_imm_s(CIntCC::Equal, y, -1);
+            let one = b.ins().iconst(t, 1);
+            let safe = b.ins().select(is_m1, one, y);
+            if op == BinOp::SDiv {
+                let q = b.ins().sdiv(x, safe);
+                let neg = b.ins().ineg(x);
+                b.ins().select(is_m1, neg, q)
+            } else {
+                let r = b.ins().srem(x, safe);
+                let z = b.ins().iconst(t, 0);
+                b.ins().select(is_m1, z, r)
+            }
+        }
+        BinOp::And => b.ins().band(x, y),
+        BinOp::Or => b.ins().bor(x, y),
+        BinOp::Xor => b.ins().bxor(x, y),
+        BinOp::Shl | BinOp::LShr | BinOp::AShr => {
+            // The amount is unsigned and may have any integer type.
+            let big = b.ins().icmp_imm_u(CIntCC::UnsignedGreaterThanOrEqual, y, bits);
+            let (shifted, fill) = match op {
+                BinOp::Shl => (b.ins().ishl(x, y), b.ins().iconst(t, 0)),
+                BinOp::LShr => (b.ins().ushr(x, y), b.ins().iconst(t, 0)),
+                _ => (b.ins().sshr(x, y), b.ins().sshr_imm_u(x, bits - 1)),
+            };
+            b.ins().select(big, fill, shifted)
+        }
+        BinOp::FAdd => b.ins().fadd(x, y),
+        BinOp::FSub => b.ins().fsub(x, y),
+        BinOp::FMul => b.ins().fmul(x, y),
+        BinOp::FDiv => b.ins().fdiv(x, y),
+    }
+}
+
+fn cast(b: &mut FunctionBuilder, op: CastOp, from: Ty, to: Ty, x: Value) -> Value {
+    let (ft, tt) = (cty(from), cty(to));
+    match op {
+        CastOp::Sext => b.ins().sextend(tt, x),
+        CastOp::Zext => b.ins().uextend(tt, x),
+        CastOp::Trunc => b.ins().ireduce(tt, x),
+        CastOp::FPromote => b.ins().fpromote(tt, x),
+        CastOp::FDemote => b.ins().fdemote(tt, x),
+        CastOp::SIntToF | CastOp::UIntToF => {
+            let signed = op == CastOp::SIntToF;
+            let x = if from.bits() < 32 { if signed { b.ins().sextend(types::I32, x) } else { b.ins().uextend(types::I32, x) } } else { x };
+            if signed { b.ins().fcvt_from_sint(tt, x) } else { b.ins().fcvt_from_uint(tt, x) }
+        }
+        CastOp::FToSInt | CastOp::FToUInt => {
+            let wide = if ft == types::F32 && to.bits() <= 32 { types::I32 } else { types::I64 };
+            let v = if op == CastOp::FToSInt { b.ins().fcvt_to_sint_sat(wide, x) } else { b.ins().fcvt_to_uint_sat(wide, x) };
+            if tt == wide { v } else { b.ins().ireduce(tt, v) }
+        }
+    }
+}
+
+fn variadic_call(b: &mut FunctionBuilder, fref: ir::FuncRef, sig: &oir::Sig, args: &[Value], fixed: usize, cc: CCallConv) -> ir::Inst {
+    let mut csig = signature(sig, cc);
+    let mut cargs: Vec<Value> = args[..fixed].to_vec();
+    let ints = sig.params.iter().filter(|p| !p.ty.is_float()).count();
+    let floats = sig.params.len() - ints;
+    for _ in ints..8 {
+        csig.params.push(CAbiParam::new(types::I64));
+        cargs.push(b.ins().iconst(types::I64, 0));
+    }
+    for _ in floats..8 {
+        csig.params.push(CAbiParam::new(types::F64));
+        cargs.push(b.ins().f64const(0.0));
+    }
+    for &v in &args[fixed..] {
+        // Every variadic argument occupies an 8-byte stack slot.
+        let t = b.func.dfg.value_type(v);
+        let v = if t == types::I32 { b.ins().sextend(types::I64, v) } else { v };
+        let t = b.func.dfg.value_type(v);
+        csig.params.push(CAbiParam::new(t));
+        cargs.push(v);
+    }
+    let sigref = b.import_signature(csig);
+    let addr = b.ins().func_addr(types::I64, fref);
+    b.ins().call_indirect(sigref, addr, &cargs)
+}

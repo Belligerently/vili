@@ -1,0 +1,30 @@
+
+--stderr--
+[INFO ] --- [2026-12-13 22:52:10] Starting test runner with 1 thread.
+[INFO ] --- [2026-12-13 22:52:10] The random seed sent to every test is: 6486071866961. Set with -define:ODIN_TEST_RANDOM_SEED=n.
+[INFO ] --- [2026-12-13 22:52:10] Memory tracking is enabled. Tests will log their memory usage if there's an issue.
+[INFO ] --- [2026-12-13 22:52:10] < Final Mem/ Total Mem> <  Peak Mem> (#Free/Alloc) :: [package.test_name]
+[INFO ] --- [2026-12-13 22:52:14] [benchmark_bytes.odin:106:bench_table()] 
++----------+-------+----------+------------+------------+-----------------+-----------------+
+| Algorithm|   Size|Iterations|      Scalar|        SIMD|SIMD Relative (%)|SIMD Relative (x)|
++----------+-------+----------+------------+------------+-----------------+-----------------+
+|index_byte|     15|      2500|    83.583µs|   104.875µs|        125.474 %|          0.797 x|
+|index_byte|     16|      2500|    82.792µs|    45.542µs|         55.008 %|          1.818 x|
+|index_byte|     17|      2500|    87.625µs|    42.292µs|         48.265 %|          2.072 x|
+|index_byte|     31|      2500|   177.208µs|   128.625µs|         72.584 %|          1.378 x|
+|index_byte|     32|      2500|   179.334µs|    52.833µs|         29.461 %|          3.394 x|
+|index_byte|     33|      2500|   183.666µs|    52.541µs|         28.607 %|          3.496 x|
+|index_byte|     63|      2500|   331.292µs|   158.875µs|         47.956 %|          2.085 x|
+|index_byte|     64|      2500|   324.583µs|   101.917µs|         31.399 %|          3.185 x|
+|index_byte|     65|      2500|   333.083µs|    75.708µs|         22.729 %|          4.400 x|
+|index_byte|    128|      2500|   571.041µs|   120.542µs|         21.109 %|          4.737 x|
+|index_byte|    256|      2500|   1.09825ms|   204.958µs|         18.662 %|          5.358 x|
+|index_byte|    512|      2500|   2.16775ms|    361.25µs|         16.665 %|          6.001 x|
+|index_byte|   1024|      2500|  4.288375ms|   593.583µs|         13.842 %|          7.225 x|
+|index_byte|   4096|      2500| 15.276833ms|  1.902959ms|         12.457 %|          8.028 x|
+|index_byte|1048576|      2500|3.167294125s|413.244208ms|         13.047 %|          7.664 x|
++----------+-------+----------+------------+------------+-----------------+-----------------+
+
+
+Finished 1 test in 3.619165s. The test was successful.
+

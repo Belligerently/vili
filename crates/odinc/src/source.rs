@@ -1,0 +1,113 @@
+//! Source files, byte spans and diagnostics.
+//!
+//! Diagnostics print in the official compiler's shape, `path(line:col) Error: message`,
+//! with the category in brackets so tests can compare categories (decision D10:
+//! equivalent positions and categories, not identical wording).
+
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Span {
+    pub lo: u32,
+    pub hi: u32,
+}
+
+impl Span {
+    pub fn new(lo: usize, hi: usize) -> Span {
+        Span { lo: lo as u32, hi: hi as u32 }
+    }
+    pub fn to(self, other: Span) -> Span {
+        Span { lo: self.lo.min(other.lo), hi: self.hi.max(other.hi) }
+    }
+}
+
+pub struct SourceFile {
+    pub path: String,
+    pub text: String,
+    line_starts: Vec<u32>,
+}
+
+impl SourceFile {
+    pub fn new(path: String, text: String) -> SourceFile {
+        let mut line_starts = vec![0u32];
+        for (i, b) in text.bytes().enumerate() {
+            if b == b'\n' {
+                line_starts.push(i as u32 + 1);
+            }
+        }
+        SourceFile { path, text, line_starts }
+    }
+
+    /// 1-based line and column (column counts bytes, like the official compiler for ASCII).
+    pub fn line_col(&self, offset: u32) -> (u32, u32) {
+        let line = match self.line_starts.binary_search(&offset) {
+            Ok(i) => i,
+            Err(i) => i - 1,
+        };
+        (line as u32 + 1, offset - self.line_starts[line] + 1)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Category {
+    Syntax,
+    Undeclared,
+    Redeclared,
+    TypeMismatch,
+    ConstOverflow,
+    ArgCount,
+    NotAssignable,
+    MissingReturn,
+    InvalidOp,
+    ShiftSigned,
+    DivByZeroConst,
+    Branch,
+    Unsupported,
+    Io,
+}
+
+impl Category {
+    pub fn name(self) -> &'static str {
+        match self {
+            Category::Syntax => "syntax",
+            Category::Undeclared => "undeclared",
+            Category::Redeclared => "redeclared",
+            Category::TypeMismatch => "type-mismatch",
+            Category::ConstOverflow => "const-overflow",
+            Category::ArgCount => "arg-count",
+            Category::NotAssignable => "not-assignable",
+            Category::MissingReturn => "missing-return",
+            Category::InvalidOp => "invalid-op",
+            Category::ShiftSigned => "shift-signed",
+            Category::DivByZeroConst => "div-by-zero-const",
+            Category::Branch => "branch",
+            Category::Unsupported => "unsupported",
+            Category::Io => "io",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diag {
+    pub span: Span,
+    pub cat: Category,
+    pub msg: String,
+}
+
+impl Diag {
+    pub fn new(span: Span, cat: Category, msg: impl Into<String>) -> Diag {
+        Diag { span, cat, msg: msg.into() }
+    }
+    pub fn render(&self, file: &SourceFile) -> String {
+        let (l, c) = file.line_col(self.span.lo);
+        format!("{}({}:{}) Error: [{}] {}", file.path, l, c, self.cat.name(), self.msg)
+    }
+}
+
+impl fmt::Display for Diag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[{}] {}", self.cat.name(), self.msg)
+    }
+}
+
+pub type PResult<T> = Result<T, Diag>;

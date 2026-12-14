@@ -1,0 +1,25 @@
+{
+  "workload": "W7b_syn100k",
+  "scenario": "e2b_noop_cached_nodebug",
+  "command": "env -u HYPERFINE_ITERATION -u HYPERFINE_RANDOMIZED_ENVIRONMENT_OFFSET '<repo>/third_party/odin-release/odin-macos-arm64-nightly+2026-12-01/odin' build . -o:none '-out:<repo>/work/bench/edits/W7b_syn100k/e2b_noop_cached_nodebug/bin' -internal-cached",
+  "prepare": null,
+  "median": 0.07114439550000001,
+  "mean": 0.071220654,
+  "stddev": 0.0004523988548502045,
+  "min": 0.070783708,
+  "max": 0.072261542,
+  "cv": 0.006352073863997438,
+  "outputs_before": [
+    ".odin-cache",
+    "bin"
+  ],
+  "outputs_after": [
+    ".odin-cache",
+    "bin"
+  ],
+  "cache_dir_found": [
+    ""
+  ],
+  "cache_listing": "",
+  "odin": "release"
+}

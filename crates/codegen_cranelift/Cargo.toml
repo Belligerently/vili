@@ -1,0 +1,18 @@
+[package]
+name = "codegen_cranelift"
+description = "TEMPORARY prototyping backend: OIR -> Cranelift -> arm64 Mach-O object (decision D2a)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+oir.workspace = true
+cranelift-codegen.workspace = true
+cranelift-frontend.workspace = true
+cranelift-module.workspace = true
+cranelift-object.workspace = true
+target-lexicon.workspace = true
+
+[lints]
+workspace = true

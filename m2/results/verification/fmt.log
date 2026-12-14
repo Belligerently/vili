@@ -1,0 +1,73 @@
+Diff in <repo>/crates/codegen_native/tests/object.rs:9:
+ 
+ fn module() -> verify::Verified {
+     let mut m = Module { name: "t".into(), ..Default::default() };
+-    m.externs.push(Extern { name: "printf".into(), sig: Sig { params: vec![AbiParam::new(Ty::Ptr)], ret: Some(AbiParam::new(Ty::I32)), cc: CallConv::C }, variadic: true });
++    m.externs.push(Extern {
++        name: "printf".into(),
++        sig: Sig { params: vec![AbiParam::new(Ty::Ptr)], ret: Some(AbiParam::new(Ty::I32)), cc: CallConv::C },
++        variadic: true,
++    });
+     m.globals.push(Global { name: "g".into(), ty: Ty::I16, init: 7 });
+     m.data.push(Data { name: "fmt".into(), bytes: b"%d %f\n\0".to_vec() });
+ 
+Diff in <repo>/crates/difftest/src/bench.rs:18:
+ use crate::Env;
+ use crate::oirgen;
+ use crate::progen::Rng;
+-use oir::{AbiParam, BinOp, BlockId, CallConv, CastOp, Ext, FloatCC, FuncBuilder, FuncId, Global, GlobalId, InstKind, IntCC, Linkage, LocalId, Module, Sig, Term, Ty, UnOp, ValueId};
++use oir::{
++    AbiParam, BinOp, BlockId, CallConv, CastOp, Ext, FloatCC, FuncBuilder, FuncId, Global, GlobalId, InstKind, IntCC, Linkage, LocalId, Module, Sig, Term, Ty,
++    UnOp, ValueId,
++};
+ use std::alloc::{GlobalAlloc, Layout, System};
+ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+ use std::time::Instant;
+Diff in <repo>/crates/difftest/src/bench.rs:145:
+     }
+ }
+ 
+-const INT_OPS: [BinOp; 13] =
+-    [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::SDiv, BinOp::UDiv, BinOp::SRem, BinOp::URem, BinOp::And, BinOp::Or, BinOp::Xor, BinOp::Shl, BinOp::LShr, BinOp::AShr];
++const INT_OPS: [BinOp; 13] = [
++    BinOp::Add,
++    BinOp::Sub,
++    BinOp::Mul,
++    BinOp::SDiv,
++    BinOp::UDiv,
++    BinOp::SRem,
++    BinOp::URem,
++    BinOp::And,
++    BinOp::Or,
++    BinOp::Xor,
++    BinOp::Shl,
++    BinOp::LShr,
++    BinOp::AShr,
++];
+ const INT_TYS: [Ty; 4] = [Ty::I8, Ty::I16, Ty::I32, Ty::I64];
+ const CCS: [IntCC; 10] = [IntCC::Eq, IntCC::Ne, IntCC::Slt, IntCC::Sle, IntCC::Sgt, IntCC::Sge, IntCC::Ult, IntCC::Ule, IntCC::Ugt, IntCC::Uge];
+ 
+Diff in <repo>/crates/difftest/src/bench.rs:892:
+         }
+     }
+     if ok {
+-        println!("ok bench-check {kind} {size} {seed}: {} OIR instructions, {} output lines, every backend matches the interpreter", inst_count(&m), want.lines().count());
++        println!(
++            "ok bench-check {kind} {size} {seed}: {} OIR instructions, {} output lines, every backend matches the interpreter",
++            inst_count(&m),
++            want.lines().count()
++        );
+         let _ = std::fs::remove_dir_all(&dir);
+     }
+     ok
+Diff in <repo>/crates/difftest/src/main.rs:329:
+             fuzz::run(&env, n, seed)
+         }
+         _ => {
+-            eprintln!("usage: difftest (corpus [FILTER] | gen N [SEED] | fuzz N [SEED] | abi N [SEED] | enc N [SEED] | oir N [SEED] | unwind | bench KIND SIZE SEED BACKEND REPS [OBJ] | bench-check KIND SIZE SEED)");
++            eprintln!(
++                "usage: difftest (corpus [FILTER] | gen N [SEED] | fuzz N [SEED] | abi N [SEED] | enc N [SEED] | oir N [SEED] | unwind | bench KIND SIZE SEED BACKEND REPS [OBJ] | bench-check KIND SIZE SEED)"
++            );
+             std::process::exit(2);
+         }
+     };

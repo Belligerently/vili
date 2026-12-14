@@ -1,0 +1,27 @@
+{
+  "workload": "W3_demo",
+  "scenario": "e2_noop_cached",
+  "command": "'<repo>/third_party/odin-release/odin-macos-arm64-nightly+2026-12-01/odin' build examples/demo -o:none -debug '-out:<repo>/work/bench/edits/W3_demo/e2_noop_cached/bin' -internal-cached",
+  "prepare": null,
+  "median": 0.441228375,
+  "mean": 0.4409982831,
+  "stddev": 0.005174660603468748,
+  "min": 0.428597958,
+  "max": 0.44673604100000003,
+  "cv": 0.011733969953564086,
+  "outputs_before": [
+    ".odin-cache",
+    "bin",
+    "bin.dSYM"
+  ],
+  "outputs_after": [
+    ".odin-cache",
+    "bin",
+    "bin.dSYM"
+  ],
+  "cache_dir_found": [
+    ""
+  ],
+  "cache_listing": "",
+  "odin": "release"
+}

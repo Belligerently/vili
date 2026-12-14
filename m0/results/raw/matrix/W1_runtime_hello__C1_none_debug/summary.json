@@ -1,0 +1,120 @@
+{
+  "batch": "matrix",
+  "cell": "W1_runtime_hello__C1_none_debug",
+  "workload": "W1_runtime_hello",
+  "config": "C1_none_debug",
+  "mode": "build",
+  "flags": [
+    "-o:none",
+    "-debug"
+  ],
+  "command": "'<repo>/third_party/odin-release/odin-macos-arm64-nightly+2026-12-01/odin' build . -o:none -debug '-out:<repo>/work/bench/matrix/W1_runtime_hello__C1_none_debug/bin'",
+  "cwd": "<repo>/m0/workloads/w1_runtime",
+  "odin": "release",
+  "instrumented": [
+    {
+      "real_s": 0.21,
+      "user_s": 0.15,
+      "sys_s": 0.13,
+      "max_rss_bytes": 163692544,
+      "peak_footprint_bytes": 136348392,
+      "instructions_retired": 1173654981,
+      "cycles_elapsed": 549876725,
+      "involuntary_ctx_switches": 5490,
+      "driver_wall_s": 0.214208209,
+      "swap_used_mb_after": 387.19,
+      "binary_bytes": 105536,
+      "size_cmd": [
+        "49152",
+        "16384",
+        "0",
+        "4295016448",
+        "4295081984",
+        "10001c000"
+      ]
+    },
+    {
+      "real_s": 0.26,
+      "user_s": 0.16,
+      "sys_s": 0.06,
+      "max_rss_bytes": 162709504,
+      "peak_footprint_bytes": 135348968,
+      "instructions_retired": 1067020383,
+      "cycles_elapsed": 435596462,
+      "involuntary_ctx_switches": 1619,
+      "driver_wall_s": 0.26927583299999996,
+      "swap_used_mb_after": 387.19,
+      "binary_bytes": 105520,
+      "size_cmd": [
+        "49152",
+        "16384",
+        "0",
+        "4295016448",
+        "4295081984",
+        "10001c000"
+      ]
+    },
+    {
+      "real_s": 0.11,
+      "user_s": 0.17,
+      "sys_s": 0.06,
+      "max_rss_bytes": 163872768,
+      "peak_footprint_bytes": 136545024,
+      "instructions_retired": 1064887780,
+      "cycles_elapsed": 449339643,
+      "involuntary_ctx_switches": 1197,
+      "driver_wall_s": 0.11660458299999998,
+      "swap_used_mb_after": 387.19,
+      "binary_bytes": 105536,
+      "size_cmd": [
+        "49152",
+        "16384",
+        "0",
+        "4295016448",
+        "4295081984",
+        "10001c000"
+      ]
+    }
+  ],
+  "hyperfine_attempts": [
+    {
+      "mean": 0.1252790375,
+      "stddev": 0.0033624852090139204,
+      "median": 0.12608237500000002,
+      "min": 0.11938504100000001,
+      "max": 0.13047704200000002,
+      "mad": 0.0026821659999999997,
+      "cpu_mean": 0.23438220000000004,
+      "user_mean": 0.1672519,
+      "system_mean": 0.0671303,
+      "rss_median_bytes": 163995648.0,
+      "rss_max_bytes": 164397056.0,
+      "instructions_median": 1063290151.5,
+      "cycles_median": 443426427.5,
+      "attempt": 0,
+      "cv": 0.026839966814192043,
+      "runs": 10
+    }
+  ],
+  "final": {
+    "mean": 0.1252790375,
+    "stddev": 0.0033624852090139204,
+    "median": 0.12608237500000002,
+    "min": 0.11938504100000001,
+    "max": 0.13047704200000002,
+    "mad": 0.0026821659999999997,
+    "cpu_mean": 0.23438220000000004,
+    "user_mean": 0.1672519,
+    "system_mean": 0.0671303,
+    "rss_median_bytes": 163995648.0,
+    "rss_max_bytes": 164397056.0,
+    "instructions_median": 1063290151.5,
+    "cycles_median": 443426427.5,
+    "attempt": 0,
+    "cv": 0.026839966814192043,
+    "runs": 10
+  },
+  "cv_ok": true,
+  "thermal_after": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+  "timestamp": "2026-12-13T18:04:21.687326"
+}

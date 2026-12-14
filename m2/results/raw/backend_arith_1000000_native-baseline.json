@@ -1,0 +1,43 @@
+{
+ "kind": "arith",
+ "size": 1000000,
+ "seed": 1,
+ "backend": "native-baseline",
+ "modules": 1,
+ "funcs": 5441,
+ "blocks": 21509,
+ "oir_insts": 1048784,
+ "gen_ns": 42511958,
+ "verify_ns": 9490250,
+ "first_ns": 81145666,
+ "reps_ns": [
+  77920167,
+  73686458,
+  72446833
+ ],
+ "median_ns": 73686458,
+ "min_ns": 72446833,
+ "cv": 0.0314,
+ "ns_per_inst": 70.26,
+ "instructions_median": 1103951281,
+ "instructions_per_inst": 1052.6,
+ "codegen_ns": 68840000,
+ "object_ns": 4609792,
+ "translate_ns": 0,
+ "setup_ns": 0,
+ "alloc_bytes": 191299162,
+ "alloc_calls": 295432,
+ "footprint_peak_before": 78660064,
+ "footprint_peak_after": 136331792,
+ "obj_bytes": 12843832,
+ "text_bytes": 12430008,
+ "process": {
+  "wall_s": 0.38,
+  "user_s": 0.34,
+  "sys_s": 0.03,
+  "max_rss_bytes": 175243264,
+  "peak_footprint_bytes": 173916712,
+  "instructions_retired": 4963588856,
+  "cycles_elapsed": 1174699324
+ }
+}

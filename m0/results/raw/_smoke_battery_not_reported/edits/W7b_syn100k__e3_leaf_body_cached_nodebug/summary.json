@@ -1,0 +1,25 @@
+{
+  "workload": "W7b_syn100k",
+  "scenario": "e3_leaf_body_cached_nodebug",
+  "command": "env -u HYPERFINE_ITERATION -u HYPERFINE_RANDOMIZED_ENVIRONMENT_OFFSET '<repo>/third_party/odin-release/odin-macos-arm64-nightly+2026-12-01/odin' build . -o:none '-out:<repo>/work/bench/edits/W7b_syn100k/e3_leaf_body_cached_nodebug/bin' -internal-cached",
+  "prepare": "python3 -I '<repo>/m0/scripts/bump.py' '<repo>/work/edits/W7b_syn100k/p0000/p0000.odin'",
+  "median": 1.154741042,
+  "mean": 1.1554259419000001,
+  "stddev": 0.007649958699646017,
+  "min": 1.145397834,
+  "max": 1.173380917,
+  "cv": 0.00662089920455335,
+  "outputs_before": [
+    ".odin-cache",
+    "bin"
+  ],
+  "outputs_after": [
+    ".odin-cache",
+    "bin"
+  ],
+  "cache_dir_found": [
+    ""
+  ],
+  "cache_listing": "",
+  "odin": "release"
+}

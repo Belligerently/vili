@@ -1,0 +1,95 @@
+<repo>/third_party/corpus/odin-http/examples/complete/main.odin(39:2) Warning: 'http.server_shutdown_on_interrupt(&s)' may keep a reference to the stack memory of the local variable 's' after the procedure returns 
+	http.server_shutdown_on_interrupt(&s) 
+	^~~^ 
+	The call to 'http.server_shutdown_on_interrupt' stores its parameter 's' in 'on_interrupt_server' 
+	Suggestion: If this is intended, make it explicit with a conversion to 'rawptr' or 'uintptr', or a 'transmute' 
+Total Time                                                                               -   237.550 ms - 100.00%
+initialization                                                                           -     0.193 ms -   0.08%
+init thread pool                                                                         -     0.321 ms -   0.13%
+init universal                                                                           -     0.303 ms -   0.12%
+init asm tables                                                                          -     0.069 ms -   0.02%
+init checker info                                                                        -         0 ms -      0%
+checker info: general                                                                    -     0.018 ms -   0.00%
+init proc queues                                                                         -     0.459 ms -   0.19%
+parse files                                                                              -    13.750 ms -   5.78%
+type check                                                                               -     0.000 ms -   0.00%
+map full filepaths to scope                                                              -     0.075 ms -   0.03%
+init worker data                                                                         -     0.000 ms -   0.00%
+check_import_entities - export entities, scan 'when' and 'foreign' blocks, sort packages -     0.846 ms -   0.35%
+check_import_entities - imports                                                          -     0.296 ms -   0.12%
+check_import_entities - resolve 'when' and 'foreign' blocks                              -     0.598 ms -   0.25%
+correct type aliases and add entities from packages                                      -     0.118 ms -   0.04%
+export entities - post                                                                   -     0.043 ms -   0.01%
+add entities from queues                                                                 -     0.004 ms -   0.00%
+check all global entities                                                                -     0.198 ms -   0.08%
+check all global entities - build groups                                                 -     1.299 ms -   0.54%
+check all global entities - check groups                                                 -     8.371 ms -   3.52%
+check file scope directives                                                              -     0.059 ms -   0.02%
+init preload                                                                             -     0.000 ms -   0.00%
+add global untyped expression to queue                                                   -     0.000 ms -   0.00%
+check procedure bodies                                                                   -    11.008 ms -   4.63%
+check foreign import fullpaths                                                           -     0.031 ms -   0.01%
+add entities from procedure bodies                                                       -     0.042 ms -   0.01%
+add basic type information                                                               -     0.003 ms -   0.00%
+check deferred procedures                                                                -     0.005 ms -   0.00%
+check objc context provider procedures                                                   -     0.000 ms -   0.00%
+generate global init order graph nodes                                                   -     0.132 ms -   0.05%
+start scope usages and type and inline cycles                                            -     0.337 ms -   0.14%
+start global init order                                                                  -     0.005 ms -   0.00%
+wait for scope usages                                                                    -     0.032 ms -   0.01%
+generate minimum dependency set                                                          -     0.743 ms -   0.31%
+check bodies have all been checked                                                       -     0.047 ms -   0.01%
+check test procedures                                                                    -     0.000 ms -   0.00%
+wait for type and inline cycles                                                          -     0.000 ms -   0.00%
+wait for global init order                                                               -     0.108 ms -   0.04%
+check entry point                                                                        -     0.000 ms -   0.00%
+check unchecked (safety measure)                                                         -     0.447 ms -   0.18%
+check atomics                                                                            -     0.190 ms -   0.08%
+check escapes                                                                            -     5.141 ms -   2.16%
+check unique link names                                                                  -     0.114 ms -   0.04%
+check unique package names                                                               -     0.004 ms -   0.00%
+sanity checks                                                                            -     0.000 ms -   0.00%
+check instrumentation calls                                                              -         0 ms -      0%
+add untyped expression values                                                            -     0.368 ms -   0.15%
+initialize and check for collisions in type info array                                   -     0.051 ms -   0.02%
+sort init and fini procedures                                                            -     0.005 ms -   0.00%
+check intrinsics.__entry_point usage                                                     -     0.000 ms -   0.00%
+collate type info stuff                                                                  -     0.001 ms -   0.00%
+type check finish                                                                        -     1.307 ms -   0.55%
+LLVM API Code Gen (  105 modules )                                                       -     0.000 ms -   0.00%
+LLVM Initializtion                                                                       -     0.093 ms -   0.03%
+LLVM Create Target Machine                                                               -    16.113 ms -   6.78%
+LLVM Global Variables                                                                    -     0.377 ms -   0.15%
+LLVM Runtime Objective-C Names Creation                                                  -     0.002 ms -   0.00%
+LLVM Runtime Startup Creation (Global Variables & @(init))                               -     0.076 ms -   0.03%
+LLVM Runtime Cleanup Creation & @(fini)                                                  -     0.048 ms -   0.02%
+LLVM Global Procedures and Types                                                         -     1.585 ms -   0.66%
+LLVM Procedure Generation                                                                -     9.775 ms -   4.11%
+LLVM Procedure Generation (queued)                                                       -     0.108 ms -   0.04%
+Finalize objc names                                                                      -     0.008 ms -   0.00%
+LLVM Add Foreign Library Paths                                                           -     0.002 ms -   0.00%
+LLVM Verify Procedures                                                                   -     3.052 ms -   1.28%
+LLVM Function Pass                                                                       -     1.087 ms -   0.45%
+LLVM Remove Unused Functions and Globals                                                 -     0.102 ms -   0.04%
+LLVM Module Pass and Verification                                                        -    38.528 ms -  16.21%
+LLVM Correct Entity Linkage                                                              -     0.036 ms -   0.01%
+LLVM Object Generation (76 used modules)                                                 -    68.698 ms -  28.91%
+ld-link                                                                                  -    50.683 ms -  21.33%
+        0.25 real         1.14 user         0.17 sys
+           398229504  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               33134  page reclaims
+                 192  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   6  voluntary context switches
+                1645  involuntary context switches
+          8060556145  instructions retired
+          3510222493  cycles elapsed
+           369361808  peak memory footprint

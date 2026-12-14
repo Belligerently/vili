@@ -1,0 +1,38 @@
+    Checking oir v0.0.1 (<repo>/crates/oir)
+    Checking codegen_native v0.0.1 (<repo>/crates/codegen_native)
+    Checking codegen_cranelift v0.0.1 (<repo>/crates/codegen_cranelift)
+    Checking odinc v0.0.1 (<repo>/crates/odinc)
+    Checking difftest v0.0.1 (<repo>/crates/difftest)
+error: methods called `from_*` usually take no `self`
+   --> crates/difftest/src/bench.rs:129:17
+    |
+129 |     fn from_i64(&mut self, t: Ty, v: ValueId) -> ValueId {
+    |                 ^^^^^^^^^
+    |
+    = help: consider choosing a less ambiguous name
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#wrong_self_convention
+    = note: `-D clippy::wrong-self-convention` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::wrong_self_convention)]`
+
+error: methods with the following characteristics: (`to_*` and `self` type is not `Copy`) usually take `self` by reference
+   --> crates/difftest/src/bench.rs:138:15
+    |
+138 |     fn to_i64(&mut self, t: Ty, v: ValueId) -> ValueId {
+    |               ^^^^^^^^^
+    |
+    = help: consider choosing a less ambiguous name
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#wrong_self_convention
+
+error: manual implementation of `.is_multiple_of()`
+   --> crates/difftest/src/bench.rs:628:50
+    |
+628 |                     gen_pressure(name, &mut rng, (idx % 2 == 0).then_some(leaves[0]))
+    |                                                  ^^^^^^^^^^^^^^ help: replace with: `idx.is_multiple_of(2)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#manual_is_multiple_of
+    = note: `-D clippy::manual-is-multiple-of` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::manual_is_multiple_of)]`
+
+error: could not compile `difftest` (bin "difftest" test) due to 3 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `difftest` (bin "difftest") due to 3 previous errors

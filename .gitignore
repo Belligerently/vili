@@ -1,0 +1,38 @@
+# Build output
+target/
+*.o
+
+# Downloaded toolchains, upstream sources and corpora (kept locally; see m0/README.md)
+third_party/
+
+# Scratch space, benchmark objects and executables, recovery archives (kept locally)
+work/
+*.tar.gz
+
+# Generated synthetic workloads: regenerate deterministically with m0/scripts/gen_synthetic.py
+m0/workloads/synthetic/
+
+# Odin build cache
+.odin-cache/
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Environment files and credentials
+.env
+.env.*
+
+# Private AI-agent configuration
+.claude/
+CLAUDE.local.md
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*~
+
+# macOS metadata
+.DS_Store
+._*

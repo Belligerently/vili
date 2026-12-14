@@ -1,0 +1,64 @@
+thermal before: 'Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded'
+## backend
+   ok bench-check small 10000 1: 13395 OIR instructions, 6 output lines, every backend matches the interpreter
+   ok bench-check small 100000 1: 133695 OIR instructions, 58 output lines, every backend matches the interpreter
+   ok bench-check small 1000000 1: 1336845 OIR instructions, 579 output lines, every backend matches the interpreter
+   ok bench-check large 10000 1: 10454 OIR instructions, 1 output lines, every backend matches the interpreter
+   ok bench-check large 100000 1: 104207 OIR instructions, 1 output lines, every backend matches the interpreter
+   ok bench-check large 1000000 1: 1018749 OIR instructions, 1 output lines, every backend matches the interpreter
+   ok bench-check branch 10000 1: 10509 OIR instructions, 1 output lines, every backend matches the interpreter
+   ok bench-check branch 100000 1: 103795 OIR instructions, 7 output lines, every backend matches the interpreter
+   ok bench-check branch 1000000 1: 1037893 OIR instructions, 65 output lines, every backend matches the interpreter
+   ok bench-check arith 10000 1: 10649 OIR instructions, 1 output lines, every backend matches the interpreter
+   ok bench-check arith 100000 1: 104999 OIR instructions, 9 output lines, every backend matches the interpreter
+   ok bench-check arith 1000000 1: 1048784 OIR instructions, 84 output lines, every backend matches the interpreter
+   ok bench-check float 10000 1: 10786 OIR instructions, 2 output lines, every backend matches the interpreter
+   ok bench-check float 100000 1: 107508 OIR instructions, 13 output lines, every backend matches the interpreter
+   ok bench-check float 1000000 1: 1074372 OIR instructions, 128 output lines, every backend matches the interpreter
+   ok bench-check call 10000 1: 12258 OIR instructions, 2 output lines, every backend matches the interpreter
+   ok bench-check call 100000 1: 124085 OIR instructions, 19 output lines, every backend matches the interpreter
+   ok bench-check call 1000000 1: 1234516 OIR instructions, 181 output lines, every backend matches the interpreter
+   ok bench-check pressure 10000 1: 10575 OIR instructions, 1 output lines, every backend matches the interpreter
+   ok bench-check pressure 100000 1: 104784 OIR instructions, 9 output lines, every backend matches the interpreter
+   ok bench-check pressure 1000000 1: 1047045 OIR instructions, 81 output lines, every backend matches the interpreter
+== small_10000: 13395 insts; ns/inst native 73 (cv 4.4%), baseline 131, cranelift 857 (cv 9.1%); speedup 11.7x; alloc MB 2.2 vs 14.1; text 77584 vs 70180
+== small_100000: 133695 insts; ns/inst native 69 (cv 12.3%), baseline 90, cranelift 810 (cv 2.1%); speedup 11.8x; alloc MB 22.3 vs 129.2; text 774172 vs 700324
+== small_1000000: 1336845 insts; ns/inst native 71 (cv 1.6%), baseline 95, cranelift 806 (cv 0.0%); speedup 11.4x; alloc MB 219.3 vs 1281.7; text 7740932 vs 7002488
+== large_10000: 10454 insts; ns/inst native 57 (cv 9.4%), baseline 89, cranelift 787 (cv 12.5%); speedup 13.7x; alloc MB 0.9 vs 13.0; text 29784 vs 34248
+== large_100000: 104207 insts; ns/inst native 42 (cv 13.3%), baseline 59, cranelift 771 (cv 1.1%); speedup 18.4x; alloc MB 8.5 vs 79.6; text 296972 vs 336384
+== large_1000000: 1018749 insts; ns/inst native 35 (cv 2.9%), baseline 53, cranelift 775 (cv 4.4%); speedup 21.9x; alloc MB 81.7 vs 464.9; text 2886792 vs 3265336
+== branch_10000: 10509 insts; ns/inst native 64 (cv 8.2%), baseline 96, cranelift 525 (cv 10.4%); speedup 8.2x; alloc MB 1.0 vs 7.2; text 44872 vs 41172
+== branch_100000: 103795 insts; ns/inst native 46 (cv 18.0%), baseline 63, cranelift 508 (cv 1.5%); speedup 11.2x; alloc MB 9.8 vs 62.2; text 444264 vs 407728
+== branch_1000000: 1037893 insts; ns/inst native 37 (cv 0.4%), baseline 59, cranelift 508 (cv 1.2%); speedup 13.7x; alloc MB 106.6 vs 616.1; text 4444644 vs 4079484
+== arith_10000: 10649 insts; ns/inst native 77 (cv 11.3%), baseline 116, cranelift 813 (cv 3.4%); speedup 10.5x; alloc MB 1.1 vs 7.9; text 44060 vs 57356
+== arith_100000: 104999 insts; ns/inst native 54 (cv 13.5%), baseline 72, cranelift 811 (cv 4.1%); speedup 14.9x; alloc MB 11.5 vs 70.2; text 437584 vs 572664
+== arith_1000000: 1048784 insts; ns/inst native 47 (cv 0.9%), baseline 70, cranelift 819 (cv 0.8%); speedup 17.5x; alloc MB 110.4 vs 685.6; text 4375604 vs 5779260
+== float_10000: 10786 insts; ns/inst native 69 (cv 9.2%), baseline 98, cranelift 582 (cv 11.0%); speedup 8.4x; alloc MB 1.0 vs 6.2; text 39724 vs 36728
+== float_100000: 107508 insts; ns/inst native 45 (cv 13.8%), baseline 65, cranelift 552 (cv 0.5%); speedup 12.2x; alloc MB 10.0 vs 50.5; text 395140 vs 364660
+== float_1000000: 1074372 insts; ns/inst native 38 (cv 0.4%), baseline 61, cranelift 553 (cv 0.7%); speedup 14.5x; alloc MB 108.5 vs 501.3; text 3957408 vs 3647184
+== call_10000: 12258 insts; ns/inst native 112 (cv 14.4%), baseline 134, cranelift 1063 (cv 8.5%); speedup 9.5x; alloc MB 1.8 vs 15.8; text 94616 vs 93296
+== call_100000: 124085 insts; ns/inst native 69 (cv 13.4%), baseline 85, cranelift 1041 (cv 0.3%); speedup 15.0x; alloc MB 19.4 vs 135.8; text 956584 vs 925820
+== call_1000000: 1234516 insts; ns/inst native 68 (cv 1.0%), baseline 88, cranelift 1045 (cv 0.1%); speedup 15.3x; alloc MB 183.0 vs 1300.4; text 9504844 vs 9215820
+== pressure_10000: 10575 insts; ns/inst native 99 (cv 14.0%), baseline 125, cranelift 1149 (cv 10.0%); speedup 11.6x; alloc MB 1.8 vs 9.7; text 104604 vs 78584
+== pressure_100000: 104784 insts; ns/inst native 70 (cv 17.2%), baseline 79, cranelift 1131 (cv 0.3%); speedup 16.3x; alloc MB 16.9 vs 87.0; text 1038000 vs 779296
+== pressure_1000000: 1047045 insts; ns/inst native 59 (cv 1.5%), baseline 77, cranelift 1131 (cv 0.3%); speedup 19.3x; alloc MB 180.8 vs 848.2; text 10372312 vs 7788604
+== S3_synth_1k: 4538 insts; ns/inst native 72 (cv 4.2%), baseline 132, cranelift 699 (cv 13.8%); speedup 9.7x; alloc MB 0.5 vs 2.9; text 14588 vs 11748
+== S4_synth_10k: 45127 insts; ns/inst native 52 (cv 7.3%), baseline 73, cranelift 487 (cv 3.4%); speedup 9.4x; alloc MB 4.6 vs 27.7; text 145160 vs 116536
+== S5_synth_100k: 451027 insts; ns/inst native 41 (cv 1.3%), baseline 64, cranelift 502 (cv 2.5%); speedup 12.2x; alloc MB 46.9 vs 275.2; text 1451824 vs 1165800
+== corpus: 17509 insts; ns/inst native 132 (cv 2.2%), baseline 142, cranelift 1814 (cv 1.1%); speedup 13.7x; alloc MB 3.9 vs 63.1; text 96560 vs 151692
+## e2e
+== e2e S3_synth_1k: official -o:none 97.3 ms, official -o:minimal 96.3 ms, odinc native 35.5 ms, odinc native-baseline 35.5 ms, odinc cranelift 38.6 ms
+   codegen ms: native 0.4, native-baseline 0.5, cranelift 2.9
+== e2e S4_synth_10k: official -o:none 194.4 ms, official -o:minimal 181.0 ms, odinc native 51.4 ms, odinc native-baseline 53.0 ms, odinc cranelift 74.4 ms
+   codegen ms: native 2.9, native-baseline 3.9, cranelift 23.6
+== e2e S5_synth_100k: official -o:none 1174.4 ms, official -o:minimal 1090.0 ms, odinc native 201.8 ms, odinc native-baseline 220.1 ms, odinc cranelift 423.7 ms
+   codegen ms: native 30.6, native-baseline 41.6, cranelift 236.5
+## runtime
+== runtime R1_int (n=20000000): official -o:none 218 ms, official -o:minimal 86 ms, odinc native 73 ms, odinc native-baseline 573 ms, odinc cranelift 95 ms
+== runtime R2_float (n=20000000): official -o:none 108 ms, official -o:minimal 143 ms, odinc native 59 ms, odinc native-baseline 547 ms, odinc cranelift 59 ms
+== runtime R3_branch (n=1500000): official -o:none 450 ms, official -o:minimal 659 ms, odinc native 368 ms, odinc native-baseline 1083 ms, odinc cranelift 331 ms
+== runtime R4_calls (n=10000000): official -o:none 106 ms, official -o:minimal 86 ms, odinc native 54 ms, odinc native-baseline 537 ms, odinc cranelift 58 ms
+== runtime R5_recursion (n=36): official -o:none 78 ms, official -o:minimal 71 ms, odinc native 64 ms, odinc native-baseline 172 ms, odinc cranelift 70 ms
+== runtime R6_globals (n=20000000): official -o:none 97 ms, official -o:minimal 98 ms, odinc native 97 ms, odinc native-baseline 337 ms, odinc cranelift 97 ms
+== runtime R7_mixed (n=6000): official -o:none 256 ms, official -o:minimal 122 ms, odinc native 121 ms, odinc native-baseline 536 ms, odinc cranelift 111 ms
+thermal after: 'Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded'

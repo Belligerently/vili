@@ -1,0 +1,162 @@
+//! Deterministic textual form of OIR and stable content fingerprints.
+//!
+//! The printed form depends only on the module's contents (never on addresses,
+//! hash-map order or timing), so it is suitable for snapshot tests and, later, as
+//! the input to per-function / per-package cache keys.
+
+use crate::*;
+use std::fmt::Write;
+
+fn sig_str(sig: &Sig) -> String {
+    let mut s = String::from("(");
+    for (i, p) in sig.params.iter().enumerate() {
+        if i > 0 {
+            s.push_str(", ");
+        }
+        s.push_str(&abi_str(p));
+    }
+    s.push(')');
+    if let Some(r) = &sig.ret {
+        let _ = write!(s, " -> {}", abi_str(r));
+    }
+    let _ = write!(s, " {}", if sig.cc == CallConv::Odin { "odin" } else { "c" });
+    s
+}
+
+fn abi_str(p: &AbiParam) -> String {
+    match p.ext {
+        Ext::None => p.ty.name().to_string(),
+        Ext::Sext => format!("{} sext", p.ty.name()),
+        Ext::Zext => format!("{} zext", p.ty.name()),
+    }
+}
+
+fn args_str(args: &[ValueId]) -> String {
+    args.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ")
+}
+
+fn gname(m: &Module, g: GlobalId) -> &str {
+    m.globals.get(g.index()).map(|g| g.name.as_str()).unwrap_or("?")
+}
+
+/// Instructions refer to other module items by symbol name, never by numeric id, so a
+/// function's text does not change when unrelated items are added or reordered.
+pub fn inst_str(m: &Module, f: &Func, inst: &Inst) -> String {
+    let mut s = String::new();
+    if let Some(r) = inst.result {
+        let _ = write!(s, "{r}:{} = ", f.value_types[r.index()].name());
+    }
+    match &inst.kind {
+        InstKind::Iconst { ty, imm } => {
+            let _ = write!(s, "iconst.{} {:#x}", ty.name(), imm);
+        }
+        InstKind::Fconst { ty, value } => {
+            let _ = write!(s, "fconst.{} {:#018x}", ty.name(), value.to_bits());
+        }
+        InstKind::LocalGet(l) => {
+            let _ = write!(s, "local.get {l}");
+        }
+        InstKind::LocalSet(l, v) => {
+            let _ = write!(s, "local.set {l}, {v}");
+        }
+        InstKind::GlobalGet(g) => {
+            let _ = write!(s, "global.get @{}", gname(m, *g));
+        }
+        InstKind::GlobalSet(g, v) => {
+            let _ = write!(s, "global.set @{}, {v}", gname(m, *g));
+        }
+        InstKind::DataAddr(d) => {
+            let name = m.data.get(d.index()).map(|d| d.name.as_str()).unwrap_or("?");
+            let _ = write!(s, "data.addr @{name}");
+        }
+        InstKind::Bin { op, ty, a, b } => {
+            let _ = write!(s, "{}.{} {a}, {b}", op.name(), ty.name());
+        }
+        InstKind::Un { op, ty, a } => {
+            let _ = write!(s, "{:?}.{} {a}", op, ty.name());
+        }
+        InstKind::Icmp { cc, ty, a, b } => {
+            let _ = write!(s, "icmp.{:?}.{} {a}, {b}", cc, ty.name());
+        }
+        InstKind::Fcmp { cc, ty, a, b } => {
+            let _ = write!(s, "fcmp.{:?}.{} {a}, {b}", cc, ty.name());
+        }
+        InstKind::Cast { op, from, to, a } => {
+            let _ = write!(s, "{:?}.{}.{} {a}", op, from.name(), to.name());
+        }
+        InstKind::Call { func, args } => {
+            let name = m.funcs.get(func.index()).map(|f| f.name.as_str()).unwrap_or("?");
+            let _ = write!(s, "call @{name}({})", args_str(args));
+        }
+        InstKind::CallExtern { ext, args, fixed } => {
+            let name = m.externs.get(ext.index()).map(|e| e.name.as_str()).unwrap_or("?");
+            let _ = write!(s, "call.extern @{name}({}) fixed={fixed}", args_str(args));
+        }
+    }
+    s
+}
+
+pub fn func_str(m: &Module, f: &Func) -> String {
+    let mut s = String::new();
+    let link = match f.linkage {
+        Linkage::Local => "local",
+        Linkage::Export => "export",
+    };
+    let _ = writeln!(s, "func @{}{} {link} {{", f.name, sig_str(&f.sig));
+    if !f.locals.is_empty() {
+        let locals: Vec<String> = f.locals.iter().enumerate().map(|(i, t)| format!("l{i}:{}", t.name())).collect();
+        let _ = writeln!(s, "  locals {}", locals.join(" "));
+    }
+    for (bi, b) in f.blocks.iter().enumerate() {
+        let _ = writeln!(s, "b{bi}:");
+        for inst in &b.insts {
+            let _ = writeln!(s, "  {}", inst_str(m, f, inst));
+        }
+        let t = match &b.term {
+            Term::Jump(t) => format!("jump {t}"),
+            Term::Br { cond, then_, else_ } => format!("br {cond}, {then_}, {else_}"),
+            Term::Ret(Some(v)) => format!("ret {v}"),
+            Term::Ret(None) => "ret".to_string(),
+            Term::Unreachable => "unreachable".to_string(),
+        };
+        let _ = writeln!(s, "  {t}");
+    }
+    s.push_str("}\n");
+    s
+}
+
+pub fn module_str(m: &Module) -> String {
+    let mut s = String::new();
+    let _ = writeln!(s, "module {}", m.name);
+    for (i, d) in m.data.iter().enumerate() {
+        let _ = writeln!(s, "data d{i} @{} = {:?}", d.name, String::from_utf8_lossy(&d.bytes));
+    }
+    for (i, g) in m.globals.iter().enumerate() {
+        let _ = writeln!(s, "global g{i} @{}: {} = {:#x}", g.name, g.ty.name(), g.init);
+    }
+    for (i, e) in m.externs.iter().enumerate() {
+        let _ = writeln!(s, "extern x{i} @{}{}{}", e.name, sig_str(&e.sig), if e.variadic { " variadic" } else { "" });
+    }
+    for f in &m.funcs {
+        s.push('\n');
+        s.push_str(&func_str(m, f));
+    }
+    s
+}
+
+/// 64-bit FNV-1a. Stable across platforms and runs (unlike `std`'s randomized hasher).
+pub fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// Content fingerprint of one function (its printed form). Callee references are
+/// printed by name, so a fingerprint changes when a callee is renamed but not when
+/// an unrelated function is added before it. Groundwork for per-function caching.
+pub fn func_fingerprint(m: &Module, f: &Func) -> u64 {
+    fnv1a64(func_str(m, f).as_bytes())
+}

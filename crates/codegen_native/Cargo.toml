@@ -1,0 +1,15 @@
+[package]
+name = "codegen_native"
+description = "Original AArch64 (Apple arm64) backend: verified OIR -> Mach-O object, no LLVM or Cranelift"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+oir.workspace = true
+# Mach-O object serialization only (sections, symbols, relocations); no code generation.
+object = { version = "=0.40.0", default-features = false, features = ["write_core", "macho", "std"] }
+
+[lints]
+workspace = true

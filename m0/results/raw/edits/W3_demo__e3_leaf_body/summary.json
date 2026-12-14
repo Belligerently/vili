@@ -1,0 +1,23 @@
+{
+  "workload": "W3_demo",
+  "scenario": "e3_leaf_body",
+  "command": "env -u HYPERFINE_ITERATION -u HYPERFINE_RANDOMIZED_ENVIRONMENT_OFFSET '<repo>/third_party/odin-release/odin-macos-arm64-nightly+2026-12-01/odin' build examples/demo -o:none -debug '-out:<repo>/work/bench/edits/W3_demo/e3_leaf_body/bin'",
+  "prepare": "python3 -I '<repo>/m0/scripts/toggle.py' '<repo>/work/edits/W3_demo/examples/demo/demo.odin' 'fmt.println(\"Hellope\")' 'fmt.println(\"Hellope!\")'",
+  "median": 0.37524220900000005,
+  "mean": 0.3756424126000001,
+  "stddev": 0.0041029355314708875,
+  "min": 0.3674795,
+  "max": 0.38316225000000004,
+  "cv": 0.010922450164965443,
+  "outputs_before": [
+    "bin",
+    "bin.dSYM"
+  ],
+  "outputs_after": [
+    "bin",
+    "bin.dSYM"
+  ],
+  "cache_dir_found": [],
+  "cache_listing": "",
+  "odin": "release"
+}
