@@ -1,13 +1,14 @@
 [package]
 name = "difftest"
-description = "Differential testing, fuzzing and benchmarking harness for odinc"
+description = "Differential testing, fuzzing and benchmarking harness for Vili"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+repository.workspace = true
 
 [dependencies]
-odinc = { workspace = true, default-features = false }
+vili = { workspace = true, default-features = false }
 oir.workspace = true
 # Encoder validation (`difftest enc`) and OIR-level backend tests (`difftest oir`).
 codegen_native.workspace = true

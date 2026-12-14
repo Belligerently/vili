@@ -328,7 +328,7 @@ impl<'a> Checker<'a> {
         self.universe();
         self.scopes.push(HashMap::new());
         if self.file.package.name != "main" {
-            return err(at(self.file.package.span), Category::Unsupported, "only 'package main' is supported by odinc M1");
+            return err(at(self.file.package.span), Category::Unsupported, "only 'package main' is supported by Vili (M1 subset)");
         }
         // Pass 1: declare every package-level name (order independent, as in Odin).
         let mut foreign_procs: Vec<(usize, usize)> = Vec::new();
@@ -348,7 +348,7 @@ impl<'a> Checker<'a> {
                 Decl::ForeignImport { name, path, path_span } => {
                     let ok = path == "system:System" || path == "system:c" || path.ends_with(".o") || path.ends_with(".a");
                     if !ok {
-                        return err(at(*path_span), Category::Unsupported, format!("foreign import path {path:?} is not supported by odinc M1"));
+                        return err(at(*path_span), Category::Unsupported, format!("foreign import path {path:?} is not supported by Vili (M1 subset)"));
                     }
                     self.out.foreign_libs.push(path.clone());
                     let lib = self.out.foreign_libs.len() - 1;
@@ -461,7 +461,11 @@ impl<'a> Checker<'a> {
                         };
                         self.convert(v, &op, t, "variable declaration")?;
                         let Some(cv) = self.out.consts[v.id as usize].clone() else {
-                            return err(at(v.span), Category::Unsupported, "global variable initializers that are not constant are not supported by odinc M1");
+                            return err(
+                                at(v.span),
+                                Category::Unsupported,
+                                "global variable initializers that are not constant are not supported by Vili (M1 subset)",
+                            );
                         };
                         (t, Some(cv))
                     } else {
@@ -487,7 +491,7 @@ impl<'a> Checker<'a> {
         match op.kind {
             OpKind::TypeExpr(t) if declared.is_none() => return Ok(SymKind::TypeName(t)),
             OpKind::TypeExpr(_) => return err(at(value.span), Category::TypeMismatch, "a type cannot be the value of a typed constant"),
-            OpKind::ProcRef => return err(at(value.span), Category::Unsupported, "procedure aliases are not supported by odinc M1"),
+            OpKind::ProcRef => return err(at(value.span), Category::Unsupported, "procedure aliases are not supported by Vili (M1 subset)"),
             OpKind::NoValue => return err(at(value.span), Category::TypeMismatch, "Expected a constant value"),
             OpKind::Value => {}
         }
@@ -503,21 +507,21 @@ impl<'a> Checker<'a> {
         };
         let val = self.out.consts[value.id as usize].clone().or(op.val).unwrap();
         if t == Type::UntypedString {
-            return err(at(value.span), Category::Unsupported, "string constants are not supported by odinc M1");
+            return err(at(value.span), Category::Unsupported, "string constants are not supported by Vili (M1 subset)");
         }
         Ok(SymKind::Const { ty: t, val })
     }
 
     fn check_storable(&self, t: Type, span: Span) -> PResult<()> {
         if t == Type::Cstring {
-            return err(at(span), Category::Unsupported, "cstring variables are not supported by odinc M1");
+            return err(at(span), Category::Unsupported, "cstring variables are not supported by Vili (M1 subset)");
         }
         Ok(())
     }
 
     fn resolve_type(&mut self, e: &Expr) -> PResult<Type> {
         let ExprKind::Ident(name) = &e.kind else {
-            return err(at(e.span), Category::Unsupported, "this type expression is not supported by odinc M1");
+            return err(at(e.span), Category::Unsupported, "this type expression is not supported by Vili (M1 subset)");
         };
         let Some(s) = self.lookup(name) else {
             return err(at(e.span), Category::Undeclared, format!("Undeclared name: {name}"));
@@ -526,7 +530,7 @@ impl<'a> Checker<'a> {
         self.resolve_sym(s)?;
         match &self.out.syms[s].kind {
             SymKind::TypeName(t) => Ok(*t),
-            SymKind::Unsupported => err(at(e.span), Category::Unsupported, format!("type '{name}' is not supported by odinc M1")),
+            SymKind::Unsupported => err(at(e.span), Category::Unsupported, format!("type '{name}' is not supported by Vili (M1 subset)")),
             _ => err(at(e.span), Category::TypeMismatch, format!("'{name}' is not a type")),
         }
     }
@@ -536,10 +540,10 @@ impl<'a> Checker<'a> {
             None => Cc::Odin,
             Some((s, _)) if s == "odin" => Cc::Odin,
             Some((s, _)) if s == "c" || s == "cdecl" => Cc::C,
-            Some((s, sp)) => return err(at(*sp), Category::Unsupported, format!("calling convention {s:?} is not supported by odinc M1")),
+            Some((s, sp)) => return err(at(*sp), Category::Unsupported, format!("calling convention {s:?} is not supported by Vili (M1 subset)")),
         };
         if foreign && cc != Cc::C {
-            return err(at(lit.span), Category::Unsupported, "foreign procedures must use the \"c\" calling convention in odinc M1");
+            return err(at(lit.span), Category::Unsupported, "foreign procedures must use the \"c\" calling convention in Vili (M1 subset)");
         }
         let mut export = false;
         let mut link_name = None;
@@ -550,11 +554,11 @@ impl<'a> Checker<'a> {
                     Some(ExprKind::Str(s)) => link_name = Some(String::from_utf8_lossy(s).into_owned()),
                     _ => return err(at(a.name.span), Category::Syntax, "link_name expects a string"),
                 },
-                other => return err(at(a.name.span), Category::Unsupported, format!("attribute '{other}' is not supported by odinc M1")),
+                other => return err(at(a.name.span), Category::Unsupported, format!("attribute '{other}' is not supported by Vili (M1 subset)")),
             }
         }
         if export && cc != Cc::C {
-            return err(at(name.span), Category::Unsupported, "exported procedures must use the \"c\" calling convention in odinc M1");
+            return err(at(name.span), Category::Unsupported, "exported procedures must use the \"c\" calling convention in Vili (M1 subset)");
         }
         let mut params = Vec::new();
         let mut names = Vec::new();
@@ -576,14 +580,14 @@ impl<'a> Checker<'a> {
             Some(r) => {
                 let t = self.resolve_type(r)?;
                 if t == Type::Cstring && !foreign {
-                    return err(at(r.span), Category::Unsupported, "cstring results are not supported by odinc M1");
+                    return err(at(r.span), Category::Unsupported, "cstring results are not supported by Vili (M1 subset)");
                 }
                 Some(t)
             }
             None => None,
         };
         if lit.diverging && !foreign {
-            return err(at(lit.span), Category::Unsupported, "diverging ('-> !') Odin procedures are not supported by odinc M1");
+            return err(at(lit.span), Category::Unsupported, "diverging ('-> !') Odin procedures are not supported by Vili (M1 subset)");
         }
         if c_vararg && cc != Cc::C {
             return err(at(lit.span), Category::Unsupported, "#c_vararg on non-\"c\" procedures");
@@ -693,7 +697,7 @@ impl<'a> Checker<'a> {
             }
             StmtKind::Const { names, ty, values } => {
                 if names.len() != 1 || values.len() != 1 {
-                    return err(at(s.span), Category::Unsupported, "multiple constant declarations are not supported by odinc M1");
+                    return err(at(s.span), Category::Unsupported, "multiple constant declarations are not supported by Vili (M1 subset)");
                 }
                 let kind = self.const_decl(ty.as_ref(), &values[0])?;
                 let sid = self.declare(&names[0], kind)?;
@@ -740,7 +744,7 @@ impl<'a> Checker<'a> {
                 let t = self.unify(lo, &lop, hi, &hop, at(lo.span))?;
                 let t = if t.is_untyped() { t.default_type() } else { t };
                 if !matches!(t, Type::Int(_)) {
-                    return err(at(lo.span), Category::Unsupported, "only integer ranges are supported by odinc M1");
+                    return err(at(lo.span), Category::Unsupported, "only integer ranges are supported by Vili (M1 subset)");
                 }
                 self.convert(lo, &lop, t, "range")?;
                 self.convert(hi, &hop, t, "range")?;
@@ -772,7 +776,7 @@ impl<'a> Checker<'a> {
                         let ty = self.default_type_of(t, &op)?;
                         self.convert(t, &op, ty, "switch")?;
                         if !(matches!(ty, Type::Int(_) | Type::F32 | Type::F64 | Type::Bool)) {
-                            return err(at(t.span), Category::Unsupported, "switch on this type is not supported by odinc M1");
+                            return err(at(t.span), Category::Unsupported, "switch on this type is not supported by Vili (M1 subset)");
                         }
                         Some(ty)
                     }
@@ -925,14 +929,14 @@ impl<'a> Checker<'a> {
                         SymKind::Var { is_param: true, .. } => {
                             return err(at(l.span), Category::NotAssignable, format!("Cannot assign to '{n}' which is a procedure parameter"));
                         }
-                        SymKind::Unsupported => return err(at(l.span), Category::Unsupported, format!("'{n}' is not supported by odinc M1")),
+                        SymKind::Unsupported => return err(at(l.span), Category::Unsupported, format!("'{n}' is not supported by Vili (M1 subset)")),
                         _ => return err(at(l.span), Category::NotAssignable, format!("Cannot assign to '{n}'")),
                     }
                 }
                 ExprKind::Call { .. } | ExprKind::Binary { .. } | ExprKind::Unary { .. } | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::HexFloat(_) => {
                     return err(at(l.span), Category::NotAssignable, "Cannot assign to this expression");
                 }
-                _ => return err(at(l.span), Category::Unsupported, "this assignment target is not supported by odinc M1"),
+                _ => return err(at(l.span), Category::Unsupported, "this assignment target is not supported by Vili (M1 subset)"),
             }
         }
         for (r, t) in rhs.iter().zip(targets) {
@@ -1001,10 +1005,10 @@ impl<'a> Checker<'a> {
             OpKind::Value => {}
             OpKind::NoValue => return err(at(e.span), Category::TypeMismatch, "Expression does not produce a value"),
             OpKind::TypeExpr(_) => return err(at(e.span), Category::TypeMismatch, "A type is not an expression"),
-            OpKind::ProcRef => return err(at(e.span), Category::Unsupported, "procedure values are not supported by odinc M1"),
+            OpKind::ProcRef => return err(at(e.span), Category::Unsupported, "procedure values are not supported by Vili (M1 subset)"),
         }
         if op.ty == Type::UntypedString {
-            return err(at(e.span), Category::Unsupported, "string values are not supported by odinc M1");
+            return err(at(e.span), Category::Unsupported, "string values are not supported by Vili (M1 subset)");
         }
         Ok(op.ty.default_type())
     }
@@ -1152,7 +1156,7 @@ impl<'a> Checker<'a> {
                     SymKind::TypeName(t) => Ok(Operand { ty: *t, val: None, kind: OpKind::TypeExpr(*t) }),
                     SymKind::Proc(_) => Ok(Operand { ty: Type::Invalid, val: None, kind: OpKind::ProcRef }),
                     SymKind::ForeignLib(_) => err(at(e.span), Category::TypeMismatch, format!("'{name}' is a foreign library, not a value")),
-                    SymKind::Unsupported => err(at(e.span), Category::Unsupported, format!("'{name}' is not supported by odinc M1")),
+                    SymKind::Unsupported => err(at(e.span), Category::Unsupported, format!("'{name}' is not supported by Vili (M1 subset)")),
                     SymKind::Pending(_) | SymKind::InProgress => err(at(e.span), Category::InvalidOp, format!("Cyclic reference to '{name}'")),
                 }
             }
@@ -1198,7 +1202,7 @@ impl<'a> Checker<'a> {
                         _ => t.default_type(),
                     };
                     if t == Type::UntypedString {
-                        return err(at(e.span), Category::Unsupported, "string values are not supported by odinc M1");
+                        return err(at(e.span), Category::Unsupported, "string values are not supported by Vili (M1 subset)");
                     }
                 }
                 self.convert(then_, &a, t, "ternary expression")?;
@@ -1218,7 +1222,7 @@ impl<'a> Checker<'a> {
             OpKind::Value => Ok(()),
             OpKind::NoValue => err(at(e.span), Category::TypeMismatch, format!("'{}' used as a value but it does not return one", expr_text(e))),
             OpKind::TypeExpr(_) => err(at(e.span), Category::TypeMismatch, format!("'{}' is a type, not an expression", expr_text(e))),
-            OpKind::ProcRef => err(at(e.span), Category::Unsupported, "procedure values are not supported by odinc M1"),
+            OpKind::ProcRef => err(at(e.span), Category::Unsupported, "procedure values are not supported by Vili (M1 subset)"),
         }
     }
 
@@ -1400,7 +1404,7 @@ impl<'a> Checker<'a> {
                 if a.is_zero() {
                     BigInt::zero()
                 } else if n > MAX_SHIFT {
-                    return err(at(l.span), Category::Unsupported, "constant shifts this large are not supported by odinc M1");
+                    return err(at(l.span), Category::Unsupported, "constant shifts this large are not supported by Vili (M1 subset)");
                 } else {
                     a.shl(n)
                 }
@@ -1457,7 +1461,7 @@ impl<'a> Checker<'a> {
                     self.convert(x, &o, t, "ternary expression")?;
                 }
             }
-            _ => return err(at(e.span), Category::Unsupported, "this untyped non-constant expression is not supported by odinc M1"),
+            _ => return err(at(e.span), Category::Unsupported, "this untyped non-constant expression is not supported by Vili (M1 subset)"),
         }
         self.out.types[e.id as usize] = t;
         Ok(())
@@ -1598,7 +1602,7 @@ impl<'a> Checker<'a> {
             _ => return err(at(callee.span), Category::InvalidOp, format!("'{}' is not a procedure", expr_text(callee))),
         }
         let ExprKind::Ident(_) = &strip_parens(callee).kind else {
-            return err(at(callee.span), Category::Unsupported, "indirect calls are not supported by odinc M1");
+            return err(at(callee.span), Category::Unsupported, "indirect calls are not supported by Vili (M1 subset)");
         };
         let sym = self.out.idents[strip_parens(callee).id as usize].unwrap();
         let SymKind::Proc(pid) = self.out.syms[sym].kind else { unreachable!() };
@@ -1633,7 +1637,7 @@ impl<'a> Checker<'a> {
                     return err(
                         at(a.span),
                         Category::Unsupported,
-                        "string literals as #c_vararg arguments (passed as an Odin 'string') are not supported by odinc M1",
+                        "string literals as #c_vararg arguments (passed as an Odin 'string') are not supported by Vili (M1 subset)",
                     );
                 }
                 let t = self.default_type_of(a, &o)?;

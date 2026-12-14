@@ -1,0 +1,86 @@
+# Lightweight CI: formatting, lints and tests in the three build configurations, plus a native
+# backend smoke test. The differential and benchmark suites need the official Odin release and
+# Homebrew llvm@22, and stay local (see README.md and m2/verify.sh).
+#
+# Cost note: this repository is private, and macOS runner minutes count at a higher rate
+# against the account's included Actions minutes. The workflow therefore runs only when
+# started by hand (Actions tab → CI → Run workflow). To run it on every push and pull request,
+# first confirm the account's Actions billing and spending limit, then uncomment the triggers
+# below.
+name: CI
+
+on:
+  workflow_dispatch:
+  # push:
+  #   branches: [main]
+  # pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    name: fmt, clippy, tests (macOS arm64)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require Apple Silicon
+        run: test "$(uname -m)" = arm64
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustc --version
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (default configuration)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests (default configuration)
+        run: cargo test --workspace --locked
+
+      - name: Clippy and tests (native-only configuration)
+        run: |
+          cargo clippy -p vili --no-default-features --features native --all-targets --locked -- -D warnings
+          cargo test -p vili -p oir -p codegen_native --no-default-features --features vili/native --locked
+
+      - name: Native-only dependency graph has no Cranelift or LLVM
+        run: |
+          ! cargo tree -p vili --no-default-features --features native -e normal --prefix none | grep -iE "cranelift|regalloc|llvm|gimli|wasmtime"
+
+      - name: Clippy and tests (frontend and interpreter only)
+        run: |
+          cargo clippy -p vili -p oir --no-default-features --all-targets --locked -- -D warnings
+          cargo test -p vili -p oir --no-default-features --locked
+
+      - name: Native backend smoke test
+        run: |
+          cargo build --release -p vili --no-default-features --features native --locked
+          ./target/release/vili --version
+          ./target/release/vili build tests/odin/run/070_recursion.odin -o /tmp/vili-070
+          /tmp/vili-070 | head -3
+          ./target/release/vili interp tests/odin/run/070_recursion.odin > /tmp/interp.txt
+          /tmp/vili-070 > /tmp/native.txt
+          cmp /tmp/interp.txt /tmp/native.txt

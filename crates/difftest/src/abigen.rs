@@ -18,7 +18,7 @@
 //! Reproducers stay in work/difftest/abi/<seed>/.
 
 use crate::progen::Rng;
-use crate::{Env, odinc, official_build, run_exe, show};
+use crate::{Env, official_build, run_exe, show, vili};
 use std::fmt::Write;
 use std::path::Path;
 use std::process::Command;
@@ -217,7 +217,7 @@ struct Prog {
 /// Official dev-2026-12 returns a `u8`/`u16` constant with its top bit set from an
 /// `@(export) proc "c"` procedure without zero-extending it (e.g. `mov w0, #-1` for 255),
 /// while clang callers rely on the Apple arm64 convention that the callee extends narrow
-/// return values. Found by this matrix; recorded in docs/M2-PROGRESS.md. odinc extends.
+/// return values. Found by this matrix; recorded in docs/M2-PROGRESS.md. vili extends.
 pub const KNOWN_OFFICIAL_DEVIATION: &str = "official: narrow unsigned return from exported proc \"c\" not zero-extended";
 
 impl Prog {
@@ -447,11 +447,11 @@ pub fn program(seed: u64) -> (String, String, Vec<u32>) {
     (odin, c, p.official_known_bad)
 }
 
-/// Build `src` with odinc using `backend`; returns the executable path.
-pub fn odinc_build(env: &Env, src: &Path, exe: &Path, backend: &str) -> Result<(), String> {
-    let b = odinc(env, &["build", src.to_str().unwrap(), "-o", exe.to_str().unwrap(), "--backend", backend]);
+/// Build `src` with vili using `backend`; returns the executable path.
+pub fn vili_build(env: &Env, src: &Path, exe: &Path, backend: &str) -> Result<(), String> {
+    let b = vili(env, &["build", src.to_str().unwrap(), "-o", exe.to_str().unwrap(), "--backend", backend]);
     if !b.status.success() {
-        return Err(format!("odinc build ({backend}) failed: {}", String::from_utf8_lossy(&b.stderr).trim()));
+        return Err(format!("vili build ({backend}) failed: {}", String::from_utf8_lossy(&b.stderr).trim()));
     }
     Ok(())
 }
@@ -498,7 +498,7 @@ fn check_one(env: &Env, seed: u64) -> Result<bool, String> {
     };
     for backend in &env.backends {
         let exe = dir.join(format!("abi_{seed}.{backend}"));
-        odinc_build(env, &src, &exe, backend)?;
+        vili_build(env, &src, &exe, backend)?;
         let got = run_exe(&exe, &[]);
         if !good(&got) {
             errs.push(format!("{backend} fails the embedded ABI oracle: {}", show(&got)));

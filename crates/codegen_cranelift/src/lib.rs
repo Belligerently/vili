@@ -1,7 +1,7 @@
 //! TEMPORARY prototyping backend (decision D2a): OIR → Cranelift → arm64 Mach-O object.
 //!
 //! This crate is the only place that knows about Cranelift. It can be deleted (and the
-//! `cranelift` feature of `odinc` disabled) without touching OIR or the frontend.
+//! `cranelift` feature of `vili` disabled) without touching OIR or the frontend.
 //!
 //! OIR semantics that Cranelift does not provide directly are expanded here:
 //! * integer division/remainder: a zero divisor executes `brk` (SIGTRAP, like the

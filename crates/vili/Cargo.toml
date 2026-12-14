@@ -1,10 +1,11 @@
 [package]
-name = "odinc"
-description = "Independent Odin compiler (M1 subset): frontend, OIR lowering and driver"
+name = "vili"
+description = "Vili: an independent Odin compiler written in Rust (frontend, OIR lowering and the `vili` driver)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+repository.workspace = true
 
 [features]
 default = ["cranelift", "native"]

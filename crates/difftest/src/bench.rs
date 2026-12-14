@@ -5,7 +5,7 @@
 //! difftest bench-check KIND SIZE SEED                 interpreter vs every backend on that workload
 //! ```
 //! `KIND` is a generated OIR shape (see [`KINDS`]), `odin:PATH` (an Odin source file lowered
-//! by the odinc frontend) or `corpus` (every accepted `tests/odin/run` program, compiled
+//! by the vili frontend) or `corpus` (every accepted `tests/odin/run` program, compiled
 //! one module at a time). Generation and verification happen before any timing, so every
 //! backend receives exactly the same verified OIR, and the frontend never contributes to
 //! backend numbers. `BACKEND` is `native`, `native-baseline`, `cranelift` or `none` (the
@@ -687,12 +687,12 @@ pub fn generate(kind: &str, size: usize, seed: u64) -> Result<Module, String> {
 fn modules(env: &Env, kind: &str, size: usize, seed: u64) -> Result<Vec<Module>, String> {
     let lower = |path: &std::path::Path| -> Result<Option<Module>, String> {
         let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let Ok(ast) = odinc::parser::parse_file(&src) else { return Ok(None) };
-        let Ok(ck) = odinc::check::check(&ast) else { return Ok(None) };
-        Ok(Some(odinc::lower::lower(&ast, &ck)))
+        let Ok(ast) = vili::parser::parse_file(&src) else { return Ok(None) };
+        let Ok(ck) = vili::check::check(&ast) else { return Ok(None) };
+        Ok(Some(vili::lower::lower(&ast, &ck)))
     };
     if let Some(path) = kind.strip_prefix("odin:") {
-        return Ok(vec![lower(std::path::Path::new(path))?.ok_or_else(|| format!("{path}: rejected by the odinc frontend"))?]);
+        return Ok(vec![lower(std::path::Path::new(path))?.ok_or_else(|| format!("{path}: rejected by the vili frontend"))?]);
     }
     if kind == "corpus" {
         let mut files: Vec<_> = std::fs::read_dir(env.root.join("tests/odin/run"))
@@ -791,7 +791,7 @@ pub fn run(env: &Env, args: &[String]) -> bool {
     let insts: usize = vs.iter().map(|m| inst_count(m)).sum();
     let funcs: usize = vs.iter().map(|m| m.funcs.len()).sum();
     let blocks: usize = vs.iter().map(|m| m.funcs.iter().map(|f| f.blocks.len()).sum::<usize>()).sum();
-    let foot_before = odinc::sys::usage().phys_footprint_peak;
+    let foot_before = vili::sys::usage().phys_footprint_peak;
 
     // First (cold) compile, with allocation counting.
     let first = Instant::now();
@@ -809,7 +809,7 @@ pub fn run(env: &Env, args: &[String]) -> bool {
     }
     COUNTING.store(false, Relaxed);
     let first_ns = first.elapsed().as_nanos() as u64;
-    let foot_after = odinc::sys::usage().phys_footprint_peak;
+    let foot_after = vili::sys::usage().phys_footprint_peak;
     let obj_bytes: usize = objs.iter().map(Vec::len).sum();
     let text_bytes: u64 = objs.iter().map(|o| text_size(o).unwrap_or(0)).sum();
     if let (Some(p), Some(o)) = (obj_out, objs.first()) {
@@ -821,7 +821,7 @@ pub fn run(env: &Env, args: &[String]) -> bool {
     let (mut wall, mut instr) = (Vec::new(), Vec::new());
     let mut phases: [Vec<u64>; 4] = Default::default();
     for _ in 0..reps {
-        let u0 = odinc::sys::usage().instructions;
+        let u0 = vili::sys::usage().instructions;
         let s = Instant::now();
         let mut ph = [0u64; 4];
         for m in &vs {
@@ -832,7 +832,7 @@ pub fn run(env: &Env, args: &[String]) -> bool {
             }
         }
         wall.push(s.elapsed().as_nanos() as u64);
-        instr.push(odinc::sys::usage().instructions - u0);
+        instr.push(vili::sys::usage().instructions - u0);
         for i in 0..4 {
             phases[i].push(ph[i]);
         }

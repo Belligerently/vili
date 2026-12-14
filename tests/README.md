@@ -1,9 +1,9 @@
-# odinc differential test corpus (M1)
+# Vili differential test corpus (M1)
 
 All programs stay inside the language subset in `docs/M1-SUBSET.md` unless their
 directory says otherwise. Expected results are never stored in the repository:
 the harness builds every program with the pinned official Odin compiler
-(`odin build FILE.odin -file -o:none`) and compares its behaviour with odinc's.
+(`odin build FILE.odin -file -o:none`) and compares its behaviour with Vili's.
 
 ## Layout
 
@@ -11,7 +11,7 @@ the harness builds every program with the pinned official Odin compiler
 |---|---|---|
 | `odin/run/NNN_topic.odin` | Valid subset programs. | stdout and exit status (or terminating signal) must match the official build. |
 | `odin/reject/NNN_topic.odin` | Invalid programs, one error each. | Both compilers reject the file. The first reported error must match the official one in line:col and category. |
-| `odin/unsupported/NNN_topic.odin` | Valid Odin that uses features outside the M1 subset. | The official compiler accepts the file. odinc must refuse it with an `unsupported` error, never miscompile it. |
+| `odin/unsupported/NNN_topic.odin` | Valid Odin that uses features outside the M1 subset. | The official compiler accepts the file. Vili must refuse it with an `unsupported` error, never miscompile it. |
 | `odin/abi/NAME.odin` + `NAME.c` | C ABI interoperability pairs. | Same as `run/`, after `NAME.c` is compiled to `NAME.o` next to the `.odin` file with `clang -c -O0`. |
 
 ## Conventions

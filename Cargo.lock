@@ -224,8 +224,8 @@ version = "0.0.1"
 dependencies = [
  "codegen_cranelift",
  "codegen_native",
- "odinc",
  "oir",
+ "vili",
 ]
 
 [[package]]
@@ -317,15 +317,6 @@ dependencies = [
  "hashbrown 0.17.2",
  "indexmap",
  "memchr",
-]
-
-[[package]]
-name = "odinc"
-version = "0.0.1"
-dependencies = [
- "codegen_cranelift",
- "codegen_native",
- "oir",
 ]
 
 [[package]]
@@ -433,6 +424,15 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "vili"
+version = "0.0.1"
+dependencies = [
+ "codegen_cranelift",
+ "codegen_native",
+ "oir",
+]
 
 [[package]]
 name = "wasmtime-internal-core"

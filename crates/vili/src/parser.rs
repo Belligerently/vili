@@ -81,7 +81,7 @@ impl<'s> Parser<'s> {
         Err(Diag::new(span, Category::Syntax, msg))
     }
     fn unsupported<T>(&self, span: Span, what: &str) -> PResult<T> {
-        Err(Diag::new(span, Category::Unsupported, format!("{what} is not supported by odinc M1 (subset mode)")))
+        Err(Diag::new(span, Category::Unsupported, format!("{what} is not supported by Vili (M1 subset)")))
     }
     fn expect(&mut self, k: Tok, what: &str) -> PResult<Token> {
         if self.kind() == k {
@@ -110,7 +110,7 @@ impl<'s> Parser<'s> {
         Err(Diag::new(
             span,
             Category::Unsupported,
-            format!("nesting deeper than {MAX_NESTING} levels (or expressions taller than {MAX_EXPR_HEIGHT}) is not supported by odinc M1"),
+            format!("nesting deeper than {MAX_NESTING} levels (or expressions taller than {MAX_EXPR_HEIGHT}) is not supported by Vili (M1 subset)"),
         ))
     }
     fn ident(&mut self) -> PResult<Name> {

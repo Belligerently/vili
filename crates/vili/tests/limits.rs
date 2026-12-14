@@ -1,11 +1,11 @@
 //! Worst cases for the frontend's recursive passes at the parser's nesting limits
 //! (M1 review item 6.3). Runs parse → check → lower → verify → print and drop on a thread
-//! with exactly `odinc::FRONTEND_STACK` bytes of stack, in the unoptimized test build
+//! with exactly `vili::FRONTEND_STACK` bytes of stack, in the unoptimized test build
 //! (the deepest stack frames). A stack overflow aborts the test process.
 //!
-//! `ODINC_STACK_PROBE_MIB=<n>` overrides the stack size, to measure the real requirement.
+//! `VILI_STACK_PROBE_MIB=<n>` overrides the stack size, to measure the real requirement.
 
-use odinc::parser::{MAX_EXPR_HEIGHT, MAX_NESTING};
+use vili::parser::{MAX_EXPR_HEIGHT, MAX_NESTING};
 
 const HDR: &str = "package main\nforeign import libc \"system:System\"\nforeign libc { printf :: proc \"c\" (fmt: cstring, #c_vararg args: ..any) -> i32 --- }\ng :: proc(a: i64) -> i64 { return a + 1 }\n";
 
@@ -55,15 +55,15 @@ fn worst_cases() -> Vec<(&'static str, String, bool)> {
 
 #[test]
 fn frontend_worst_cases_fit_the_stack() {
-    let stack = std::env::var("ODINC_STACK_PROBE_MIB").ok().and_then(|s| s.parse::<usize>().ok()).map_or(odinc::FRONTEND_STACK, |m| m << 20);
+    let stack = std::env::var("VILI_STACK_PROBE_MIB").ok().and_then(|s| s.parse::<usize>().ok()).map_or(vili::FRONTEND_STACK, |m| m << 20);
     std::thread::Builder::new()
         .stack_size(stack)
         .spawn(|| {
             for (name, src, ok) in worst_cases() {
                 let r = (|| {
-                    let ast = odinc::parser::parse_file(&src).map_err(|d| d.msg)?;
-                    let ck = odinc::check::check(&ast).map_err(|d| d.msg)?;
-                    let m = odinc::lower::lower(&ast, &ck);
+                    let ast = vili::parser::parse_file(&src).map_err(|d| d.msg)?;
+                    let ck = vili::check::check(&ast).map_err(|d| d.msg)?;
+                    let m = vili::lower::lower(&ast, &ck);
                     oir::verify::verify_module(&m).map_err(|e| e[0].msg.clone())?;
                     let _ = oir::print::module_str(&m);
                     Ok::<(), String>(())

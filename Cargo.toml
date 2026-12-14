@@ -1,12 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/oir", "crates/odinc", "crates/codegen_cranelift", "crates/codegen_native", "crates/difftest"]
+members = ["crates/oir", "crates/vili", "crates/codegen_cranelift", "crates/codegen_native", "crates/difftest"]
 
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
 rust-version = "1.97"
 publish = false
+repository = "https://github.com/Belligerently/vili"
 # License intentionally unset: project license is deferred (decision D5). See docs/PROVENANCE.md.
 
 [workspace.lints.rust]
@@ -18,7 +19,7 @@ dbg_macro = "warn"
 
 [workspace.dependencies]
 oir = { path = "crates/oir" }
-odinc = { path = "crates/odinc" }
+vili = { path = "crates/vili" }
 codegen_cranelift = { path = "crates/codegen_cranelift" }
 codegen_native = { path = "crates/codegen_native" }
 # Temporary prototyping backend (decision D2a). Exact pins so builds are reproducible.

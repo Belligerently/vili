@@ -1,4 +1,4 @@
-//! The libc host used by `odinc interp`: implements the foreign procedures the M1 subset
+//! The libc host used by `vili interp`: implements the foreign procedures the M1 subset
 //! programs call (`printf`, `puts`, `putchar`, `exit`) on top of the real C library so
 //! output is buffered exactly as in a compiled program. Any other foreign procedure is
 //! reported as an interpreter limitation, never silently ignored.

@@ -1,4 +1,4 @@
-//! The only module of `odinc` that uses `unsafe`: thin wrappers over macOS libc.
+//! The only module of `vili` that uses `unsafe`: thin wrappers over macOS libc.
 //!
 //! Why unsafe is needed here, and why each use is sound:
 //! * Resource accounting (`getrusage`, `proc_pid_rusage`, `mach_absolute_time`,

@@ -172,9 +172,9 @@ fn mutate(rng: &mut Rng, src: &[u8], other: &[u8]) -> Vec<u8> {
 /// Run every phase on `src`; Ok(true) if the checker accepted it, Err on an oracle violation.
 fn check_one(src: &str) -> Result<bool, String> {
     let r = catch_unwind(AssertUnwindSafe(|| {
-        let Ok(ast) = odinc::parser::parse_file(src) else { return Ok(false) };
-        let Ok(ck) = odinc::check::check(&ast) else { return Ok(false) };
-        let m = odinc::lower::lower(&ast, &ck);
+        let Ok(ast) = vili::parser::parse_file(src) else { return Ok(false) };
+        let Ok(ck) = vili::check::check(&ast) else { return Ok(false) };
+        let m = vili::lower::lower(&ast, &ck);
         let _ = oir::print::module_str(&m);
         let v = oir::verify::verify(m).map_err(|errs| format!("OIR verification failed: {}", errs[0].msg))?;
         codegen_native::compile(&v, codegen_native::Mode::Fast).map_err(|e| format!("native backend: {e}"))?;
@@ -219,7 +219,7 @@ pub fn run(env: &Env, n: usize, seed: u64) -> bool {
             let accepted = accepted.clone();
             let out = out.clone();
             std::thread::Builder::new()
-                .stack_size(odinc::FRONTEND_STACK)
+                .stack_size(vili::FRONTEND_STACK)
                 .spawn(move || {
                     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (t as u64 + 1));
                     for i in (t..n).step_by(threads) {

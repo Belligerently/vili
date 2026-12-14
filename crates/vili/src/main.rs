@@ -1,24 +1,49 @@
-//! `odinc` command-line driver.
+//! `vili` command-line driver.
+//!
+//! Vili is an independent Odin compiler; it is not the official Odin compiler.
 //!
 //! ```text
-//! odinc check  FILE.odin
-//! odinc interp FILE.odin            run through the OIR interpreter
-//! odinc build  FILE.odin [-o EXE] [--backend NAME] [--emit-oir PATH|-] [--timings PATH] [--keep-obj]
-//! odinc --version
-//! odinc --backends                  list the code generators compiled into this binary
+//! vili check  FILE.odin
+//! vili interp FILE.odin            run through the OIR interpreter
+//! vili build  FILE.odin [-o EXE] [--backend NAME] [--emit-oir PATH|-] [--timings PATH] [--keep-obj]
+//! vili --version
+//! vili --help
+//! vili --backends                  list the code generators compiled into this binary
 //! ```
 //! `--backend` selects the code generator explicitly; a backend that is not compiled in is
 //! an error, never a fallback. The default is `DEFAULT_BACKEND` if compiled in.
 //! Compile errors go to stderr as `path(line:col) Error: [category] message`, exit 1.
 
-use odinc::{Timer, sys};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Instant;
+use vili::{Timer, sys};
+
+const USAGE: &str = "usage: vili (check|interp|build) FILE.odin [-o EXE] [--backend NAME] [--emit-oir PATH|-] [--timings PATH] [--keep-obj]";
 
 fn usage() -> ExitCode {
-    eprintln!("usage: odinc (check|interp|build) FILE.odin [-o EXE] [--backend NAME] [--emit-oir PATH|-] [--timings PATH] [--keep-obj]");
+    eprintln!("{USAGE}");
+    eprintln!("run 'vili --help' for details");
     ExitCode::from(2)
+}
+
+fn help() {
+    println!("Vili {}: an independent Odin compiler written in Rust (experimental, pre-alpha)", env!("CARGO_PKG_VERSION"));
+    println!("Vili implements a limited subset of Odin and is not the official Odin compiler.\n");
+    println!("{USAGE}\n");
+    println!("commands:");
+    println!("  check  FILE.odin    parse and type-check only");
+    println!("  interp FILE.odin    run the program in the OIR interpreter");
+    println!("  build  FILE.odin    compile and link an arm64 macOS executable (links with clang/ld)\n");
+    println!("options:");
+    println!("  -o EXE              output executable (default: FILE without its extension)");
+    println!("  --backend NAME      code generator: {} (default: {DEFAULT_BACKEND})", BACKENDS.join(", "));
+    println!("  --emit-oir PATH|-   write the verified OIR as text");
+    println!("  --timings PATH      write per-phase timings as JSON");
+    println!("  --keep-obj          keep the intermediate object file");
+    println!("  --backends          list the code generators compiled into this binary");
+    println!("  --version           print the version");
+    println!("  -h, --help          print this help");
 }
 
 struct Opts {
@@ -34,8 +59,12 @@ struct Opts {
 fn parse_args() -> Option<Opts> {
     let mut args = std::env::args().skip(1);
     let cmd = args.next()?;
+    if cmd == "--help" || cmd == "-h" {
+        help();
+        std::process::exit(0);
+    }
     if cmd == "--version" {
-        println!("odinc {} (subset mode; backends: {})", env!("CARGO_PKG_VERSION"), BACKENDS.join(", "));
+        println!("vili {} (experimental, pre-alpha; Odin subset mode; backends: {})", env!("CARGO_PKG_VERSION"), BACKENDS.join(", "));
         std::process::exit(0);
     }
     if cmd == "--backends" {
@@ -81,7 +110,7 @@ fn main() -> ExitCode {
     // The recursive passes are bounded by the parser's nesting limits; this stack size
     // keeps those bounds safe even in unoptimized builds.
     std::thread::Builder::new()
-        .stack_size(odinc::FRONTEND_STACK)
+        .stack_size(vili::FRONTEND_STACK)
         .spawn(move || driver(startup_ns, startup_instr, wall))
         .expect("spawn compiler thread")
         .join()
@@ -91,7 +120,7 @@ fn main() -> ExitCode {
 fn driver(startup_ns: u64, startup_instr: u64, wall: Instant) -> ExitCode {
     let Some(o) = parse_args() else { return usage() };
     let mut t = Timer::new();
-    let fe = match odinc::frontend(&o.input, &mut t) {
+    let fe = match vili::frontend(&o.input, &mut t) {
         Ok(fe) => fe,
         Err(msg) => {
             eprintln!("{msg}");
@@ -103,7 +132,7 @@ fn driver(startup_ns: u64, startup_instr: u64, wall: Instant) -> ExitCode {
         if dest == "-" {
             print!("{text}");
         } else if let Err(e) = std::fs::write(dest, text) {
-            eprintln!("odinc: cannot write {dest}: {e}");
+            eprintln!("vili: cannot write {dest}: {e}");
             return ExitCode::from(1);
         }
     }
@@ -116,7 +145,7 @@ fn driver(startup_ns: u64, startup_instr: u64, wall: Instant) -> ExitCode {
             if let (Some(path), Ok(link_rss)) = (&o.timings, &r) {
                 let json = timings_json(&o.backend, &o.input, startup_ns, startup_instr, &t, total_ns, *link_rss);
                 if let Err(e) = std::fs::write(path, json) {
-                    eprintln!("odinc: cannot write {}: {e}", path.display());
+                    eprintln!("vili: cannot write {}: {e}", path.display());
                     return ExitCode::from(1);
                 }
             }
@@ -138,8 +167,8 @@ fn interp(m: &oir::verify::Verified) -> ExitCode {
         std::thread::Builder::new()
             .stack_size(oir::interp::INTERP_STACK)
             .spawn_scoped(s, || {
-                let mut it = oir::interp::Interpreter::new(m, odinc::host::LibcHost);
-                it.run_main(odinc::lower::ENTRY)
+                let mut it = oir::interp::Interpreter::new(m, vili::host::LibcHost);
+                it.run_main(vili::lower::ENTRY)
             })
             .expect("spawn interpreter thread")
             .join()
@@ -151,7 +180,7 @@ fn interp(m: &oir::verify::Verified) -> ExitCode {
         Ok(oir::interp::Outcome::Trap(_)) => sys::trap_now(),
         Err(e) => {
             sys::c_flush_stdout();
-            eprintln!("odinc: interpreter limitation: {e}");
+            eprintln!("vili: interpreter limitation: {e}");
             ExitCode::from(125)
         }
     }
@@ -168,7 +197,7 @@ fn codegen(backend: &str, m: &oir::verify::Verified) -> Result<Vec<u8>, String> 
         _ => {
             let _ = m;
             Err(format!(
-                "odinc: backend '{backend}' is not available in this build (available: {}); use 'check' or 'interp' to run without a backend",
+                "vili: backend '{backend}' is not available in this build (available: {}); use 'check' or 'interp' to run without a backend",
                 if BACKENDS.is_empty() { "none".to_string() } else { BACKENDS.join(", ") }
             ))
         }
@@ -176,18 +205,18 @@ fn codegen(backend: &str, m: &oir::verify::Verified) -> Result<Vec<u8>, String> 
 }
 
 /// Returns the peak RSS of the linker process.
-fn build(o: &Opts, fe: &odinc::Frontend, t: &mut Timer) -> Result<u64, String> {
+fn build(o: &Opts, fe: &vili::Frontend, t: &mut Timer) -> Result<u64, String> {
     let exe = o.output.clone().unwrap_or_else(|| o.input.with_extension(""));
     // `<exe>.o`, unless that would overwrite an object named by `foreign import` (e.g. building
-    // `-o foo.x` next to `foo.o`): then `<exe>.odinc.o`.
+    // `-o foo.x` next to `foo.o`): then `<exe>.vili.o`.
     let mut obj = exe.with_extension("o");
     let same = |a: &Path, b: &Path| a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y);
     if fe.foreign_objects.iter().any(|f| same(f, &obj)) {
-        obj = PathBuf::from(format!("{}.odinc.o", exe.display()));
+        obj = PathBuf::from(format!("{}.vili.o", exe.display()));
     }
     let bytes = codegen(&o.backend, &fe.module)?;
     t.lap("codegen");
-    std::fs::write(&obj, bytes).map_err(|e| format!("odinc: cannot write {}: {e}", obj.display()))?;
+    std::fs::write(&obj, bytes).map_err(|e| format!("vili: cannot write {}: {e}", obj.display()))?;
     t.lap("write_object");
     let mut cmd = Command::new("clang");
     cmd.arg("-arch").arg("arm64").arg(&obj);
@@ -195,10 +224,10 @@ fn build(o: &Opts, fe: &odinc::Frontend, t: &mut Timer) -> Result<u64, String> {
         cmd.arg(f);
     }
     cmd.arg("-o").arg(&exe);
-    let status = cmd.status().map_err(|e| format!("odinc: cannot run clang: {e}"))?;
+    let status = cmd.status().map_err(|e| format!("vili: cannot run clang: {e}"))?;
     t.lap("link");
     if !status.success() {
-        return Err(format!("odinc: linking failed ({status})"));
+        return Err(format!("vili: linking failed ({status})"));
     }
     if !o.keep_obj {
         let _ = std::fs::remove_file(&obj);

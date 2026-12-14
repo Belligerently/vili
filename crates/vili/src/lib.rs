@@ -1,7 +1,8 @@
-//! odinc: an independent Odin compiler (milestone M1, subset mode).
+//! Vili: an independent Odin compiler written in Rust (experimental; M1 language subset).
 //!
 //! Pipeline: [`lexer`] → [`parser`] → [`check`] (resolution + type checking) →
-//! [`lower`] (OIR) → `oir::verify` → backend (Cranelift, temporary) → system linker.
+//! [`lower`] (OIR) → `oir::verify` → backend (`codegen_native`, or the temporary
+//! `codegen_cranelift`) → system linker.
 
 pub mod ast;
 pub mod bignum;

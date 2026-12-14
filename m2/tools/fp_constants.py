@@ -30,7 +30,7 @@ from fractions import Fraction as F
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 ODIN = os.path.join(ROOT, "third_party", "odin-release", "odin-macos-arm64-nightly+2026-12-01", "odin")
-ODINC = os.path.join(ROOT, "target", "release", "odinc")
+ODINC = os.path.join(ROOT, "target", "release", "vili")  # the compiler binary (named odinc before the Vili rename; result labels keep "odinc" so new runs stay comparable with the recorded data)
 WORK = os.path.join(ROOT, "work", "fp_constants")
 
 FMT = {"f32": (24, -126, 127), "f64": (53, -1022, 1023)}  # precision, emin, emax

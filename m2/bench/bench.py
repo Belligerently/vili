@@ -33,7 +33,7 @@ import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 ODIN = os.path.join(ROOT, "third_party", "odin-release", "odin-macos-arm64-nightly+2026-12-01", "odin")
-ODINC = os.path.join(ROOT, "target", "release", "odinc")
+ODINC = os.path.join(ROOT, "target", "release", "vili")  # the compiler binary (named odinc before the Vili rename; result labels keep "odinc" so new runs stay comparable with the recorded data)
 DIFFTEST = os.path.join(ROOT, "target", "release", "difftest")
 WORK = os.path.join(ROOT, "work", "m2bench")
 QUICK = "--quick" in sys.argv

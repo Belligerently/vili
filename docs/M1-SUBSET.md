@@ -1,13 +1,13 @@
-# M1 language subset (odinc, subset mode)
+# M1 language subset (Vili, subset mode)
 
-This file defines the M1 contract: what odinc accepts, what it must reject, and how the subset compares with the pinned official compiler (`dev-2026-12`, `709b1cf`).
+This file defines the M1 contract: what Vili accepts, what it must reject, and how the subset compares with the pinned official compiler (`dev-2026-12`, `709b1cf`).
 
-Every program in the subset must be valid Odin. The official compiler must accept it and produce the same stdout and exit status as odinc. Anything outside the subset is rejected with an `unsupported` error and is never silently accepted.
+Every program in the subset must be valid Odin. The official compiler must accept it and produce the same stdout and exit status as Vili. Anything outside the subset is rejected with an `unsupported` error and is never silently accepted.
 
 ## Program shape
 
 - A single file containing `package main` and a `main :: proc()` with no parameters and no results.
-- **Subset mode.** The official `base:runtime` is not compiled. odinc emits a C `main` symbol that calls the Odin `main` and returns 0. There is no `context` setup, allocator, `@(init)`/`@(fini)` or runtime type information.
+- **Subset mode.** The official `base:runtime` is not compiled. Vili emits a C `main` symbol that calls the Odin `main` and returns 0. There is no `context` setup, allocator, `@(init)`/`@(fini)` or runtime type information.
   - Odin-convention procedures still receive an implicit `context` pointer as their last parameter, but it is always null in subset mode.
   - Subset mode is temporary and documented (decision D8).
 - **Foreign imports:**
@@ -29,7 +29,7 @@ Every program in the subset must be valid Odin. The official compiler must accep
 | `rune` | Distinct 32-bit signed integer type (as upstream: `rune` and `i32` do not mix without conversion) |
 | `bool` | 1 byte |
 | `f32`, `f64` | IEEE floats |
-| `cstring` | Only as a foreign parameter type, or as a string literal passed to one. A string literal passed to a `#c_vararg` parameter is an Odin `string` upstream (pointer and length), so odinc rejects it as `unsupported` |
+| `cstring` | Only as a foreign parameter type, or as a string literal passed to one. A string literal passed to a `#c_vararg` parameter is an Odin `string` upstream (pointer and length), so Vili rejects it as `unsupported` |
 
 Type aliases (`My_Int :: i32`) are accepted.
 
@@ -46,10 +46,10 @@ Not in the subset, and rejected as `unsupported`:
   - Integer literals are arbitrary precision; bitwise operators on negative constants use infinite two's-complement semantics (libtommath upstream).
   - **Float rounding when a constant gets a float type** (pinned `check_representable_as_constant`, verified by `m2/tools/fp_constants.py` against the official compiler and an exact-rational model):
     - An exact rational (any literal with `.`, and folded float arithmetic) is rounded **once, directly** to `f32` or `f64` (round-half-to-even, subnormals, overflow to infinity is a `const-overflow` error).
-    - An *integer* constant given type `f32` is rounded to `f64` first and then to `f32` (upstream `check_update_float_precision`). This double rounding differs from mathematically correct rounding in rare halfway cases (e.g. `x: f32 = 1152921573326323713` (2^60+2^36+1) gives 2^60, correct rounding gives 2^60+2^37). odinc reproduces the official behaviour, compatibility-first; see `tests/odin/run/200_f32_const_rounding.odin` (constants 1001–1002).
+    - An *integer* constant given type `f32` is rounded to `f64` first and then to `f32` (upstream `check_update_float_precision`). This double rounding differs from mathematically correct rounding in rare halfway cases (e.g. `x: f32 = 1152921573326323713` (2^60+2^36+1) gives 2^60, correct rounding gives 2^60+2^37). Vili reproduces the official behaviour, compatibility-first; see `tests/odin/run/200_f32_const_rounding.odin` (constants 1001–1002).
     - A folded rational whose numerator or denominator exceeds 65536 bits degrades to `f64`, as upstream (`exact_value_rational_arith_result`).
     - Decimal exponents beyond ±65536 are a syntax error ("Invalid float literal"), as upstream.
-  - odinc limit: constant left shifts by more than 65536 bits are `unsupported` (never computed wrongly).
+  - Vili limit: constant left shifts by more than 65536 bits are `unsupported` (never computed wrongly).
 - **Variables:** `x := e`, `x: T = e`, `x: T` (zero-initialised), `a, b := e1, e2`.
 - **Global variables:** `g: T = <constant>` or `g: T` at package scope.
 - **Procedures:**
@@ -123,4 +123,4 @@ Errors use the official format, `path(line:col) Error: message`, with 1-based li
 | `shift-signed` | Shift amount is not unsigned |
 | `div-by-zero-const` | Constant division by zero |
 | `branch` | `break`/`continue`/`fallthrough` outside a valid context |
-| `unsupported` | Valid Odin outside the M1 subset (odinc only), and odinc's own limits: nesting deeper than 1000 statements/unary operators, or expression trees taller than 4000 |
+| `unsupported` | Valid Odin outside the M1 subset (Vili only), and Vili's own limits: nesting deeper than 1000 statements/unary operators, or expression trees taller than 4000 |

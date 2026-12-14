@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! difftest corpus [FILTER]   run/, abi/, reject/ and unsupported/ under tests/odin
-//! difftest gen N [SEED]      N generated programs (official vs each odinc backend vs interp)
+//! difftest gen N [SEED]      N generated programs (official vs each vili backend vs interp)
 //! difftest fuzz N [SEED]     lexer/parser/checker robustness fuzzing (in-process)
 //! difftest abi N [SEED]      randomized C <-> Odin ABI matrix with embedded-literal oracle
 //! difftest enc N [SEED]      native encoder vs llvm-mc and the clang assembler (bytes)
@@ -11,7 +11,7 @@
 //! difftest bench KIND SIZE SEED BACKEND REPS [OBJ]   backend timing on identical verified OIR (JSON)
 //! difftest bench-check KIND SIZE SEED                 a bench workload under every backend vs the interpreter
 //! ```
-//! Every odinc build is run once per backend compiled into odinc (`odinc --backends`), or
+//! Every vili build is run once per backend compiled into vili (`vili --backends`), or
 //! per backend listed in `DIFFTEST_BACKENDS=a,b`; each is named in every failure.
 //! Expected results are never stored: every program is built with the official compiler
 //! (`odin build FILE -file -o:none`) and its behaviour is the oracle. Official builds are
@@ -39,7 +39,7 @@ static ALLOC: bench::Counting = bench::Counting;
 pub struct Env {
     pub root: PathBuf,
     pub odin: PathBuf,
-    pub odinc: PathBuf,
+    pub vili: PathBuf,
     pub work: PathBuf,
     pub backends: Vec<String>,
 }
@@ -49,18 +49,18 @@ impl Env {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
         let odin =
             std::env::var_os("ODIN").map(PathBuf::from).unwrap_or_else(|| root.join("third_party/odin-release/odin-macos-arm64-nightly+2026-12-01/odin"));
-        let odinc = std::env::current_exe().unwrap().parent().unwrap().join("odinc");
+        let vili = std::env::current_exe().unwrap().parent().unwrap().join("vili");
         let work = root.join("work/difftest");
         std::fs::create_dir_all(work.join("ref")).unwrap();
         std::fs::create_dir_all(work.join("out")).unwrap();
         let backends = match std::env::var("DIFFTEST_BACKENDS") {
             Ok(list) => list.split(',').map(str::to_string).filter(|s| !s.is_empty()).collect(),
             Err(_) => {
-                let out = Command::new(&odinc).arg("--backends").output().expect("run odinc --backends");
+                let out = Command::new(&vili).arg("--backends").output().expect("run vili --backends");
                 String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect()
             }
         };
-        Env { root, odin, odinc, work, backends }
+        Env { root, odin, vili, work, backends }
     }
 }
 
@@ -126,8 +126,8 @@ pub fn official_build(env: &Env, src: &Path, extra_key: &[u8]) -> Result<PathBuf
     Ok(exe)
 }
 
-pub fn odinc(env: &Env, args: &[&str]) -> std::process::Output {
-    Command::new(&env.odinc).args(args).output().unwrap()
+pub fn vili(env: &Env, args: &[&str]) -> std::process::Output {
+    Command::new(&env.vili).args(args).output().unwrap()
 }
 
 /// First `path(line:col)` and `[category]` of a diagnostic text.
@@ -155,7 +155,7 @@ pub fn show(b: &Behaviour) -> String {
     format!("[{}] {s:?}", b.status)
 }
 
-/// Official vs every odinc backend vs the OIR interpreter. Returns an error description on mismatch.
+/// Official vs every vili backend vs the OIR interpreter. Returns an error description on mismatch.
 pub fn compare_three(env: &Env, src: &Path, name: &str, prep: Option<&Path>) -> Result<(), String> {
     let key = prep.map(|p| std::fs::read(p).unwrap()).unwrap_or_default();
     let ref_exe = official_build(env, src, &key).map_err(|e| format!("official build failed: {e}"))?;
@@ -163,14 +163,14 @@ pub fn compare_three(env: &Env, src: &Path, name: &str, prep: Option<&Path>) -> 
     let mut errs = Vec::new();
     for backend in &env.backends {
         let exe = env.work.join("out").join(format!("{name}.{backend}"));
-        abigen::odinc_build(env, src, &exe, backend)?;
+        abigen::vili_build(env, src, &exe, backend)?;
         let got = run_exe(&exe, &[]);
         if got != expect {
             errs.push(format!("{backend} differs\n  official: {}\n  {backend}: {}", show(&expect), show(&got)));
         }
     }
     if prep.is_none() {
-        let interp = run_exe(&env.odinc, &["interp", src.to_str().unwrap()]);
+        let interp = run_exe(&env.vili, &["interp", src.to_str().unwrap()]);
         if interp != expect {
             errs.push(format!("interpreter differs\n  official: {}\n  interp:   {}", show(&expect), show(&interp)));
         }
@@ -227,7 +227,7 @@ fn corpus(env: &Env, filter: &str) -> bool {
 
     let run = files(&base.join("run"), "odin", filter);
     let t = parallel(&run, |p| p.file_name().unwrap().to_string_lossy().into(), |p| compare_three(env, p, &p.file_stem().unwrap().to_string_lossy(), None));
-    report("run (official vs each odinc backend vs interpreter)", &t, &mut summary);
+    report("run (official vs each vili backend vs interpreter)", &t, &mut summary);
 
     let abi = files(&base.join("abi"), "odin", filter);
     let t = parallel(
@@ -243,7 +243,7 @@ fn corpus(env: &Env, filter: &str) -> bool {
             compare_three(env, p, &p.file_stem().unwrap().to_string_lossy(), Some(&c))
         },
     );
-    report("abi (official vs each odinc backend, C objects)", &t, &mut summary);
+    report("abi (official vs each vili backend, C objects)", &t, &mut summary);
 
     let reject = files(&base.join("reject"), "odin", filter);
     let t = parallel(
@@ -258,15 +258,15 @@ fn corpus(env: &Env, filter: &str) -> bool {
             }
             let off_text = String::from_utf8_lossy(&off.stderr).to_string() + &String::from_utf8_lossy(&off.stdout);
             let (ol, oc, _) = first_diag(&off_text).ok_or_else(|| format!("cannot parse official diagnostic: {off_text}"))?;
-            let ours = odinc(env, &["check", p.to_str().unwrap()]);
+            let ours = vili(env, &["check", p.to_str().unwrap()]);
             if ours.status.success() {
-                return Err("odinc accepts the file".into());
+                return Err("vili accepts the file".into());
             }
             let our_text = String::from_utf8_lossy(&ours.stderr).to_string();
-            let (l, c, cat) = first_diag(&our_text).ok_or_else(|| format!("cannot parse odinc diagnostic: {our_text}"))?;
+            let (l, c, cat) = first_diag(&our_text).ok_or_else(|| format!("cannot parse vili diagnostic: {our_text}"))?;
             let cat = cat.unwrap_or_default();
             if (l, c) != (ol, oc) || cat != want_cat {
-                return Err(format!("official {ol}:{oc} [{want_cat}] vs odinc {l}:{c} [{cat}]: {}", our_text.trim()));
+                return Err(format!("official {ol}:{oc} [{want_cat}] vs vili {l}:{c} [{cat}]: {}", our_text.trim()));
             }
             Ok(())
         },
@@ -279,7 +279,7 @@ fn corpus(env: &Env, filter: &str) -> bool {
         |p| p.file_name().unwrap().to_string_lossy().into(),
         |p| {
             official_build(env, p, b"").map_err(|e| format!("official compiler rejects it: {e}"))?;
-            let ours = odinc(env, &["check", p.to_str().unwrap()]);
+            let ours = vili(env, &["check", p.to_str().unwrap()]);
             let text = String::from_utf8_lossy(&ours.stderr).to_string();
             if ours.status.success() || !text.contains("[unsupported]") {
                 return Err(format!("expected an [unsupported] error, got: {}", text.trim()));
