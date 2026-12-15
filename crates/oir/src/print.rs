@@ -106,6 +106,17 @@ pub fn inst_str(m: &Module, f: &Func, inst: &Inst) -> String {
             let name = m.externs.get(ext.index()).map(|e| e.name.as_str()).unwrap_or("?");
             let _ = write!(s, "call.extern @{name}({}) fixed={fixed}", args_str(f.get_args(*args).unwrap_or(&[])));
         }
+        InstKind::FuncAddr(fi) => {
+            let name = m.funcs.get(fi.index()).map(|f| f.name.as_str()).unwrap_or("?");
+            let _ = write!(s, "func.addr @{name}");
+        }
+        InstKind::ExternAddr(x) => {
+            let name = m.externs.get(x.index()).map(|e| e.name.as_str()).unwrap_or("?");
+            let _ = write!(s, "extern.addr @{name}");
+        }
+        InstKind::CallIndirect { callee, sig, args } => {
+            let _ = write!(s, "call.indirect {callee} {sig}({})", args_str(f.get_args(*args).unwrap_or(&[])));
+        }
         InstKind::CallResult { idx } => {
             let _ = write!(s, "call.result {idx}");
         }
@@ -195,9 +206,11 @@ pub fn module_str(m: &Module) -> String {
                 AddrOf::Data(d, a) => format!(" +{o}=@{}{}", m.data.get(d.index()).map(|x| x.name.as_str()).unwrap_or("?"), off_str(*a as i32)),
                 AddrOf::Static(x, a) => format!(" +{o}=@{}{}", stname(m, *x), off_str(*a as i32)),
                 AddrOf::Func(fi) => format!(" +{o}=@{}", m.funcs.get(fi.index()).map(|x| x.name.as_str()).unwrap_or("?")),
+                AddrOf::Extern(x) => format!(" +{o}=@{}", m.externs.get(x.index()).map(|x| x.name.as_str()).unwrap_or("?")),
             })
             .collect();
-        let _ = writeln!(s, "static st{i} @{}: {}@{} = {:02x?}{relocs}", st.name, st.size, st.align, st.init);
+        let tls = if st.thread_local { " thread_local" } else { "" };
+        let _ = writeln!(s, "static st{i} @{}: {}@{}{tls} = {:02x?}{relocs}", st.name, st.size, st.align, st.init);
     }
     for (i, e) in m.externs.iter().enumerate() {
         let _ = writeln!(s, "extern x{i} @{}{}{}", e.name, sig_str(&e.sig), if e.variadic { " variadic" } else { "" });

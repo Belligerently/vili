@@ -13,6 +13,7 @@
 //! indices in creation order: deterministic for the same input, but not persistent keys
 //! (a cache would key types by their structural content; see docs/M3A-PROGRESS.md).
 
+pub mod canon;
 pub mod layout;
 pub mod table;
 
@@ -39,6 +40,9 @@ pub enum IntTy {
     Uintptr,
     /// `rune` is its own 32-bit signed integer type in Odin (not an alias of `i32`).
     Rune,
+    /// 128-bit integers (M4): memory values, operated on in 64-bit halves by the lowering.
+    I128,
+    U128,
 }
 
 impl IntTy {
@@ -48,10 +52,11 @@ impl IntTy {
             IntTy::I16 | IntTy::U16 => 16,
             IntTy::I32 | IntTy::U32 | IntTy::Rune => 32,
             IntTy::I64 | IntTy::U64 | IntTy::Int | IntTy::Uint | IntTy::Uintptr => 64,
+            IntTy::I128 | IntTy::U128 => 128,
         }
     }
     pub fn signed(self) -> bool {
-        matches!(self, IntTy::I8 | IntTy::I16 | IntTy::I32 | IntTy::I64 | IntTy::Int | IntTy::Rune)
+        matches!(self, IntTy::I8 | IntTy::I16 | IntTy::I32 | IntTy::I64 | IntTy::Int | IntTy::Rune | IntTy::I128)
     }
     pub fn name(self) -> &'static str {
         match self {
@@ -67,16 +72,29 @@ impl IntTy {
             IntTy::Uint => "uint",
             IntTy::Uintptr => "uintptr",
             IntTy::Rune => "rune",
+            IntTy::I128 => "i128",
+            IntTy::U128 => "u128",
         }
     }
-    pub fn min(self) -> i128 {
-        if self.signed() { -(1i128 << (self.bits() - 1)) } else { 0 }
+    pub fn min(self) -> BigInt {
+        if self.signed() { BigInt::from_i128(1).shl(self.bits() as u64 - 1).neg() } else { BigInt::zero() }
     }
-    pub fn max(self) -> i128 {
-        if self.signed() { (1i128 << (self.bits() - 1)) - 1 } else { (1i128 << self.bits()) - 1 }
+    pub fn max(self) -> BigInt {
+        let bits = if self.signed() { self.bits() - 1 } else { self.bits() };
+        BigInt::from_i128(1).shl(bits as u64).sub(&BigInt::from_i128(1))
     }
     pub fn contains(self, v: &BigInt) -> bool {
-        *v >= BigInt::from_i128(self.min()) && *v <= BigInt::from_i128(self.max())
+        // Values that fit an i128 (all but huge constants) are checked without building the
+        // bounds as big integers.
+        if let Some(x) = v.to_i128() {
+            let b = self.bits();
+            return if self.signed() { b == 128 || (-(1i128 << (b - 1))..1i128 << (b - 1)).contains(&x) } else { x >= 0 && (b == 128 || x < 1i128 << b) };
+        }
+        *v >= self.min() && *v <= self.max()
+    }
+    /// Is this a 128-bit integer type (a memory value in the lowering)?
+    pub fn is_wide(self) -> bool {
+        self.bits() == 128
     }
 }
 
@@ -99,6 +117,18 @@ pub enum Core {
     UntypedNil,
     /// Placeholder after an error; never reaches lowering.
     Invalid,
+    /// M4 predeclared types.
+    Typeid,
+    Any,
+    Cstring16,
+    String16,
+    /// `f16`: storage only (16 bits); Vili has no f16 arithmetic.
+    F16,
+    /// `b8`, `b16`, `b32`, `b64`: booleans of the given width (`bool` is its own type).
+    B8,
+    B16,
+    B32,
+    B64,
     Pointer,
     MultiPointer,
     Array,
@@ -108,12 +138,30 @@ pub enum Core {
     Enum,
     Proc,
     BitSet,
+    /// M4: `map[K]V`, `[dynamic]T`, `#simd[N]T`.
+    Map,
+    DynArray,
+    Simd,
 }
 
-const INT_TYS: [IntTy; 12] =
-    [IntTy::I8, IntTy::I16, IntTy::I32, IntTy::I64, IntTy::U8, IntTy::U16, IntTy::U32, IntTy::U64, IntTy::Int, IntTy::Uint, IntTy::Uintptr, IntTy::Rune];
-const TAG_BOOL: u8 = 12;
-const TAGS: [Core; 22] = [
+const INT_TYS: [IntTy; 14] = [
+    IntTy::I8,
+    IntTy::I16,
+    IntTy::I32,
+    IntTy::I64,
+    IntTy::U8,
+    IntTy::U16,
+    IntTy::U32,
+    IntTy::U64,
+    IntTy::Int,
+    IntTy::Uint,
+    IntTy::Uintptr,
+    IntTy::Rune,
+    IntTy::I128,
+    IntTy::U128,
+];
+const TAG_BOOL: u8 = 14;
+const TAGS: [Core; 34] = [
     Core::Bool,
     Core::F32,
     Core::F64,
@@ -127,6 +175,15 @@ const TAGS: [Core; 22] = [
     Core::UntypedString,
     Core::UntypedNil,
     Core::Invalid,
+    Core::Typeid,
+    Core::Any,
+    Core::Cstring16,
+    Core::String16,
+    Core::F16,
+    Core::B8,
+    Core::B16,
+    Core::B32,
+    Core::B64,
     Core::Pointer,
     Core::MultiPointer,
     Core::Array,
@@ -136,9 +193,12 @@ const TAGS: [Core; 22] = [
     Core::Enum,
     Core::Proc,
     Core::BitSet,
+    Core::Map,
+    Core::DynArray,
+    Core::Simd,
 ];
-/// Number of predeclared types: the integer types and `Bool` ..= `Invalid` in tag order.
-pub const NUM_PREDECLARED: usize = 25;
+/// Number of predeclared types: the integer types and `Bool` ..= `B64` in tag order.
+pub const NUM_PREDECLARED: usize = 36;
 
 impl Core {
     pub(crate) fn tag(self) -> u8 {
@@ -164,22 +224,31 @@ impl std::fmt::Debug for TypeId {
 }
 
 impl TypeId {
-    const fn predeclared(tag: u8) -> TypeId {
+    pub const fn predeclared(tag: u8) -> TypeId {
         TypeId(((tag as u32) << 24) | tag as u32)
     }
-    pub const BOOL: TypeId = TypeId::predeclared(12);
-    pub const F32: TypeId = TypeId::predeclared(13);
-    pub const F64: TypeId = TypeId::predeclared(14);
-    pub const CSTRING: TypeId = TypeId::predeclared(15);
-    pub const RAWPTR: TypeId = TypeId::predeclared(16);
-    pub const STRING: TypeId = TypeId::predeclared(17);
-    pub const UNTYPED_INT: TypeId = TypeId::predeclared(18);
-    pub const UNTYPED_FLOAT: TypeId = TypeId::predeclared(19);
-    pub const UNTYPED_RUNE: TypeId = TypeId::predeclared(20);
-    pub const UNTYPED_BOOL: TypeId = TypeId::predeclared(21);
-    pub const UNTYPED_STRING: TypeId = TypeId::predeclared(22);
-    pub const UNTYPED_NIL: TypeId = TypeId::predeclared(23);
-    pub const INVALID: TypeId = TypeId::predeclared(24);
+    pub const BOOL: TypeId = TypeId::predeclared(14);
+    pub const F32: TypeId = TypeId::predeclared(15);
+    pub const F64: TypeId = TypeId::predeclared(16);
+    pub const CSTRING: TypeId = TypeId::predeclared(17);
+    pub const RAWPTR: TypeId = TypeId::predeclared(18);
+    pub const STRING: TypeId = TypeId::predeclared(19);
+    pub const UNTYPED_INT: TypeId = TypeId::predeclared(20);
+    pub const UNTYPED_FLOAT: TypeId = TypeId::predeclared(21);
+    pub const UNTYPED_RUNE: TypeId = TypeId::predeclared(22);
+    pub const UNTYPED_BOOL: TypeId = TypeId::predeclared(23);
+    pub const UNTYPED_STRING: TypeId = TypeId::predeclared(24);
+    pub const UNTYPED_NIL: TypeId = TypeId::predeclared(25);
+    pub const INVALID: TypeId = TypeId::predeclared(26);
+    pub const TYPEID: TypeId = TypeId::predeclared(27);
+    pub const ANY: TypeId = TypeId::predeclared(28);
+    pub const CSTRING16: TypeId = TypeId::predeclared(29);
+    pub const STRING16: TypeId = TypeId::predeclared(30);
+    pub const F16: TypeId = TypeId::predeclared(31);
+    pub const B8: TypeId = TypeId::predeclared(32);
+    pub const B16: TypeId = TypeId::predeclared(33);
+    pub const B32: TypeId = TypeId::predeclared(34);
+    pub const B64: TypeId = TypeId::predeclared(35);
 
     pub const fn int(i: IntTy) -> TypeId {
         TypeId::predeclared(i as u8)
@@ -224,6 +293,15 @@ impl TypeId {
             Core::UntypedString => "untyped string",
             Core::UntypedNil => "untyped nil",
             Core::Invalid => "invalid type",
+            Core::Typeid => "typeid",
+            Core::Any => "any",
+            Core::Cstring16 => "cstring16",
+            Core::String16 => "string16",
+            Core::F16 => "f16",
+            Core::B8 => "b8",
+            Core::B16 => "b16",
+            Core::B32 => "b32",
+            Core::B64 => "b64",
             _ => unreachable!("compound types are never predeclared"),
         })
     }
@@ -240,7 +318,7 @@ impl TypeId {
         self.is_integer() || self.is_float()
     }
     pub fn is_boolean(self) -> bool {
-        matches!(self.core(), Core::Bool | Core::UntypedBool)
+        matches!(self.core(), Core::Bool | Core::UntypedBool | Core::B8 | Core::B16 | Core::B32 | Core::B64)
     }
     pub fn is_unsigned_int(self) -> bool {
         matches!(self.core(), Core::Int(i) if !i.signed())
@@ -271,9 +349,14 @@ impl TypeId {
                 8 => oir::Ty::I8,
                 16 => oir::Ty::I16,
                 32 => oir::Ty::I32,
-                _ => oir::Ty::I64,
+                64 => oir::Ty::I64,
+                _ => panic!("128-bit integers are memory values"),
             },
-            Core::Bool | Core::UntypedBool => oir::Ty::I8,
+            Core::Bool | Core::UntypedBool | Core::B8 => oir::Ty::I8,
+            Core::B16 | Core::F16 => oir::Ty::I16,
+            Core::B32 => oir::Ty::I32,
+            Core::B64 | Core::Typeid => oir::Ty::I64,
+            Core::Cstring16 => oir::Ty::Ptr,
             Core::F32 => oir::Ty::F32,
             Core::F64 | Core::UntypedFloat => oir::Ty::F64,
             Core::Cstring | Core::UntypedString | Core::Rawptr | Core::Pointer | Core::MultiPointer | Core::Proc | Core::UntypedNil => oir::Ty::Ptr,
@@ -316,6 +399,15 @@ mod tests {
             (TypeId::UNTYPED_STRING, Core::UntypedString),
             (TypeId::UNTYPED_NIL, Core::UntypedNil),
             (TypeId::INVALID, Core::Invalid),
+            (TypeId::TYPEID, Core::Typeid),
+            (TypeId::ANY, Core::Any),
+            (TypeId::CSTRING16, Core::Cstring16),
+            (TypeId::STRING16, Core::String16),
+            (TypeId::F16, Core::F16),
+            (TypeId::B8, Core::B8),
+            (TypeId::B16, Core::B16),
+            (TypeId::B32, Core::B32),
+            (TypeId::B64, Core::B64),
         ];
         for (t, c) in named {
             assert_eq!(t.core(), c);
@@ -340,6 +432,8 @@ pub enum ConstVal {
     Float(FVal),
     Bool(bool),
     Str(Rc<[u8]>),
+    /// A type used as a `typeid` value (M4).
+    Typeid(TypeId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -422,6 +516,7 @@ impl ConstVal {
             ConstVal::Float(FVal::F64(f)) => format!("{f}"),
             ConstVal::Bool(b) => b.to_string(),
             ConstVal::Str(s) => format!("{:?}", String::from_utf8_lossy(s)),
+            ConstVal::Typeid(t) => format!("typeid {}", t.index()),
         }
     }
 }

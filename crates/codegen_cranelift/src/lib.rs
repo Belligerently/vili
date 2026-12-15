@@ -60,6 +60,8 @@ pub fn compile_with_stats(m: &oir::verify::Verified) -> Result<(Vec<u8>, Stats),
     let mut flags = settings::builder();
     flags.set("opt_level", "none").map_err(|e| e.to_string())?;
     flags.set("is_pic", "true").map_err(|e| e.to_string())?;
+    // Thread-local statics are Mach-O thread-local variables (M4).
+    flags.set("tls_model", "macho").map_err(|e| e.to_string())?;
     // Apple arm64 ABI: x29 always addresses a valid frame record; keeps lldb backtraces
     // complete without unwind tables.
     flags.set("preserve_frame_pointers", "true").map_err(|e| e.to_string())?;
@@ -107,7 +109,7 @@ pub fn compile_with_stats(m: &oir::verify::Verified) -> Result<(Vec<u8>, Stats),
     // Statics: all declared first (their relocations may refer to each other).
     let mut statics = Vec::new();
     for st in &m.statics {
-        statics.push(module.declare_data(&st.name, CLinkage::Local, true, false).map_err(|e| e.to_string())?);
+        statics.push(module.declare_data(&st.name, CLinkage::Local, true, st.thread_local).map_err(|e| e.to_string())?);
     }
     for (k, st) in m.statics.iter().enumerate() {
         let mut d = DataDescription::new();
@@ -127,6 +129,10 @@ pub fn compile_with_stats(m: &oir::verify::Verified) -> Result<(Vec<u8>, Stats),
                 }
                 oir::AddrOf::Func(fi) => {
                     let fr = module.declare_func_in_data(funcs[fi.index()], &mut d);
+                    d.write_function_addr(off, fr);
+                }
+                oir::AddrOf::Extern(x) => {
+                    let fr = module.declare_func_in_data(externs[x.index()], &mut d);
                     d.write_function_addr(off, fr);
                 }
             }
@@ -258,10 +264,15 @@ fn translate(
                     Some(b.ins().symbol_value(types::I64, gv))
                 }
                 InstKind::Bin { op, ty, a, b: y } => Some(binop(&mut b, *op, *ty, get(*a), get(*y))),
-                InstKind::Un { op, a, .. } => Some(match op {
+                InstKind::Un { op, a, ty } => Some(match op {
                     UnOp::Neg => b.ins().ineg(get(*a)),
                     UnOp::Not => b.ins().bnot(get(*a)),
                     UnOp::FNeg => b.ins().fneg(get(*a)),
+                    UnOp::Clz => b.ins().clz(get(*a)),
+                    UnOp::Ctz => b.ins().ctz(get(*a)),
+                    UnOp::Bswap if *ty == Ty::I8 => get(*a),
+                    UnOp::Bswap => b.ins().bswap(get(*a)),
+                    UnOp::FSqrt => b.ins().sqrt(get(*a)),
                 }),
                 InstKind::Icmp { cc, a, b: y, .. } => Some(b.ins().icmp(intcc(*cc), get(*a), get(*y))),
                 InstKind::Fcmp { cc, a, b: y, .. } => Some(b.ins().fcmp(floatcc(*cc), get(*a), get(*y))),
@@ -283,11 +294,27 @@ fn translate(
                     call_res.extend_from_slice(b.inst_results(call));
                     call_res.first().copied()
                 }
+                InstKind::FuncAddr(fi) => {
+                    let fref = module.declare_func_in_func(items.funcs[fi.index()], b.func);
+                    Some(b.ins().func_addr(types::I64, fref))
+                }
+                InstKind::ExternAddr(x) => {
+                    let fref = module.declare_func_in_func(items.externs[x.index()], b.func);
+                    Some(b.ins().func_addr(types::I64, fref))
+                }
+                InstKind::CallIndirect { callee, sig, args } => {
+                    let sref = b.import_signature(signature(&m.sigs[sig.index()], cc));
+                    let args: Vec<Value> = f.args(*args).iter().map(|v| get(*v)).collect();
+                    let call = b.ins().call_indirect(sref, get(*callee), &args);
+                    call_res.clear();
+                    call_res.extend_from_slice(b.inst_results(call));
+                    call_res.first().copied()
+                }
                 InstKind::CallResult { idx } => Some(call_res[*idx as usize]),
                 InstKind::SlotAddr(sl) => Some(b.ins().stack_addr(types::I64, slots[sl.index()], 0)),
                 InstKind::StaticAddr(st) => {
                     let gv = module.declare_data_in_func(items.statics[st.index()], b.func);
-                    Some(b.ins().symbol_value(types::I64, gv))
+                    if m.statics[st.index()].thread_local { Some(b.ins().tls_value(types::I64, gv)) } else { Some(b.ins().symbol_value(types::I64, gv)) }
                 }
                 InstKind::PtrAdd { ptr, idx, scale, off } => {
                     let mut v = get(*ptr);

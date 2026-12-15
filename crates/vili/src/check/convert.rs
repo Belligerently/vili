@@ -2,6 +2,7 @@
 //! and casts, and representability of constants (including the float rounding rules).
 
 use super::*;
+use crate::types::TypeKind;
 
 impl<'a> Checker<'a> {
     /// Convert an operand to `target` (assignment semantics), recording the final type.
@@ -9,11 +10,28 @@ impl<'a> Checker<'a> {
         if op.ty == TypeId::INVALID || target == TypeId::INVALID {
             return Ok(());
         }
+        if let OpKind::TypeExpr(t) = op.kind
+            && target.core() == Core::Typeid
+        {
+            // A type used as a `typeid` value.
+            self.need_type_info(t);
+            self.set_final(e, target, Some(ConstVal::Typeid(t)));
+            return Ok(());
+        }
         match op.kind {
             OpKind::Value => {}
             _ => {
                 self.default_type_of(e, op)?;
             }
+        }
+        if target.core() == Core::Any && op.ty.core() != Core::Any {
+            return self.convert_to_any(e, op);
+        }
+        if let Some(elem) = self.broadcast_elem(op.ty, target) {
+            // Array programming: a value of the element type fills every element (upstream
+            // `check_distance_between_types` / `convert_to_typed`). The expression keeps the
+            // element type; the lowering broadcasts it.
+            return self.convert(e, op, elem, context);
         }
         if op.ty == TypeId::UNTYPED_NIL {
             if !TypeTable::nillable(target.core()) {
@@ -57,10 +75,23 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
+    /// The element type a value of type `from` is broadcast to when assigned to `target`
+    /// (`[N]T` or `#simd[N]T`), or `None` when it is assigned as a whole.
+    pub(super) fn broadcast_elem(&self, from: TypeId, target: TypeId) -> Option<TypeId> {
+        let elem = match self.base_kind(target)? {
+            TypeKind::Array { elem, .. } | TypeKind::Simd { elem, .. } => elem,
+            _ => return None,
+        };
+        if from == TypeId::INVALID || from == target || (!from.is_untyped() && self.implicitly(from, target)) {
+            return None;
+        }
+        Some(elem)
+    }
+
     pub(super) fn set_final(&mut self, e: &Expr, t: TypeId, v: Option<ConstVal>) {
         let mut cur = e;
         loop {
-            self.out.types[cur.id.index()] = t;
+            self.out.set_ty(cur.id, t);
             if v.is_some() {
                 self.out.set_const(cur.id, v.clone());
             }
@@ -74,8 +105,9 @@ impl<'a> Checker<'a> {
     /// Representability of a constant in a target type (untyped conversion or explicit cast).
     pub(super) fn represent(&self, e: &Expr, v: &ConstVal, from: TypeId, to: TypeId, cast: bool) -> PResult<ConstVal> {
         let fail_cat = |cat: Category, msg: String| -> PResult<ConstVal> { err(at(e.span), cat, msg) };
-        let desc = v.describe();
+        // The value's text is only needed for a diagnostic (formatting a constant allocates).
         let cannot = |kind: &str| {
+            let desc = v.describe();
             if cast {
                 format!("Cannot cast '{desc}' as '{}' from '{}'", self.tname(to), self.tname(from))
             } else {
@@ -123,14 +155,17 @@ impl<'a> Checker<'a> {
                     _ => fail_cat(Category::ConstOverflow, cannot("convert")),
                 }
             }
-            _ => fail_cat(
-                Category::TypeMismatch,
-                if cast {
-                    format!("Cannot cast '{desc}' as '{}' from '{}'", self.tname(to), self.tname(from))
-                } else {
-                    format!("Cannot convert '{desc}' to '{}' from '{}'", self.tname(to), self.tname(from))
-                },
-            ),
+            _ => {
+                let desc = v.describe();
+                fail_cat(
+                    Category::TypeMismatch,
+                    if cast {
+                        format!("Cannot cast '{desc}' as '{}' from '{}'", self.tname(to), self.tname(from))
+                    } else {
+                        format!("Cannot convert '{desc}' to '{}' from '{}'", self.tname(to), self.tname(from))
+                    },
+                )
+            }
         }
     }
 
@@ -156,11 +191,23 @@ impl<'a> Checker<'a> {
             (_, Core::Int(_) | Core::F32 | Core::F64) if from.is_numeric() => true,
             (Core::Enum, Core::Int(_) | Core::F32 | Core::F64) | (Core::Int(_) | Core::UntypedInt | Core::UntypedRune, Core::Enum) => true,
             (Core::UntypedNil, c) => TypeTable::nillable(c),
+            // `[]u8` -> `string` (upstream `check_is_castable_to`; not the reverse).
+            (Core::Slice, Core::String) => matches!(self.base_kind(from), Some(crate::types::TypeKind::Slice(el)) if el.core() == Core::Int(IntTy::U8)),
+            // `cstring` -> `string`: a runtime call (`cstring_to_string`) unless constant.
+            (Core::Cstring, Core::String) => {
+                if o.val.is_none() {
+                    self.runtime_proc("cstring_to_string", x.span)?;
+                }
+                true
+            }
             _ if !from.is_untyped() => self.out.tt.convertible(from, to) || self.implicitly(from, to),
             _ => false,
         };
         if !ok {
             return err(at(x.span), Category::TypeMismatch, format!("Cannot cast '{}' as '{}' from '{}'", self.text(x), self.tname(to), self.tname(from)));
+        }
+        if o.val.is_none() && ((is_wide(from) && !to.is_integer()) || (is_wide(to) && !(from.is_integer() || from.is_boolean()))) {
+            return no_wide(x.span, "this conversion");
         }
         if from.is_untyped() && o.val.is_none() {
             // `u8(1 << n)`: the shifted constant takes the target type (or `int` for floats).

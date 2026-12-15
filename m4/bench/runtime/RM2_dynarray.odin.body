@@ -1,0 +1,43 @@
+// BENCH_N: 300
+// Dynamic arrays of structs through base:runtime: append, insertion sort, unordered and
+// ordered removal, slicing, resize, delete.
+Item :: struct {
+	key:   i32,
+	value: f64,
+	tag:   u8,
+}
+
+main :: proc() {
+	n := bench_n()
+	sum := 0.0
+	cnt: i64 = 0
+	for round in 0 ..< n {
+		items: [dynamic]Item
+		for i in 0 ..< 600 {
+			k := i32((i * 2654435761 + int(round)) % 1000)
+			append(&items, Item{key = k, value = f64(k) * 0.5, tag = u8(i)})
+		}
+		for i in 1 ..< len(items) {
+			x := items[i]
+			j := i - 1
+			for j >= 0 && items[j].key > x.key {
+				items[j + 1] = items[j]
+				j -= 1
+			}
+			items[j + 1] = x
+		}
+		for i := len(items) - 1; i >= 0; i -= 5 {
+			unordered_remove(&items, i)
+		}
+		ordered_remove(&items, 0)
+		s := items[10:len(items) - 10]
+		for it in s {
+			sum += it.value
+			cnt += i64(it.tag)
+		}
+		resize(&items, 50)
+		cnt += i64(len(items) + cap(items) / 1000)
+		delete(items)
+	}
+	printf("%.3f %lld\n", sum, cnt)
+}

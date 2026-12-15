@@ -134,7 +134,13 @@ pub fn hfa(tt: &mut TypeTable, t: TypeId) -> Option<(Ty, u32)> {
 
 /// Is `t` passed as an aggregate (not a single scalar register value)?
 pub fn is_aggregate(t: TypeId) -> bool {
-    matches!(t.core(), Core::String | Core::Array | Core::Slice | Core::Struct | Core::Union)
+    // `#simd` vectors are memory aggregates in Vili (M4): lane operations are lowered
+    // per lane, and Odin-convention procedures pass them like arrays (Vili-internal; C
+    // signatures with vectors are refused by the checker).
+    matches!(
+        t.core(),
+        Core::String | Core::Array | Core::Slice | Core::Struct | Core::Union | Core::Any | Core::String16 | Core::DynArray | Core::Map | Core::Simd
+    ) || t.int_ty().is_some_and(|i| i.is_wide())
 }
 
 /// The OIR scalar type of a non-aggregate type (enums and bit_sets by their size).
@@ -275,6 +281,12 @@ impl Alloc {
 
 /// Lower a procedure signature. `results` are the source results in order.
 pub fn lower_sig(tt: &mut TypeTable, params: &[TypeId], results: &[TypeId], mode: Mode) -> Lowered {
+    lower_sig_ctx(tt, params, results, mode, mode == Mode::Odin)
+}
+
+/// [`lower_sig`] with an explicit choice of the `context` parameter: `"contextless"`
+/// procedures use the Odin rules without it (M4).
+pub fn lower_sig_ctx(tt: &mut TypeTable, params: &[TypeId], results: &[TypeId], mode: Mode, has_ctx: bool) -> Lowered {
     let mut a = Alloc { params: Vec::new(), ngrn: 0, nsrn: 0, nsaa: 0 };
     // Results first: an indirect result occupies OIR parameter 0 (x8).
     let mut results_l = match results.len() {
@@ -314,7 +326,7 @@ pub fn lower_sig(tt: &mut TypeTable, params: &[TypeId], results: &[TypeId], mode
             out.push(a.push(Ty::Ptr, Ext::None));
         }
     }
-    let ctx = (mode == Mode::Odin).then(|| a.push(Ty::Ptr, Ext::None));
+    let ctx = has_ctx.then(|| a.push(Ty::Ptr, Ext::None));
     let ret_pass = match &results_l {
         Results::Single(r) | Results::Tuple { ret: r, .. } | Results::Split { last: r, .. } => r.clone(),
     };
@@ -326,14 +338,15 @@ pub fn lower_sig(tt: &mut TypeTable, params: &[TypeId], results: &[TypeId], mode
             (it.next(), it.collect())
         }
     };
-    let cc = if mode == Mode::Odin { CallConv::Odin } else { CallConv::C };
+    // "contextless" procedures use the Odin aggregate rules without a context: C in OIR.
+    let cc = if mode == Mode::Odin && has_ctx { CallConv::Odin } else { CallConv::C };
     Lowered { sig: Sig { params: a.params, ret, rets, sret, cc }, params: lp, results: results_l, ctx }
 }
 
 /// The tuple of several results: a struct with fields `0`, `1`, ... (natural layout).
 pub fn tuple_type(tt: &mut TypeTable, results: &[TypeId]) -> TypeId {
     use crate::types::table::{Field, StructType};
-    let fields = results.iter().enumerate().map(|(i, &ty)| Field { name: tt.names.intern(&i.to_string()), ty }).collect();
+    let fields = results.iter().enumerate().map(|(i, &ty)| Field::plain(tt.names.intern(&i.to_string()), ty)).collect();
     tt.intern(TypeKind::Struct(StructType { fields, ..Default::default() }))
 }
 
@@ -344,7 +357,7 @@ mod tests {
     use crate::types::table::{Field, StructType};
 
     fn st(tt: &mut TypeTable, fields: &[TypeId]) -> TypeId {
-        let fields = fields.iter().enumerate().map(|(i, &ty)| Field { name: tt.names.intern(&format!("f{i}")), ty }).collect();
+        let fields = fields.iter().enumerate().map(|(i, &ty)| Field::plain(tt.names.intern(&format!("f{i}")), ty)).collect();
         tt.intern(TypeKind::Struct(StructType { fields, ..Default::default() }))
     }
     const I64: TypeId = TypeId::int(IntTy::I64);

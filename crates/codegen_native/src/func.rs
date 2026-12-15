@@ -42,6 +42,13 @@ const G_CALLEE: u32 = 0x1ff8_0000; // x19..x28
 const F_CALLER: u32 = 0x1fff_0000; // v16..v28
 const F_CALLEE: u32 = 0x0000_ff00; // v8..v15
 
+/// What a call instruction calls.
+#[derive(Clone, Copy)]
+enum Target {
+    Sym(Sym),
+    Reg(ValueId),
+}
+
 /// Register-assignment strategy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -66,6 +73,14 @@ pub enum RelocKind {
     Branch26,
     Page21,
     PageOff12,
+    /// ADRP of a symbol's GOT entry (M4: foreign function addresses).
+    GotPage21,
+    /// LDR (unsigned offset) of a symbol's GOT entry.
+    GotPageOff12,
+    /// ADRP of a thread-local variable's descriptor (M4).
+    TlvPage21,
+    /// LDR (unsigned offset) of a thread-local variable's descriptor.
+    TlvPageOff12,
 }
 
 pub struct FuncCode {
@@ -88,7 +103,8 @@ fn check_relocs(words: &[u32], relocs: &[(u32, RelocKind, Sym)]) -> Result<(), S
         let w = words.get(off as usize / 4).copied().unwrap_or(0);
         let ok = match kind {
             RelocKind::Branch26 => w == 0x9400_0000,
-            RelocKind::Page21 => w & 0xffff_ffe0 == 0x9000_0000,
+            RelocKind::Page21 | RelocKind::GotPage21 | RelocKind::TlvPage21 => w & 0xffff_ffe0 == 0x9000_0000,
+            RelocKind::GotPageOff12 | RelocKind::TlvPageOff12 => w & 0xffc0_0000 == 0xf940_0000 && (w >> 10) & 0xfff == 0,
             RelocKind::PageOff12 => {
                 let add = w & 0xffc0_0000 == 0x9100_0000;
                 let ldst = w & 0x3b00_0000 == 0x3900_0000;
@@ -166,6 +182,10 @@ fn operands(fun: &Func, k: &InstKind, mut f: impl FnMut(ValueId)) {
         }
         InstKind::Un { a, .. } | InstKind::Cast { a, .. } => f(*a),
         InstKind::Call { args, .. } | InstKind::CallExtern { args, .. } => fun.args(*args).iter().for_each(|v| f(*v)),
+        InstKind::CallIndirect { callee, args, .. } => {
+            fun.args(*args).iter().for_each(|v| f(*v));
+            f(*callee)
+        }
         InstKind::PtrAdd { ptr, idx, .. } => {
             f(*ptr);
             if let Some(i) = idx {
@@ -198,11 +218,18 @@ fn operands(fun: &Func, k: &InstKind, mut f: impl FnMut(ValueId)) {
         | InstKind::DataAddr(_)
         | InstKind::SlotAddr(_)
         | InstKind::StaticAddr(_)
+        | InstKind::FuncAddr(_)
+        | InstKind::ExternAddr(_)
         | InstKind::CallResult { .. } => {}
     }
 }
 fn is_call(k: &InstKind) -> bool {
-    matches!(k, InstKind::Call { .. } | InstKind::CallExtern { .. })
+    matches!(k, InstKind::Call { .. } | InstKind::CallExtern { .. } | InstKind::CallIndirect { .. })
+}
+
+/// The address of a thread-local static: a call of the variable's thunk.
+fn is_tls_addr(m: &Module, k: &InstKind) -> bool {
+    matches!(k, InstKind::StaticAddr(st) if m.statics[st.index()].thread_local)
 }
 
 /// Where each argument of a call (or parameter of a function) is passed.
@@ -881,7 +908,7 @@ impl<'a> Cg<'a> {
                 self.hint[r.index()] = None;
                 self.owned[r.index()] = false;
             }
-            if is_call(&inst.kind) {
+            if is_call(&inst.kind) || is_tls_addr(self.m, &inst.kind) {
                 calls.push(i);
             }
         }
@@ -921,6 +948,10 @@ impl<'a> Cg<'a> {
                     let x = &self.m.externs[ext.index()];
                     let args = self.f.args(*args);
                     (&x.sig, args, if x.variadic { *fixed as usize } else { args.len() })
+                }
+                InstKind::CallIndirect { sig, args, .. } => {
+                    let args = self.f.args(*args);
+                    (&self.m.sigs[sig.index()], args, args.len())
                 }
                 _ => continue,
             };
@@ -1315,7 +1346,7 @@ impl<'a> Cg<'a> {
         }
     }
 
-    fn call(&mut self, i: usize, sig: &Sig, args: &[ValueId], fixed: usize, sym: Sym, result: Option<ValueId>) {
+    fn call(&mut self, i: usize, sig: &Sig, args: &[ValueId], fixed: usize, target: Target, result: Option<ValueId>) {
         let mut tys = std::mem::take(&mut self.tys);
         let mut locs = std::mem::take(&mut self.locs);
         tys.clear();
@@ -1366,9 +1397,24 @@ impl<'a> Cg<'a> {
         }
         self.tys = tys;
         self.locs = locs;
+        // An indirect callee is read last: it never lives in an argument register (only
+        // call arguments are hinted there) or in x8.
+        let callee = match target {
+            Target::Reg(v) => Some((v, self.use_g(v, S0))),
+            Target::Sym(_) => None,
+        };
         self.release_dying(i, args);
-        self.reloc(RelocKind::Branch26, sym);
-        self.e(enc::bl(0));
+        match (target, callee) {
+            (Target::Sym(sym), _) => {
+                self.reloc(RelocKind::Branch26, sym);
+                self.e(enc::bl(0));
+            }
+            (Target::Reg(_), Some((v, rc))) => {
+                self.release_dying(i, &[v]);
+                self.e(enc::blr(rc));
+            }
+            _ => unreachable!(),
+        }
         // Further results: registers by class, after the first result's.
         self.call_rets.clear();
         let (mut ng, mut nf) = (0u8, 0u8);
@@ -1466,6 +1512,8 @@ impl<'a> Cg<'a> {
                     | InstKind::DataAddr(_)
                     | InstKind::SlotAddr(_)
                     | InstKind::StaticAddr(_)
+                    | InstKind::FuncAddr(_)
+                    | InstKind::ExternAddr(_)
                     | InstKind::PtrAdd { .. }
                     | InstKind::CallResult { .. }
                     | InstKind::Un { .. }
@@ -1537,11 +1585,45 @@ impl<'a> Cg<'a> {
             }
             InstKind::Bin { op, ty, a, b } => self.bin(i, r, *op, *ty, *a, *b),
             InstKind::Un { op, ty, a } => {
-                if *op == UnOp::FNeg {
+                if matches!(op, UnOp::FNeg | UnOp::FSqrt) {
                     let ra = self.use_f(*a, F0);
                     self.release_dying(i, &[*a]);
                     let rd = self.dst_f(i, r);
-                    self.e(enc::fneg(fsz(*ty), rd, ra));
+                    if *op == UnOp::FNeg {
+                        self.e(enc::fneg(fsz(*ty), rd, ra));
+                    } else {
+                        self.e(enc::fsqrt(fsz(*ty), rd, ra));
+                    }
+                } else if matches!(op, UnOp::Clz | UnOp::Ctz | UnOp::Bswap) {
+                    // Narrow values may carry garbage above their width; intermediate
+                    // results go through S1 (the destination is written last).
+                    let ra = self.use_g(*a, S0);
+                    self.release_dying(i, &[*a]);
+                    let rd = self.dst_g(i, r);
+                    let bits = ty.bits();
+                    match (op, bits) {
+                        (UnOp::Clz, 8 | 16) => {
+                            self.e(enc::uxt(S1, ra, bits));
+                            self.e(enc::clz(Sz::W, S1, S1));
+                            self.e(enc::sub_imm(Sz::W, rd, S1, 32 - bits, false));
+                        }
+                        (UnOp::Clz, _) => self.e(enc::clz(sz(*ty), rd, ra)),
+                        (UnOp::Ctz, 8 | 16) => {
+                            self.e(enc::logic_imm(Logic::Orr, Sz::W, S1, ra, 1u64 << bits));
+                            self.e(enc::rbit(Sz::W, S1, S1));
+                            self.e(enc::clz(Sz::W, rd, S1));
+                        }
+                        (UnOp::Ctz, _) => {
+                            self.e(enc::rbit(sz(*ty), S1, ra));
+                            self.e(enc::clz(sz(*ty), rd, S1));
+                        }
+                        (UnOp::Bswap, 8) => self.e(enc::uxt(rd, ra, 8)),
+                        (UnOp::Bswap, 16) => {
+                            self.e(enc::rev16(Sz::W, S1, ra));
+                            self.e(enc::uxt(rd, S1, 16));
+                        }
+                        _ => self.e(enc::rev(sz(*ty), rd, ra)),
+                    }
                 } else {
                     let ra = self.use_g(*a, S0);
                     self.release_dying(i, &[*a]);
@@ -1574,14 +1656,36 @@ impl<'a> Cg<'a> {
                 let sig = &self.m.funcs[func.index()].sig;
                 let fun = self.f;
                 let args = fun.args(*args);
-                self.call(i, sig, args, args.len(), Sym::Func(func.0), result);
+                self.call(i, sig, args, args.len(), Target::Sym(Sym::Func(func.0)), result);
             }
             InstKind::CallExtern { ext, args, fixed } => {
                 let x = &self.m.externs[ext.index()];
                 let fun = self.f;
                 let args = fun.args(*args);
                 let fixed = if x.variadic { *fixed as usize } else { args.len() };
-                self.call(i, &x.sig, args, fixed, Sym::Extern(ext.0), result);
+                self.call(i, &x.sig, args, fixed, Target::Sym(Sym::Extern(ext.0)), result);
+            }
+            InstKind::CallIndirect { callee, sig, args } => {
+                let sig = &self.m.sigs[sig.index()];
+                let fun = self.f;
+                let args = fun.args(*args);
+                self.call(i, sig, args, args.len(), Target::Reg(*callee), result);
+            }
+            InstKind::FuncAddr(fi) => {
+                let rd = self.dst_g(i, r);
+                self.reloc(RelocKind::Page21, Sym::Func(fi.0));
+                self.e(enc::adrp(rd, 0));
+                self.reloc(RelocKind::PageOff12, Sym::Func(fi.0));
+                self.e(enc::add_imm(Sz::X, rd, rd, 0, false));
+                self.fin(r);
+            }
+            InstKind::ExternAddr(x) => {
+                let rd = self.dst_g(i, r);
+                self.reloc(RelocKind::GotPage21, Sym::Extern(x.0));
+                self.e(enc::adrp(rd, 0));
+                self.reloc(RelocKind::GotPageOff12, Sym::Extern(x.0));
+                self.e(enc::ls_uimm(Ls::Ldr(Mem::X), Rt::X(rd), rd, 0));
+                self.fin(r);
             }
             InstKind::CallResult { idx } => {
                 let (t, n) = self.call_rets[*idx as usize];
@@ -1597,6 +1701,23 @@ impl<'a> Cg<'a> {
             InstKind::SlotAddr(sl) => {
                 let off = self.slot_off[sl.index()];
                 self.addr_value(i, r, off);
+            }
+            InstKind::StaticAddr(st) if self.m.statics[st.index()].thread_local => {
+                // The current thread's instance (Mach-O TLV): load the descriptor's address,
+                // then call its thunk (`tlv_get_addr`: x0 in and out; it may clobber x16, x17
+                // and lr, and the allocator treats the sequence as a call).
+                let rd = self.dst_g(i, r);
+                let x0 = X::R(0);
+                self.reloc(RelocKind::TlvPage21, Sym::Static(st.0));
+                self.e(enc::adrp(x0, 0));
+                self.reloc(RelocKind::TlvPageOff12, Sym::Static(st.0));
+                self.e(enc::ls_uimm(Ls::Ldr(Mem::X), Rt::X(x0), x0, 0));
+                self.e(enc::ls_uimm(Ls::Ldr(Mem::X), Rt::X(S0), x0, 0));
+                self.e(enc::blr(S0));
+                if rd != x0 {
+                    self.e(enc::mov_reg(Sz::X, rd, x0));
+                }
+                self.fin(r);
             }
             InstKind::StaticAddr(st) => {
                 let rd = self.dst_g(i, r);
@@ -1811,6 +1932,7 @@ impl<'a> Cg<'a> {
 fn reads_call_results(m: &Module, k: &InstKind) -> bool {
     match k {
         InstKind::Call { func, .. } => !m.funcs[func.index()].sig.rets.is_empty(),
+        InstKind::CallIndirect { sig, .. } => !m.sigs[sig.index()].rets.is_empty(),
         InstKind::CallResult { .. } => true,
         _ => false,
     }
@@ -1889,6 +2011,10 @@ pub fn compile(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch) -> Result<Fun
             }
         }
         for inst in f.insts_of(blk) {
+            if is_tls_addr(m, &inst.kind) {
+                has_calls = true;
+                continue;
+            }
             let (sig, args, fixed) = match &inst.kind {
                 InstKind::Call { func, args } => {
                     let args = f.args(*args);
@@ -1898,6 +2024,10 @@ pub fn compile(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch) -> Result<Fun
                     let x = &m.externs[ext.index()];
                     let args = f.args(*args);
                     (&x.sig, args, if x.variadic { *fixed as usize } else { args.len() })
+                }
+                InstKind::CallIndirect { sig, args, .. } => {
+                    let args = f.args(*args);
+                    (&m.sigs[sig.index()], args, args.len())
                 }
                 _ => continue,
             };

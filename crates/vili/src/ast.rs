@@ -107,6 +107,7 @@ list_item!(StmtId, stmt_lists);
 list_item!(Name, name_lists);
 list_item!(CaseClause, clause_lists);
 list_item!(CaseItem, item_lists);
+list_item!(Attribute, attr_lists);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnaryOp {
@@ -289,6 +290,109 @@ pub enum ExprKind {
     TypeLit(u32),
     /// `proc{a, b, c}`.
     ProcGroup(ExprList),
+    // ---- M4
+    /// `context`.
+    Context,
+    /// A procedure literal or procedure type: index into [`File::procs`].
+    Proc(u32),
+    /// `$T` or `$T/Spec` (polymorphic name introduced in a parameter type).
+    PolyType {
+        name: Name,
+        spec: Option<ExprId>,
+    },
+    /// `typeid` or `typeid/Spec`.
+    TypeidType(Option<ExprId>),
+    /// `map[K]V`.
+    MapType {
+        key: ExprId,
+        value: ExprId,
+    },
+    /// `[dynamic]T`.
+    DynArrayType(ExprId),
+    /// `[dynamic; N]T` (a fixed-capacity dynamic array).
+    FixedDynArrayType {
+        cap: ExprId,
+        elem: ExprId,
+    },
+    /// `matrix[R, C]T`.
+    MatrixType {
+        rows: ExprId,
+        cols: ExprId,
+        elem: ExprId,
+    },
+    /// `#simd[N]T`, `#soa[]T`, `#sparse[E]T`, `#row_major matrix[..]T`, `#relative(..)T`:
+    /// a type directive applied to the type that follows it.
+    TypeDirective {
+        name: Name,
+        arg: Option<ExprId>,
+        ty: ExprId,
+    },
+    /// `#caller_location`, `#config(NAME, default)`, `#defined(x)`, `#location(..)`,
+    /// `#procedure`, `#file`, `#line`, `#load(..)`, `#assert(..)`, `#panic(..)`,
+    /// `#caller_expression(x)`, ...
+    Directive {
+        name: Name,
+        args: ExprList,
+    },
+    /// `#force_inline f(x)` (inline true) or `#force_no_inline f(x)`.
+    InlineCall {
+        inline: bool,
+        x: ExprId,
+    },
+    /// `auto_cast x`.
+    AutoCast(ExprId),
+    /// `x or_return`.
+    OrReturn(ExprId),
+    /// `x or_else y`.
+    OrElse {
+        x: ExprId,
+        y: ExprId,
+    },
+    /// `x or_break [label]` (is_continue false) or `x or_continue [label]`.
+    OrBranch {
+        x: ExprId,
+        is_continue: bool,
+        label: Option<Name>,
+    },
+    /// `..x` (a spread argument).
+    Spread(ExprId),
+    /// `a when c else b` (decided at compile time).
+    WhenTernary {
+        cond: ExprId,
+        then_: ExprId,
+        else_: ExprId,
+    },
+    /// `x.?`.
+    MaybeUnwrap(ExprId),
+    /// An imaginary literal's source text (`2i`, `1.5j`, `3k`).
+    Imag(LitId),
+    /// `m[r, c]`.
+    MatrixIndex {
+        x: ExprId,
+        row: ExprId,
+        col: ExprId,
+    },
+    /// `#bounds_check x` (on) / `#no_bounds_check x` in expression position.
+    BoundsCheckExpr {
+        on: bool,
+        x: ExprId,
+    },
+    /// `lo..<hi` / `lo..=hi` as a compound-literal key (`[?]T{0..<4 = x}`).
+    RangeKey {
+        lo: ExprId,
+        hi: ExprId,
+        inclusive: bool,
+    },
+    /// `p where cond` inside a procedure group (the member applies only if `cond`).
+    GroupWhere {
+        x: ExprId,
+        cond: ExprId,
+    },
+    /// `x->name` (Objective-C style selector call; only valid as a callee).
+    ArrowSel {
+        x: ExprId,
+        name: Name,
+    },
 }
 
 /// Bodies of record, enum and bit_set type literals (kept out of `ExprKind` so it stays
@@ -297,16 +401,24 @@ pub enum ExprKind {
 pub enum TypeLit {
     Struct {
         /// `a, b: T` groups.
-        fields: Vec<(Vec<Name>, ExprId)>,
+        fields: Vec<StructField>,
         packed: bool,
         raw_union: bool,
         align: Option<ExprId>,
+        /// Polymorphic parameters `struct($T: typeid, $N: int)`.
+        params: Vec<Param>,
+        where_clauses: Vec<ExprId>,
+        /// Other directives (`#no_copy`, `#all_or_none`, `#simple`, `#min_field_align(N)`, ...).
+        directives: Vec<(Name, Option<ExprId>)>,
     },
     Union {
         variants: Vec<ExprId>,
         no_nil: bool,
         shared_nil: bool,
         align: Option<ExprId>,
+        params: Vec<Param>,
+        where_clauses: Vec<ExprId>,
+        directives: Vec<(Name, Option<ExprId>)>,
     },
     Enum {
         base: Option<ExprId>,
@@ -319,6 +431,29 @@ pub enum TypeLit {
         range: Option<(ExprId, ExprId, bool)>,
         underlying: Option<ExprId>,
     },
+    /// `bit_field Backing { name: T | width, ... }`.
+    BitField {
+        backing: ExprId,
+        fields: Vec<BitFieldField>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StructField {
+    pub names: Vec<Name>,
+    pub ty: ExprId,
+    /// `using name: T`.
+    pub using: bool,
+    /// Field tag string (raw bytes), e.g. `json:"x"`.
+    pub tag: Option<LitId>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BitFieldField {
+    pub name: Name,
+    pub ty: ExprId,
+    pub width: ExprId,
+    pub tag: Option<LitId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -407,14 +542,18 @@ pub enum StmtKind {
     Return(ExprList),
     /// `defer stmt`.
     Defer(StmtId),
-    /// `for v in x`, `for v, i in x` over an array, slice or string; `vals` holds the value
-    /// and index names (`_` allowed); the first may be addressed with `&` (by reference).
+    /// `for v in x`, `for v, i in x` over an array, slice or string, `for k, v in m` over a
+    /// map; `vals` holds the names (`_` allowed). `by_ref`: the first is written `&v` (by
+    /// reference); `second_ref`: the second is (a map's value, `for k, &v in m`).
     ForIn {
         label: Option<Name>,
         vals: NameList,
         by_ref: bool,
+        second_ref: bool,
         x: ExprId,
         body: Block,
+        /// `#reverse for`.
+        reverse: bool,
     },
     /// `switch v in u { case T: ... }`; case items are types (`nil` allowed).
     TypeSwitch {
@@ -434,14 +573,66 @@ pub enum StmtKind {
         label: Name,
         stmt: StmtId,
     },
+    // ---- M4
+    /// `when cond { ... } else ...` (compile-time; `else_` is a `Block` or another `When`).
+    When {
+        cond: ExprId,
+        then_: Block,
+        else_: Option<StmtId>,
+    },
+    /// `using x, y`.
+    Using(ExprList),
+    /// `#bounds_check stmt` (on) or `#no_bounds_check stmt`.
+    BoundsCheck {
+        on: bool,
+        stmt: StmtId,
+    },
+    /// `@(attrs) stmt` (a local declaration with attributes, e.g. `@(static)`).
+    Attributed {
+        attrs: List<Attribute>,
+        stmt: StmtId,
+    },
+    /// A declaration inside a procedure body that has no statement form (a local
+    /// `foreign` block or `foreign import`): index into [`File::local_decls`].
+    LocalDecl(u32),
+    /// `#unroll for ...`.
+    Unroll(StmtId),
+}
+
+/// Parameter flags (`#directive`s and forms before or in a parameter).
+pub mod pflag {
+    pub const C_VARARG: u16 = 1;
+    /// `..T` (Odin variadic, or with `#c_vararg`).
+    pub const VARIADIC: u16 = 2;
+    /// `using p: T`.
+    pub const USING: u16 = 4;
+    /// `$name: T` (a compile-time constant parameter).
+    pub const POLY_CONST: u16 = 8;
+    pub const NO_ALIAS: u16 = 16;
+    pub const ANY_INT: u16 = 32;
+    pub const CONST: u16 = 64;
+    pub const BY_PTR: u16 = 128;
+    pub const NO_BROADCAST: u16 = 256;
+    /// The parameter has no name (`proc(int, f32)` in a procedure type).
+    pub const UNNAMED: u16 = 512;
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Param {
     pub name: Name,
-    pub ty: ExprId,
+    /// None for `name := default` (type inferred from the default value).
+    pub ty: Option<ExprId>,
+    pub default: Option<ExprId>,
+    /// `pflag::*` bits.
+    pub flags: u16,
     /// `#c_vararg args: ..any`
     pub c_vararg: bool,
+}
+
+impl Param {
+    pub fn has(&self, f: u16) -> bool {
+        self.flags & f != 0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -452,55 +643,121 @@ pub struct ProcLit {
     pub params: Vec<Param>,
     /// Results: `-> T` is one unnamed result; `-> (a: T, b: U)` named ones.
     pub results: Vec<(Option<Name>, ExprId)>,
+    /// Default values of named results, parallel to `results` (rare).
+    pub result_defaults: Vec<Option<ExprId>>,
     /// `-> !`
     pub diverging: bool,
-    /// None for foreign declarations (`---`).
+    /// None for foreign declarations (`---`) and procedure types.
     pub body: Option<Block>,
+    /// Whether this is a procedure type rather than a literal (no body and no `---`).
+    pub is_type: bool,
+    /// `#force_inline proc` (Some(true)) / `#force_no_inline proc` (Some(false)).
+    pub inline: Option<bool>,
+    /// Tags after the signature: `#optional_ok`, `#optional_allocator_error`,
+    /// `#no_bounds_check`, `#bounds_check`, ...
+    pub tags: Vec<Name>,
+    pub where_clauses: Vec<ExprId>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Attribute {
     pub name: Name,
     pub value: Option<ExprId>,
 }
 
+/// One package of the program arena.
+#[derive(Clone, Debug, Default)]
+pub struct PackageDecl {
+    /// The name in the package clauses.
+    pub name: Name,
+    /// Source files (indices into [`File::file_starts`]).
+    pub files: Vec<u32>,
+}
+
+/// A `#+name rest-of-line` file tag.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Decl {
-    /// `name :: value` / `name : T : value` (constants, type aliases).
-    Const {
-        name: Name,
-        ty: Option<ExprId>,
-        value: ExprId,
-    },
-    /// `name :: proc(...) {...}`
+pub struct FileTag {
+    pub name: String,
+    pub value: String,
+    pub span: Span,
+}
+
+/// One declaration of a `foreign` block.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ForeignItem {
     Proc {
         name: Name,
         attrs: Vec<Attribute>,
         lit: ProcLit,
     },
-    /// Global variables.
     Var {
-        names: NameList,
-        ty: Option<ExprId>,
-        values: ExprList,
+        name: Name,
+        attrs: Vec<Attribute>,
+        ty: ExprId,
+    },
+    /// `when cond { items } else { items }` inside a foreign block.
+    When {
+        cond: ExprId,
+        then_: Vec<ForeignItem>,
+        else_: Vec<ForeignItem>,
         span: Span,
     },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Decl {
+    /// `name :: value` / `name : T : value` (constants, type aliases).
+    Const { name: Name, ty: Option<ExprId>, value: ExprId, attrs: Vec<Attribute> },
+    /// `name :: proc(...) {...}`
+    Proc { name: Name, attrs: Vec<Attribute>, lit: ProcLit },
+    /// Global variables.
+    Var { names: NameList, ty: Option<ExprId>, values: ExprList, span: Span, attrs: Vec<Attribute> },
     ForeignImport {
-        name: Name,
-        path: String,
-        path_span: Span,
+        /// None for `foreign import "path"` (the library is only linked).
+        name: Option<Name>,
+        /// One path, or several for `foreign import x { "a", "b" }`.
+        paths: Vec<(String, Span)>,
+        attrs: Vec<Attribute>,
     },
     ForeignBlock {
-        lib: Name,
-        procs: Vec<(Name, ProcLit)>,
+        /// None for `foreign { ... }` (no library).
+        lib: Option<Name>,
+        items: Vec<ForeignItem>,
+        attrs: Vec<Attribute>,
+        span: Span,
     },
+    // ---- M4
+    /// `import "collection:path"` / `import name "path"`.
+    Import { name: Option<Name>, path: String, path_span: Span, span: Span, attrs: Vec<Attribute> },
+    /// File-scope `when cond { decls } else ...`; `else_` holds the declarations of the
+    /// else branch (a chained `else when` is a single nested `When`).
+    When {
+        cond: ExprId,
+        /// Indices into [`File::decls`] of the declarations of each branch.
+        then_: Vec<u32>,
+        else_: Vec<u32>,
+        span: Span,
+    },
+    /// A file-scope directive statement: `#assert(...)`, `#panic(...)`.
+    Directive(ExprId),
 }
 
 /// One parsed source file: declarations plus the arenas every id refers to.
 #[derive(Default, Debug)]
 pub struct File {
+    /// Name of the first package (the only one for single-package input).
     pub package: Name,
+    /// Every declaration of every file, including those inside file-scope `when` blocks
+    /// (which refer to them by index). [`File::top`] lists the file-scope ones.
     pub decls: Vec<Decl>,
+    /// Source file (index into `file_starts`) of each declaration in `decls`.
+    pub decl_file: Vec<u32>,
+    /// Indices of the declarations at file scope (outside any `when`), in source order.
+    pub top: Vec<u32>,
+    /// Package of each source file, parallel to `file_starts`.
+    pub file_pkg: Vec<u32>,
+    /// The packages parsed into this arena, in load order.
+    pub packages: Vec<PackageDecl>,
     pub exprs: Vec<Expr>,
     pub stmts: Vec<Stmt>,
     pub expr_lists: Vec<ExprId>,
@@ -517,6 +774,14 @@ pub struct File {
     /// Byte offset where each source file of the package starts (multi-file packages are
     /// parsed into one arena; spans are offsets into the concatenated text).
     pub file_starts: Vec<u32>,
+    // ---- M4
+    /// `#+...` tags of each source file, parallel to `file_starts`.
+    pub file_tags: Vec<Vec<FileTag>>,
+    /// Procedure literals and types that appear as expressions ([`ExprKind::Proc`]).
+    pub procs: Vec<ProcLit>,
+    pub attr_lists: Vec<Attribute>,
+    /// Declarations inside procedure bodies ([`StmtKind::LocalDecl`]).
+    pub local_decls: Vec<Decl>,
 }
 
 impl File {
@@ -565,5 +830,13 @@ impl File {
     }
     pub fn int(&self, id: IntId) -> &BigInt {
         &self.ints[id.0 as usize]
+    }
+    /// The source file containing byte offset `off`.
+    pub fn file_of(&self, off: u32) -> usize {
+        self.file_starts.partition_point(|&s| s <= off).max(1) - 1
+    }
+    /// The package of declaration `di`.
+    pub fn decl_pkg(&self, di: usize) -> usize {
+        self.file_pkg[self.decl_file[di] as usize] as usize
     }
 }

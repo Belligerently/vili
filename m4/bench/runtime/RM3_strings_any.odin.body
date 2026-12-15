@@ -1,0 +1,42 @@
+// BENCH_N: 200
+// Strings and dynamic values through base:runtime: building strings in a [dynamic]u8,
+// string keys in a map, string comparison, and a type switch over `any` values.
+describe :: proc(a: any) -> int {
+	switch v in a {
+	case int:    return v
+	case f64:    return int(v * 2)
+	case string: return len(v)
+	case bool:   return v ? 1 : 0
+	case:        return -1
+	}
+}
+
+main :: proc() {
+	n := bench_n()
+	words := [?]string{"alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"}
+	counts := make(map[string]int)
+	defer delete(counts)
+	total := 0
+	for round in 0 ..< n {
+		buf: [dynamic]u8
+		for i in 0 ..< 400 {
+			w := words[(i * 5 + int(round)) % len(words)]
+			for c in transmute([]u8)w {
+				append(&buf, c)
+			}
+			append(&buf, ' ')
+			counts[w] += 1
+			if w < words[i % len(words)] {
+				total += 1
+			}
+		}
+		s := string(buf[:])
+		total += len(s)
+		vals := [4]any{len(buf), f64(round) * 0.25, s[:5], round % 2 == 0}
+		for v in vals {
+			total += describe(v)
+		}
+		delete(buf)
+	}
+	printf("%d %d %d\n", total, counts["gamma"], len(counts))
+}

@@ -1,11 +1,13 @@
 //! Procedure resolution and call checking: direct calls, procedure groups, built-in
 //! procedures and conversions.
 
+use super::args::CalleeView;
+use super::poly::ArgInfo;
 use super::*;
 use crate::types::TypeKind;
 
 impl<'a> Checker<'a> {
-    pub(super) fn call(&mut self, e: &Expr, callee: &Expr, args: &'a [ExprId]) -> PResult<Operand> {
+    pub(super) fn call(&mut self, e: &Expr, callee: &Expr, args: &'a [ExprId], hint: Option<TypeId>) -> PResult<Operand> {
         let cop = self.expr(callee, None)?;
         match cop.kind {
             OpKind::TypeExpr(t) => {
@@ -17,73 +19,84 @@ impl<'a> Checker<'a> {
             }
             OpKind::Builtin(b) => {
                 self.out.set_call(e.id, CallTarget::Builtin(b));
-                return self.builtin_call(e, b, callee, args);
+                return self.builtin_call(e, b, callee, args, hint);
             }
             OpKind::ProcRef => {}
+            OpKind::Value if matches!(self.base_kind(cop.ty), Some(TypeKind::Proc(_))) => {}
             _ => return err(at(callee.span), Category::InvalidOp, format!("'{}' is not a procedure", self.text(callee))),
         }
-        let ExprKind::Ident(_) = strip_parens(self.file, callee).kind else {
-            return err(at(callee.span), Category::Unsupported, "indirect calls are not supported by Vili (M1 subset)");
+        let direct = self.out.ident(strip_parens(self.file, callee).id).and_then(|s| match &self.out.syms[s].kind {
+            SymKind::Proc(pid) => Some(Ok(*pid)),
+            SymKind::ProcGroup(pids) => Some(Err(pids.clone())),
+            _ => None,
+        });
+        let mut pid = match direct {
+            Some(Ok(pid)) => pid,
+            Some(Err(pids)) => self.resolve_group(callee, &pids, args)?,
+            None => return self.indirect_call(e, callee, cop.ty, args),
         };
-        let sym = self.out.ident(strip_parens(self.file, callee).id).unwrap();
-        let pid = match &self.out.syms[sym].kind {
-            SymKind::Proc(pid) => *pid,
-            SymKind::ProcGroup(pids) => {
-                let pids = pids.clone();
-                self.resolve_group(callee, &pids, args)?
-            }
-            _ => unreachable!(),
-        };
+        if self.out.procs[pid].poly {
+            let b = self.infer(pid, args, true)?.expect("strict inference");
+            pid = self.instantiate(pid, b)?;
+        }
+        if self.out.procs[pid].cc == Cc::Odin {
+            self.context_call(e)?;
+        }
+        self.reach_proc(pid);
         self.out.set_call(e.id, CallTarget::Proc(pid));
-        let p = self.out.procs[pid].clone();
-        if args.len() < p.params.len() {
-            let missing = &p.param_names[args.len()];
-            return err(
-                at(callee.span),
-                Category::ArgCount,
-                format!("Parameter '{missing}' of type '{}' is missing in procedure call", self.tname(p.params[args.len()])),
-            );
+        let cv = self.callee_view(pid);
+        self.check_args(e, callee, &cv, args)?;
+        let results = self.out.procs[pid].results.clone();
+        if results.len() == 2 && self.out.procs[pid].optional_second {
+            // `#optional_ok`/`#optional_allocator_error`: a single value where one is
+            // wanted; multi-value contexts take both (upstream `optional_ok_one`).
+            self.out.optional_calls.insert(self.out.key(e.id.0));
+            return Ok(Operand::value(results[0], None));
         }
-        if args.len() > p.params.len() && !p.c_vararg {
-            return err(
-                at(callee.span),
-                Category::ArgCount,
-                format!("Too many arguments for '{}', expected {} arguments, got {}", p.name, p.params.len(), args.len()),
-            );
+        Ok(Self::results_operand(&results))
+    }
+
+    /// A call through a procedure value (M4).
+    fn indirect_call(&mut self, e: &Expr, callee: &Expr, t: TypeId, args: &'a [ExprId]) -> PResult<Operand> {
+        let Some(TypeKind::Proc(sig)) = self.base_kind(t) else { unreachable!() };
+        let sig = sig.clone();
+        let bt = self.out.tt.base(t).unwrap_or(t);
+        let info = self.out.proc_types.get(&bt).cloned().unwrap_or_default();
+        let n = sig.params.len();
+        let cv = CalleeView {
+            name: self.text(callee),
+            params: sig.params.to_vec(),
+            names: if info.names.len() == n { info.names.clone() } else { vec![String::new(); n] },
+            defaults: if info.defaults.len() == n { info.defaults.clone() } else { vec![None; n] },
+            variadic: info.variadic,
+            c_vararg: sig.variadic,
+            consts: vec![false; n],
+        };
+        self.out.set_call(e.id, CallTarget::Indirect(bt));
+        if sig.cc == crate::types::table::CallConv::Odin {
+            self.context_call(e)?;
         }
-        for (i, &a) in args.iter().enumerate() {
-            let a = self.ex(a);
-            if let Some(&pt) = p.params.get(i) {
-                let o = self.expr(a, Some(pt))?;
-                self.expect_value(a, &o)?;
-                self.convert(a, &o, pt, "procedure argument")?;
-            } else {
-                // C variadic argument: untyped constants take their default type
-                // (an untyped string becomes a cstring); the lowering applies C promotions.
-                let o = self.expr(a, None)?;
-                self.expect_value(a, &o)?;
-                if o.ty == TypeId::UNTYPED_STRING {
-                    return err(
-                        at(a.span),
-                        Category::Unsupported,
-                        "string literals as #c_vararg arguments (passed as an Odin 'string') are not supported by Vili (M1 subset)",
-                    );
-                }
-                let t = self.default_type_of(a, &o)?;
-                if !matches!(
-                    t.core(),
-                    Core::Int(_) | Core::Bool | Core::F32 | Core::F64 | Core::Cstring | Core::Rawptr | Core::Pointer | Core::MultiPointer | Core::Enum
-                ) {
-                    return err(at(a.span), Category::Unsupported, format!("#c_vararg arguments of type '{}' are not supported by Vili", self.tname(t)));
-                }
-                self.convert(a, &o, t, "procedure argument")?;
-            }
+        self.check_args(e, callee, &cv, args)?;
+        Ok(Self::results_operand(&sig.results))
+    }
+
+    /// The operand of a call with these results.
+    /// A call of an "odin" procedure: it needs a context, which global initializers do
+    /// not have (upstream `check_call_arguments`).
+    fn context_call(&mut self, e: &Expr) -> PResult<()> {
+        if self.cur_proc.is_none() {
+            return err(at(e.span), Category::InvalidOp, "Procedures requiring a 'context' cannot be called at the global scope");
         }
-        Ok(match p.results.len() {
+        self.need_context();
+        Ok(())
+    }
+
+    pub(super) fn results_operand(results: &[TypeId]) -> Operand {
+        match results.len() {
             0 => Operand { ty: TypeId::INVALID, val: None, kind: OpKind::NoValue, addr: false },
-            1 => Operand::value(p.results[0], None),
-            _ => Operand { ty: TypeId::INVALID, val: None, kind: OpKind::Tuple(p.results.clone().into()), addr: false },
-        })
+            1 => Operand::value(results[0], None),
+            _ => Operand { ty: TypeId::INVALID, val: None, kind: OpKind::Tuple(results.to_vec().into()), addr: false },
+        }
     }
 
     /// Pick the member of a procedure group a call refers to (upstream
@@ -92,30 +105,50 @@ impl<'a> Checker<'a> {
     fn resolve_group(&mut self, callee: &Expr, pids: &[usize], args: &'a [ExprId]) -> PResult<usize> {
         let mut ops = Vec::new();
         for &a in args {
-            let a = self.ex(a);
-            let o = self.expr(a, None)?;
-            self.expect_value(a, &o)?;
-            ops.push((a, o));
+            let ae = self.ex(a);
+            if matches!(ae.kind, ExprKind::FieldValue { .. } | ExprKind::Spread(_)) {
+                // Named arguments: only templates (whose parameters are matched by name).
+                if pids.iter().any(|&p| !self.out.procs[p].poly) {
+                    return err(at(ae.span), Category::Unsupported, "named or spread arguments in procedure group calls are not supported by Vili yet");
+                }
+                continue;
+            }
+            let o = self.expr(ae, None)?;
+            let is_type = matches!(o.kind, OpKind::TypeExpr(_));
+            let ty = match o.kind {
+                OpKind::TypeExpr(t) => t,
+                _ => {
+                    self.expect_value(ae, &o)?;
+                    o.ty
+                }
+            };
+            ops.push(ArgInfo { ty, val: o.val.clone(), is_type, span: ae.span, expr: a });
         }
         let mut best: Vec<(usize, u32)> = Vec::new();
         for &pid in pids {
+            if self.out.procs[pid].poly {
+                // A template fits when inference succeeds and its other parameters accept
+                // their arguments; polymorphic parameters rank below exact matches.
+                if self.infer(pid, args, false)?.is_some() {
+                    best.push((pid, self.poly_score));
+                }
+                continue;
+            }
             let p = &self.out.procs[pid];
-            if p.params.len() != args.len() || p.c_vararg {
+            let fits = ops.len() == args.len() && args.len() <= p.params.len() && p.defaults[args.len()..].iter().all(Option::is_some);
+            if !fits || p.c_vararg || p.variadic.is_some() {
                 continue;
             }
             let params = p.params.clone();
             let mut score = 0u32;
             let mut ok = true;
-            for ((a, o), &pt) in ops.iter().zip(&params) {
-                if o.ty == pt {
-                    score += 3;
-                } else if o.ty.is_untyped() && o.val.is_some() && self.represent(a, o.val.as_ref().unwrap(), o.ty, pt, false).is_ok() {
-                    score += if o.ty.default_type() == pt { 2 } else { 1 };
-                } else if (o.ty == TypeId::UNTYPED_NIL && TypeTable::nillable(pt.core())) || (!o.ty.is_untyped() && self.implicitly(o.ty, pt)) {
-                    score += 1;
-                } else {
-                    ok = false;
-                    break;
+            for (a, &pt) in ops.iter().zip(&params) {
+                match self.arg_score(a, pt) {
+                    Some(s) => score += s,
+                    None => {
+                        ok = false;
+                        break;
+                    }
                 }
             }
             if ok {
@@ -123,7 +156,7 @@ impl<'a> Checker<'a> {
             }
         }
         let Some(max) = best.iter().map(|b| b.1).max() else {
-            let tys: Vec<String> = ops.iter().map(|(_, o)| self.tname(o.ty)).collect();
+            let tys: Vec<String> = ops.iter().map(|o| self.tname(o.ty)).collect();
             return err(
                 at(callee.span),
                 Category::TypeMismatch,
@@ -142,6 +175,10 @@ impl<'a> Checker<'a> {
     }
 
     /// The operand of `size_of`/`align_of`/`len`...: a type or a value.
+    pub(super) fn type_or_value_pub(&mut self, a: &Expr) -> PResult<(TypeId, Operand)> {
+        self.type_or_value(a)
+    }
+
     fn type_or_value(&mut self, a: &Expr) -> PResult<(TypeId, Operand)> {
         let o = self.expr(a, None)?;
         match o.kind {
@@ -157,7 +194,16 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn builtin_call(&mut self, e: &Expr, b: Builtin, callee: &Expr, args: &'a [ExprId]) -> PResult<Operand> {
+    fn builtin_call(&mut self, e: &Expr, b: Builtin, callee: &Expr, args: &'a [ExprId], hint: Option<TypeId>) -> PResult<Operand> {
+        if let Builtin::Intr(i) = b {
+            return self.intrinsic_call(e, i, callee, args);
+        }
+        if matches!(
+            b,
+            Builtin::RawData | Builtin::Min | Builtin::Max | Builtin::Abs | Builtin::Clamp | Builtin::TypeOf | Builtin::TypeidOf | Builtin::TypeInfoOf
+        ) {
+            return self.builtin_m4(e, b, callee, args);
+        }
         let name = self.text(callee);
         let want = match b {
             Builtin::OffsetOf => 2,
@@ -171,7 +217,11 @@ impl<'a> Checker<'a> {
             );
         }
         let a0 = self.ex(args[0]);
-        let int = TypeId::int(IntTy::Int);
+        // Upstream: `len`/`cap` take the type hint when it is exactly `int` or `uint`.
+        let int = match hint {
+            Some(h) if matches!(b, Builtin::Len | Builtin::Cap) && (h == TypeId::int(IntTy::Int) || h == TypeId::int(IntTy::Uint)) => h,
+            _ => TypeId::int(IntTy::Int),
+        };
         let untyped = |v: u64| Operand::value(TypeId::UNTYPED_INT, Some(ConstVal::Int(BigInt::from_i128(v as i128))));
         match b {
             Builtin::SizeOf | Builtin::AlignOf => {
@@ -212,15 +262,20 @@ impl<'a> Checker<'a> {
                     if b == Builtin::Cap {
                         return err(at(callee.span), Category::InvalidOp, format!("Invalid argument for 'cap': '{}'", self.text(a0)));
                     }
-                    return Ok(Operand::value(int, Some(ConstVal::Int(BigInt::from_i128(n as i128)))));
+                    return Ok(untyped(n));
                 }
-                let t = self.deref_array(o.ty);
+                // Upstream (check_builtin.cpp, BuiltinProc_len) looks through one pointer. A
+                // constant result (a constant string, an array) is an untyped integer there.
+                let t = match self.base_kind(o.ty) {
+                    Some(TypeKind::Pointer(inner)) => inner,
+                    _ => o.ty,
+                };
                 match self.base_kind(t) {
-                    Some(TypeKind::Array { len, .. }) => Ok(Operand::value(int, Some(ConstVal::Int(BigInt::from_i128(len as i128))))),
-                    Some(TypeKind::Slice(_)) => Ok(Operand::value(int, None)),
+                    Some(TypeKind::Array { len, .. }) => Ok(untyped(len)),
+                    Some(TypeKind::Slice(_)) | Some(TypeKind::DynArray(_)) | Some(TypeKind::Map { .. }) => Ok(Operand::value(int, None)),
                     _ if t.core() == Core::String && b == Builtin::Len => {
                         if let Some(ConstVal::Str(s)) = &o.val {
-                            return Ok(Operand::value(int, Some(ConstVal::Int(BigInt::from_i128(s.len() as i128)))));
+                            return Ok(untyped(s.len() as u64));
                         }
                         Ok(Operand::value(int, None))
                     }
@@ -228,6 +283,15 @@ impl<'a> Checker<'a> {
                     _ => err(at(e.span), Category::InvalidOp, format!("Invalid argument for '{name}': '{}' of type '{}'", self.text(a0), self.tname(o.ty))),
                 }
             }
+            Builtin::RawData
+            | Builtin::Min
+            | Builtin::Max
+            | Builtin::Abs
+            | Builtin::Clamp
+            | Builtin::TypeOf
+            | Builtin::TypeidOf
+            | Builtin::TypeInfoOf
+            | Builtin::Intr(_) => unreachable!(),
             Builtin::Card => {
                 let o = self.expr(a0, None)?;
                 self.expect_value(a0, &o)?;
@@ -242,16 +306,6 @@ impl<'a> Checker<'a> {
                 Ok(Operand::value(int, None))
             }
         }
-    }
-
-    /// `T` itself, or the array `T` points to (`len(p)` for `p: ^[N]E`).
-    pub(super) fn deref_array(&self, t: TypeId) -> TypeId {
-        if let Some(TypeKind::Pointer(inner)) = self.base_kind(t)
-            && inner.core() == Core::Array
-        {
-            return inner;
-        }
-        t
     }
 
     /// The underlying type's kind (None for predeclared types and unresolved names).

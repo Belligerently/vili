@@ -11,8 +11,10 @@ pub mod check;
 pub mod host;
 pub mod intern;
 pub mod lexer;
+pub mod loader;
 pub mod lower;
 pub mod parser;
+pub mod semantics;
 pub mod source;
 pub mod sys;
 pub mod types;
@@ -70,75 +72,31 @@ pub struct Frontend {
     pub foreign_objects: Vec<PathBuf>,
 }
 
-/// OS and architecture names of upstream's file-name suffixes (`foo_windows.odin`,
-/// `foo_linux_amd64.odin`; `get_target_os_from_string`/`get_target_arch_from_string`).
-const TARGET_SUFFIXES: [&str; 19] = [
-    "windows",
-    "darwin",
-    "linux",
-    "essence",
-    "freebsd",
-    "haiku",
-    "openbsd",
-    "netbsd",
-    "wasi",
-    "js",
-    "orca",
-    "freestanding",
-    "amd64",
-    "i386",
-    "arm32",
-    "arm64",
-    "wasm32",
-    "wasm64p32",
-    "riscv64",
-];
-
-/// Read the input: one file, or a directory holding one package (M3B minimal multi-file
-/// support). A package is every `.odin` file in the directory, in file-name order, except
-/// `.`-prefixed files (as upstream). Upstream also selects files by `_os`/`_arch` name
-/// suffixes; Vili refuses such files instead of choosing (unsupported, never a silent
-/// difference).
-fn read_source(path: &Path) -> Result<SourceFile, String> {
-    let io = |p: &Path, e: std::io::Error| format!("{}(1:1) Error: [io] {e}", p.display());
-    if !path.is_dir() {
-        let text = std::fs::read_to_string(path).map_err(|e| io(path, e))?;
-        return Ok(SourceFile::new(path.display().to_string(), text));
-    }
-    let mut names: Vec<PathBuf> = std::fs::read_dir(path)
-        .map_err(|e| io(path, e))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "odin") && p.is_file())
-        .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
-        .collect();
-    names.sort();
-    if names.is_empty() {
-        return Err(format!("{}(1:1) Error: [io] no .odin files in the directory", path.display()));
-    }
-    let mut files = Vec::new();
-    for p in names {
-        let stem = p.file_stem().unwrap().to_string_lossy().to_string();
-        let parts: Vec<&str> = stem.split('_').collect();
-        if parts.len() > 1 && parts[1..].iter().rev().take(2).any(|w| TARGET_SUFFIXES.contains(w)) {
-            return Err(format!("{}(1:1) Error: [unsupported] files selected by an OS or architecture name suffix are not supported by Vili yet", p.display()));
-        }
-        let text = std::fs::read_to_string(&p).map_err(|e| io(&p, e))?;
-        files.push((p.display().to_string(), text));
-    }
-    Ok(SourceFile::package(path.display().to_string(), files))
+/// Parse, check, lower and verify one source file, or the files of one package (a
+/// directory), with the packages it imports. Errors are rendered diagnostics.
+pub fn frontend(path: &Path, t: &mut Timer) -> Result<Frontend, String> {
+    frontend_with(path, &loader::LoadOptions::new(false), t)
 }
 
-/// Parse, check, lower and verify one source file, or the files of one package (a
-/// directory). Errors are rendered diagnostics.
-pub fn frontend(path: &Path, t: &mut Timer) -> Result<Frontend, String> {
-    let file = read_source(path)?;
-    t.lap("read");
-    let render = |d: Diag, file: &SourceFile| d.render(file);
-    let ast = parser::parse_package(&file.text, &file.file_starts()).map_err(|d| render(d, &file))?;
+/// Load and check a program and export its name resolution (M4: the comparison with the
+/// official `-export-semantics`, see [`semantics`]).
+pub fn export_uses(path: &Path, opts: &loader::LoadOptions) -> Result<String, String> {
+    let prog = loader::load(path, opts)?;
+    let info = check::ProgramInfo::of(&prog);
+    let ck = check::check_program(&prog.ast, &info).map_err(|d| d.render(&prog.source))?;
+    Ok(semantics::export(&prog.ast, &ck, &prog.source))
+}
+
+/// [`frontend`] with explicit load options (M4: runtime mode).
+pub fn frontend_with(path: &Path, opts: &loader::LoadOptions, t: &mut Timer) -> Result<Frontend, String> {
+    let prog = loader::load(path, opts)?;
     t.lap("parse");
-    let mut ck = check::check(&ast).map_err(|d| render(d, &file))?;
+    let file = &prog.source;
+    let render = |d: Diag, file: &SourceFile| d.render(file);
+    let info = check::ProgramInfo::of(&prog);
+    let mut ck = check::check_program(&prog.ast, &info).map_err(|d| render(d, file))?;
     t.lap("check");
-    let module = lower::lower(&ast, &mut ck);
+    let module = lower::lower(&prog.ast, &mut ck).map_err(|d| render(d, file))?;
     t.lap("lower");
     let module = oir::verify::verify(module).map_err(|errs| {
         let msgs: Vec<String> = errs.iter().map(|e| format!("{}: {}", e.func, e.msg)).collect();
@@ -147,5 +105,5 @@ pub fn frontend(path: &Path, t: &mut Timer) -> Result<Frontend, String> {
     t.lap("verify");
     let dir = if path.is_dir() { path } else { path.parent().unwrap_or(Path::new(".")) };
     let foreign_objects = ck.foreign_libs.iter().filter(|p| !p.starts_with("system:")).map(|p| dir.join(p)).collect();
-    Ok(Frontend { file, module, foreign_objects })
+    Ok(Frontend { file: prog.source, module, foreign_objects })
 }

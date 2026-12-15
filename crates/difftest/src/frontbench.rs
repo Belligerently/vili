@@ -61,7 +61,7 @@ fn pass(src: &str, counting: bool) -> Result<(Vec<(Sample, AllocStats)>, Counts)
     drop(toks);
     let ast = m.phase(|| vili::parser::parse_file(src)).map_err(|d| d.msg)?;
     let mut ck = m.phase(|| vili::check::check(&ast)).map_err(|d| d.msg)?;
-    let module = m.phase(|| vili::lower::lower(&ast, &mut ck));
+    let module = m.phase(|| vili::lower::lower(&ast, &mut ck)).map_err(|d| d.msg)?;
     let module = m.phase(|| oir::verify::verify(module)).map_err(|e| e[0].msg.clone())?;
     let counts =
         Counts { tokens, exprs: ast.expr_count() as u32, decls: ast.decls.len(), oir_insts: crate::bench::inst_count(&module), oir_funcs: module.funcs.len() };

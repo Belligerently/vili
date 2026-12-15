@@ -131,8 +131,11 @@ timed on AC power. M3A closed on 2026-12-14 (M3A report §14–15).
   - **Measured regression:** on the unchanged M2 scalar workloads, the M3B frontend
     executes 21.7% more instructions than M3A (S5: 835M → 1,017M). End to end, S5 takes
     103 → 115 ms with native. The generated code is byte-identical (§15).
-  - The 10.6× figure applies to this workload only. Like the M2 12.9×, it does not
-    generalize to real Odin programs, which need the runtime and `core:` (M4/M5).
+  - **The 10.6× figure does not compare equal work.** The official compiler also compiles
+    and links `base:runtime`, builds type information and supports the whole language.
+    Vili compiles the subset in subset mode, with no runtime. The figure is not a claim
+    that Vili is faster than Odin (see the correction in §15). M2's 12.9× is a different
+    measurement: native versus Cranelift backend time on identical OIR.
 - **Decisions for you** (§26):
   - switching the default backend to native;
   - the 2 GiB type limit;
@@ -592,9 +595,21 @@ The other M2 workloads give the same picture:
 - S3 and S4 end to end are within 2%;
 - every Vili executable is byte-identical between the builds.
 
-**M2 12.9× in context.** On S5, native versus official `-o:none` end to end is now 9.9×
-(1,143.8 / 115.1 ms), against M3A's 11.0× and M2's 12.9×. It is 10.6× on A3. None of
-these is a claim about real Odin programs.
+**Correction (after M3 acceptance, 2026-12-14).** An earlier version of this paragraph
+compared the end-to-end ratio against official Odin with "M2's 12.9×". That was wrong: the
+two are different measurements.
+
+| Measurement | What is compared | Figure |
+|---|---|---|
+| M2 headline (Gate B report) | **Backend only.** Vili's native backend vs Vili's Cranelift backend, on identical verified OIR, geometric mean over 25 workloads | 12.9× |
+| M3 end to end, S5 | `vili build --backend native` vs official `odin build -o:none`, **not equal work** | M2 5.8× (202 vs 1,174 ms); M3A 11.0× (103.4 vs 1,142.4 ms); M3B 9.9× (115.1 vs 1,143.8 ms) |
+| M3 end to end, A3 | the same comparison on aggregate code, **not equal work** | 10.6× (202.0 vs 2,133.9 ms) |
+
+**Not equal work.** The end-to-end rows are not a speed comparison between compilers. The
+official compiler also compiles and links `base:runtime`, builds type information, runs
+LLVM and supports the whole language. Vili compiles only the subset, in subset mode, with
+no runtime and no debug info. These rows show where Vili's own time goes. An equal-work
+comparison needs Vili to compile the same runtime, which is the M4 objective.
 
 **Measurement noise in the M2 backend suite** [V]: at the 10k and 100k sizes, most native
 and baseline cells kept CVs of 6–17% after two re-runs (repetitions of 0.6–10 ms). The

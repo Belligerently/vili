@@ -1,0 +1,1415 @@
+{
+ "totals": {
+  "only_official": 1196,
+  "compared": 37833,
+  "resolution_same": 37820,
+  "type_same": 34974,
+  "type_same_after_spelling": 1872,
+  "programs": 165,
+  "type_differs": 60,
+  "resolution_differs": 13
+ },
+ "only_official_by_kind": {
+  "Field": 455,
+  "Parameter": 327,
+  "Type": 174,
+  "Library": 142,
+  "Constant": 73,
+  "Label": 17,
+  "Builtin": 5,
+  "Nil": 2,
+  "Import": 1
+ },
+ "only_vili_by_kind": {},
+ "type_differences": [
+  {
+   "official": "Color",
+   "vili": "u8",
+   "count": 15,
+   "example": "runtime/009_map_keys_growth.odin +56 Red (Constant)"
+  },
+  {
+   "official": "Color",
+   "vili": "int",
+   "count": 8,
+   "example": "run/307_m3b_enum.odin +288 Red (Constant)"
+  },
+  {
+   "official": "Flag",
+   "vili": "u8",
+   "count": 4,
+   "example": "run/324_m3b_bit_set_add.odin +332 Zero (Constant)"
+  },
+  {
+   "official": "Err",
+   "vili": "u8",
+   "count": 3,
+   "example": "run/159_or_return_else_branch.odin +152 None (Constant)"
+  },
+  {
+   "official": "Small",
+   "vili": "u8",
+   "count": 3,
+   "example": "run/314_m3b_enums_bitsets.odin +362 A (Constant)"
+  },
+  {
+   "official": "Neg",
+   "vili": "i16",
+   "count": 3,
+   "example": "run/314_m3b_enums_bitsets.odin +403 M (Constant)"
+  },
+  {
+   "official": "F",
+   "vili": "int",
+   "count": 3,
+   "example": "run/325_m3b_feature_sampler.odin +396 A (Constant)"
+  },
+  {
+   "official": "E2",
+   "vili": "int",
+   "count": 3,
+   "example": "runtime/019_type_decl_identity.odin +390 X (Constant)"
+  },
+  {
+   "official": "Style",
+   "vili": "int",
+   "count": 3,
+   "example": "package/002_three_files +100 Bold (Constant)"
+  },
+  {
+   "official": "$T",
+   "vili": "i8",
+   "count": 2,
+   "example": "run/156_poly_basic.odin +429 a (Parameter)"
+  },
+  {
+   "official": "Inner",
+   "vili": "int",
+   "count": 2,
+   "example": "runtime/011_typeid_local_types.odin +182 A (Constant)"
+  },
+  {
+   "official": "enum int {X, Y}",
+   "vili": "int",
+   "count": 2,
+   "example": "runtime/011_typeid_local_types.odin +321 X (Constant)"
+  },
+  {
+   "official": "$S/bit_set[0..=0]",
+   "vili": "bit_set[0..=39]",
+   "count": 2,
+   "example": "runtime/021_bit_set_generics_card.odin +359 s (Parameter)"
+  },
+  {
+   "official": "E",
+   "vili": "u8",
+   "count": 2,
+   "example": "runtime/022_empty_compound_zero.odin +179 A (Constant)"
+  },
+  {
+   "official": "$T",
+   "vili": "f64",
+   "count": 1,
+   "example": "run/156_poly_basic.odin +151 x (Parameter)"
+  },
+  {
+   "official": "$T/[]$E",
+   "vili": "[]i32",
+   "count": 1,
+   "example": "run/156_poly_basic.odin +190 s (Parameter)"
+  },
+  {
+   "official": "[0]$E",
+   "vili": "[4]f64",
+   "count": 1,
+   "example": "run/156_poly_basic.odin +237 a (Parameter)"
+  },
+  {
+   "official": "^$T",
+   "vili": "^int",
+   "count": 1,
+   "example": "run/156_poly_basic.odin +389 p (Parameter)"
+  },
+  {
+   "official": "$S/bit_set[0..=0]",
+   "vili": "bit_set[97..=122; u32]",
+   "count": 1,
+   "example": "runtime/021_bit_set_generics_card.odin +278 s (Parameter)"
+  }
+ ],
+ "coverage_examples": {
+  "official Builtin uses": [
+   "run/156_poly_basic.odin +362 size_of",
+   "runtime/021_bit_set_generics_card.odin +318 size_of",
+   "runtime/021_bit_set_generics_card.odin +336 size_of",
+   "runtime/021_bit_set_generics_card.odin +395 size_of",
+   "runtime/021_bit_set_generics_card.odin +413 size_of"
+  ],
+  "official Constant definitions": [
+   "run/156_poly_basic.odin +283 K"
+  ],
+  "official Constant uses": [
+   "run/156_poly_basic.odin +264 N",
+   "run/156_poly_basic.odin +315 K",
+   "run/159_or_return_else_branch.odin +255 Bad",
+   "run/159_or_return_else_branch.odin +277 None",
+   "run/159_or_return_else_branch.odin +380 Worse",
+   "run/159_or_return_else_branch.odin +402 None",
+   "run/159_or_return_else_branch.odin +708 None",
+   "run/307_m3b_enum.odin +340 Green"
+  ],
+  "official Field definitions": [
+   "run/150_cstring_values.odin +372 name",
+   "run/150_cstring_values.odin +388 n",
+   "run/151_proc_values.odin +590 a",
+   "run/151_proc_values.odin +593 b",
+   "run/151_proc_values.odin +725 op",
+   "run/151_proc_values.odin +733 name",
+   "run/158_const_compound.odin +148 x",
+   "run/158_const_compound.odin +151 y"
+  ],
+  "official Field uses": [
+   "run/150_cstring_values.odin +679 name",
+   "run/151_proc_values.odin +1364 name",
+   "run/151_proc_values.odin +1376 op",
+   "run/151_proc_values.odin +1536 a",
+   "run/151_proc_values.odin +1546 b",
+   "run/158_const_compound.odin +257 y",
+   "run/162_static_aggregates.odin +369 name",
+   "run/162_static_aggregates.odin +385 value"
+  ],
+  "official Import definitions": [
+   "package/005_import_diamond +32 bb"
+  ],
+  "official Label definitions": [
+   "run/064_labeled_break_continue.odin +276 outer",
+   "run/064_labeled_break_continue.odin +483 search",
+   "run/064_labeled_break_continue.odin +687 a",
+   "run/064_labeled_break_continue.odin +709 b",
+   "run/064_labeled_break_continue.odin +928 loop",
+   "run/064_labeled_break_continue.odin +1137 lp",
+   "run/325_m3b_feature_sampler.odin +926 outer"
+  ],
+  "official Label uses": [
+   "run/064_labeled_break_continue.odin +364 outer",
+   "run/064_labeled_break_continue.odin +393 outer",
+   "run/064_labeled_break_continue.odin +587 search",
+   "run/064_labeled_break_continue.odin +774 b",
+   "run/064_labeled_break_continue.odin +803 a",
+   "run/064_labeled_break_continue.odin +829 a",
+   "run/064_labeled_break_continue.odin +986 loop",
+   "run/064_labeled_break_continue.odin +1014 loop"
+  ],
+  "official Library uses": [
+   "run/001_arith_i8.odin +137 libc",
+   "run/002_arith_u8.odin +148 libc",
+   "run/003_arith_i16.odin +139 libc",
+   "run/004_arith_u16.odin +150 libc",
+   "run/005_arith_i32.odin +139 libc",
+   "run/006_arith_u32.odin +150 libc",
+   "run/007_arith_i64.odin +139 libc",
+   "run/008_arith_u64.odin +150 libc"
+  ],
+  "official Nil uses": [
+   "run/166_any.odin +518 nil",
+   "run/315_m3b_unions.odin +673 nil"
+  ],
+  "official Parameter definitions": [
+   "run/001_arith_i8.odin +165 fmt",
+   "run/001_arith_i8.odin +189 args",
+   "run/002_arith_u8.odin +176 fmt",
+   "run/002_arith_u8.odin +200 args",
+   "run/003_arith_i16.odin +167 fmt",
+   "run/003_arith_i16.odin +191 args",
+   "run/004_arith_u16.odin +178 fmt",
+   "run/004_arith_u16.odin +202 args"
+  ],
+  "official Parameter uses": [
+   "run/151_proc_values.odin +1112 bias",
+   "run/151_proc_values.odin +1135 k",
+   "run/151_proc_values.odin +1142 x",
+   "run/156_poly_basic.odin +172 x",
+   "run/156_poly_basic.odin +216 s",
+   "run/156_poly_basic.odin +319 x",
+   "run/156_poly_basic.odin +411 p",
+   "run/156_poly_basic.odin +453 a"
+  ],
+  "official Type definitions": [
+   "run/156_poly_basic.odin +155 T",
+   "run/156_poly_basic.odin +194 T",
+   "run/156_poly_basic.odin +199 E",
+   "run/156_poly_basic.odin +242 N",
+   "run/156_poly_basic.odin +245 E",
+   "run/156_poly_basic.odin +335 T",
+   "run/156_poly_basic.odin +394 T",
+   "run/156_poly_basic.odin +436 T"
+  ],
+  "official Type uses": [
+   "run/001_arith_i8.odin +197 any",
+   "run/002_arith_u8.odin +208 any",
+   "run/003_arith_i16.odin +199 any",
+   "run/004_arith_u16.odin +210 any",
+   "run/005_arith_i32.odin +199 any",
+   "run/006_arith_u32.odin +210 any",
+   "run/007_arith_i64.odin +199 any",
+   "run/008_arith_u64.odin +210 any"
+  ]
+ },
+ "programs": {
+  "run/001_arith_i8.odin": {
+   "only_official": 4,
+   "compared": 113,
+   "resolution_same": 113,
+   "type_same": 97,
+   "type_same_after_spelling": 15
+  },
+  "run/002_arith_u8.odin": {
+   "only_official": 4,
+   "compared": 101,
+   "resolution_same": 101,
+   "type_same": 87,
+   "type_same_after_spelling": 13
+  },
+  "run/003_arith_i16.odin": {
+   "only_official": 4,
+   "compared": 78,
+   "resolution_same": 78,
+   "type_same": 64,
+   "type_same_after_spelling": 13
+  },
+  "run/004_arith_u16.odin": {
+   "only_official": 4,
+   "compared": 71,
+   "resolution_same": 71,
+   "type_same": 59,
+   "type_same_after_spelling": 11
+  },
+  "run/005_arith_i32.odin": {
+   "only_official": 4,
+   "compared": 85,
+   "resolution_same": 85,
+   "type_same": 74,
+   "type_same_after_spelling": 10
+  },
+  "run/006_arith_u32.odin": {
+   "only_official": 4,
+   "compared": 73,
+   "resolution_same": 73,
+   "type_same": 61,
+   "type_same_after_spelling": 11
+  },
+  "run/007_arith_i64.odin": {
+   "only_official": 4,
+   "compared": 73,
+   "resolution_same": 73,
+   "type_same": 60,
+   "type_same_after_spelling": 12
+  },
+  "run/008_arith_u64.odin": {
+   "only_official": 4,
+   "compared": 74,
+   "resolution_same": 74,
+   "type_same": 64,
+   "type_same_after_spelling": 9
+  },
+  "run/009_arith_int_uint.odin": {
+   "only_official": 4,
+   "compared": 71,
+   "resolution_same": 71,
+   "type_same": 59,
+   "type_same_after_spelling": 11
+  },
+  "run/010_arith_f32.odin": {
+   "only_official": 4,
+   "compared": 72,
+   "resolution_same": 72,
+   "type_same": 61,
+   "type_same_after_spelling": 10
+  },
+  "run/011_arith_f64.odin": {
+   "only_official": 4,
+   "compared": 72,
+   "resolution_same": 72,
+   "type_same": 61,
+   "type_same_after_spelling": 10
+  },
+  "run/012_compound_assign.odin": {
+   "only_official": 4,
+   "compared": 131,
+   "resolution_same": 131,
+   "type_same": 95,
+   "type_same_after_spelling": 35
+  },
+  "run/013_bitwise_ops.odin": {
+   "only_official": 4,
+   "compared": 128,
+   "resolution_same": 128,
+   "type_same": 112,
+   "type_same_after_spelling": 15
+  },
+  "run/020_conv_sign_extend.odin": {
+   "only_official": 4,
+   "compared": 150,
+   "resolution_same": 150,
+   "type_same": 139,
+   "type_same_after_spelling": 10
+  },
+  "run/021_conv_truncate.odin": {
+   "only_official": 4,
+   "compared": 151,
+   "resolution_same": 151,
+   "type_same": 139,
+   "type_same_after_spelling": 11
+  },
+  "run/022_conv_int_float.odin": {
+   "only_official": 4,
+   "compared": 157,
+   "resolution_same": 157,
+   "type_same": 135,
+   "type_same_after_spelling": 21
+  },
+  "run/023_signed_unsigned_compare.odin": {
+   "only_official": 4,
+   "compared": 155,
+   "resolution_same": 155,
+   "type_same": 145,
+   "type_same_after_spelling": 9
+  },
+  "run/030_div_rem_signed.odin": {
+   "only_official": 4,
+   "compared": 139,
+   "resolution_same": 139,
+   "type_same": 127,
+   "type_same_after_spelling": 11
+  },
+  "run/031_div_rem_unsigned.odin": {
+   "only_official": 4,
+   "compared": 100,
+   "resolution_same": 100,
+   "type_same": 89,
+   "type_same_after_spelling": 10
+  },
+  "run/032_floored_mod.odin": {
+   "only_official": 4,
+   "compared": 123,
+   "resolution_same": 123,
+   "type_same": 110,
+   "type_same_after_spelling": 12
+  },
+  "run/033_min_div_neg1.odin": {
+   "only_official": 4,
+   "compared": 111,
+   "resolution_same": 111,
+   "type_same": 98,
+   "type_same_after_spelling": 12
+  },
+  "run/040_shift_8bit.odin": {
+   "only_official": 4,
+   "compared": 91,
+   "resolution_same": 91,
+   "type_same": 82,
+   "type_same_after_spelling": 8
+  },
+  "run/041_shift_16bit.odin": {
+   "only_official": 4,
+   "compared": 76,
+   "resolution_same": 76,
+   "type_same": 70,
+   "type_same_after_spelling": 5
+  },
+  "run/042_shift_32bit.odin": {
+   "only_official": 4,
+   "compared": 82,
+   "resolution_same": 82,
+   "type_same": 76,
+   "type_same_after_spelling": 5
+  },
+  "run/043_shift_64bit.odin": {
+   "only_official": 4,
+   "compared": 94,
+   "resolution_same": 94,
+   "type_same": 87,
+   "type_same_after_spelling": 6
+  },
+  "run/044_shift_mixed.odin": {
+   "only_official": 4,
+   "compared": 115,
+   "resolution_same": 115,
+   "type_same": 103,
+   "type_same_after_spelling": 11
+  },
+  "run/050_eval_order_binary.odin": {
+   "only_official": 4,
+   "compared": 105,
+   "resolution_same": 105,
+   "type_same": 90,
+   "type_same_after_spelling": 14
+  },
+  "run/051_eval_order_args.odin": {
+   "only_official": 4,
+   "compared": 119,
+   "resolution_same": 119,
+   "type_same": 107,
+   "type_same_after_spelling": 11
+  },
+  "run/052_eval_order_parallel_assign.odin": {
+   "only_official": 4,
+   "compared": 118,
+   "resolution_same": 118,
+   "type_same": 104,
+   "type_same_after_spelling": 13
+  },
+  "run/053_short_circuit.odin": {
+   "only_official": 4,
+   "compared": 118,
+   "resolution_same": 118,
+   "type_same": 99,
+   "type_same_after_spelling": 18
+  },
+  "run/054_eval_order_compound.odin": {
+   "only_official": 4,
+   "compared": 86,
+   "resolution_same": 86,
+   "type_same": 70,
+   "type_same_after_spelling": 15
+  },
+  "run/060_if_chains.odin": {
+   "only_official": 4,
+   "compared": 94,
+   "resolution_same": 94,
+   "type_same": 76,
+   "type_same_after_spelling": 17
+  },
+  "run/061_for_c_style.odin": {
+   "only_official": 4,
+   "compared": 78,
+   "resolution_same": 78,
+   "type_same": 59,
+   "type_same_after_spelling": 18
+  },
+  "run/062_for_cond_infinite.odin": {
+   "only_official": 4,
+   "compared": 76,
+   "resolution_same": 76,
+   "type_same": 65,
+   "type_same_after_spelling": 10
+  },
+  "run/063_for_range.odin": {
+   "only_official": 4,
+   "compared": 102,
+   "resolution_same": 102,
+   "type_same": 73,
+   "type_same_after_spelling": 28
+  },
+  "run/064_labeled_break_continue.odin": {
+   "only_official": 19,
+   "compared": 68,
+   "resolution_same": 68,
+   "type_same": 59,
+   "type_same_after_spelling": 8
+  },
+  "run/065_for_range_bound_calls.odin": {
+   "only_official": 4,
+   "compared": 47,
+   "resolution_same": 47,
+   "type_same": 36,
+   "type_same_after_spelling": 10
+  },
+  "run/066_switch_tag.odin": {
+   "only_official": 4,
+   "compared": 85,
+   "resolution_same": 85,
+   "type_same": 64,
+   "type_same_after_spelling": 20
+  },
+  "run/067_switch_no_tag_init.odin": {
+   "only_official": 4,
+   "compared": 93,
+   "resolution_same": 93,
+   "type_same": 72,
+   "type_same_after_spelling": 20
+  },
+  "run/068_switch_ranges.odin": {
+   "only_official": 4,
+   "compared": 70,
+   "resolution_same": 70,
+   "type_same": 55,
+   "type_same_after_spelling": 14
+  },
+  "run/069_switch_fallthrough.odin": {
+   "only_official": 4,
+   "compared": 68,
+   "resolution_same": 68,
+   "type_same": 49,
+   "type_same_after_spelling": 18
+  },
+  "run/070_recursion.odin": {
+   "only_official": 4,
+   "compared": 167,
+   "resolution_same": 167,
+   "type_same": 155,
+   "type_same_after_spelling": 11
+  },
+  "run/071_mutual_recursion.odin": {
+   "only_official": 4,
+   "compared": 116,
+   "resolution_same": 116,
+   "type_same": 102,
+   "type_same_after_spelling": 13
+  },
+  "run/072_many_int_params.odin": {
+   "only_official": 4,
+   "compared": 222,
+   "resolution_same": 222,
+   "type_same": 209,
+   "type_same_after_spelling": 12
+  },
+  "run/073_many_float_params.odin": {
+   "only_official": 4,
+   "compared": 191,
+   "resolution_same": 191,
+   "type_same": 179,
+   "type_same_after_spelling": 11
+  },
+  "run/074_mixed_params.odin": {
+   "only_official": 4,
+   "compared": 300,
+   "resolution_same": 300,
+   "type_same": 290,
+   "type_same_after_spelling": 9
+  },
+  "run/075_small_int_params.odin": {
+   "only_official": 4,
+   "compared": 180,
+   "resolution_same": 180,
+   "type_same": 157,
+   "type_same_after_spelling": 22
+  },
+  "run/076_proc_c_convention.odin": {
+   "only_official": 4,
+   "compared": 102,
+   "resolution_same": 102,
+   "type_same": 67,
+   "type_same_after_spelling": 34
+  },
+  "run/077_proc_returns.odin": {
+   "only_official": 4,
+   "compared": 91,
+   "resolution_same": 91,
+   "type_same": 83,
+   "type_same_after_spelling": 7
+  },
+  "run/080_untyped_constants.odin": {
+   "only_official": 4,
+   "compared": 115,
+   "resolution_same": 115,
+   "type_same": 99,
+   "type_same_after_spelling": 15
+  },
+  "run/081_typed_constants.odin": {
+   "only_official": 4,
+   "compared": 117,
+   "resolution_same": 117,
+   "type_same": 104,
+   "type_same_after_spelling": 12
+  },
+  "run/082_literals.odin": {
+   "only_official": 4,
+   "compared": 48,
+   "resolution_same": 48,
+   "type_same": 34,
+   "type_same_after_spelling": 13
+  },
+  "run/083_rune_literals.odin": {
+   "only_official": 5,
+   "compared": 56,
+   "resolution_same": 56,
+   "type_same": 37,
+   "type_same_after_spelling": 18
+  },
+  "run/084_const_conversions.odin": {
+   "only_official": 4,
+   "compared": 110,
+   "resolution_same": 110,
+   "type_same": 98,
+   "type_same_after_spelling": 11
+  },
+  "run/090_globals.odin": {
+   "only_official": 4,
+   "compared": 117,
+   "resolution_same": 117,
+   "type_same": 112,
+   "type_same_after_spelling": 4
+  },
+  "run/091_ternary.odin": {
+   "only_official": 4,
+   "compared": 143,
+   "resolution_same": 143,
+   "type_same": 127,
+   "type_same_after_spelling": 15
+  },
+  "run/092_type_alias_cast.odin": {
+   "only_official": 4,
+   "compared": 130,
+   "resolution_same": 130,
+   "type_same": 118,
+   "type_same_after_spelling": 11
+  },
+  "run/093_blocks_scopes.odin": {
+   "only_official": 4,
+   "compared": 92,
+   "resolution_same": 92,
+   "type_same": 76,
+   "type_same_after_spelling": 15
+  },
+  "run/094_block_after_if.odin": {
+   "only_official": 4,
+   "compared": 21,
+   "resolution_same": 21,
+   "type_same": 17,
+   "type_same_after_spelling": 3
+  },
+  "run/095_float_div_by_const_zero.odin": {
+   "only_official": 4,
+   "compared": 22,
+   "resolution_same": 22,
+   "type_same": 18,
+   "type_same_after_spelling": 3
+  },
+  "run/100_printf_many_args.odin": {
+   "only_official": 4,
+   "compared": 91,
+   "resolution_same": 91,
+   "type_same": 81,
+   "type_same_after_spelling": 9
+  },
+  "run/101_printf_formats.odin": {
+   "only_official": 5,
+   "compared": 74,
+   "resolution_same": 74,
+   "type_same": 57,
+   "type_same_after_spelling": 16
+  },
+  "run/102_printf_promotions.odin": {
+   "only_official": 4,
+   "compared": 97,
+   "resolution_same": 97,
+   "type_same": 84,
+   "type_same_after_spelling": 12
+  },
+  "run/110_float_special.odin": {
+   "only_official": 4,
+   "compared": 204,
+   "resolution_same": 204,
+   "type_same": 163,
+   "type_same_after_spelling": 40
+  },
+  "run/111_float_algorithms.odin": {
+   "only_official": 4,
+   "compared": 192,
+   "resolution_same": 192,
+   "type_same": 184,
+   "type_same_after_spelling": 7
+  },
+  "run/120_exit_after_print.odin": {
+   "only_official": 5,
+   "compared": 15,
+   "resolution_same": 15,
+   "type_same": 8,
+   "type_same_after_spelling": 6
+  },
+  "run/121_exit_code_42.odin": {
+   "only_official": 5,
+   "compared": 26,
+   "resolution_same": 26,
+   "type_same": 20,
+   "type_same_after_spelling": 5
+  },
+  "run/122_exit_from_nested.odin": {
+   "only_official": 5,
+   "compared": 33,
+   "resolution_same": 33,
+   "type_same": 25,
+   "type_same_after_spelling": 7
+  },
+  "run/123_exit_codes_wrap.odin": {
+   "only_official": 3,
+   "compared": 16,
+   "resolution_same": 16,
+   "type_same": 11,
+   "type_same_after_spelling": 4
+  },
+  "run/130_trap_div_zero.odin": {
+   "only_official": 4,
+   "compared": 17,
+   "resolution_same": 17,
+   "type_same": 13,
+   "type_same_after_spelling": 3
+  },
+  "run/131_trap_mod_zero.odin": {
+   "only_official": 4,
+   "compared": 15,
+   "resolution_same": 15,
+   "type_same": 11,
+   "type_same_after_spelling": 3
+  },
+  "run/132_trap_floored_mod_zero.odin": {
+   "only_official": 4,
+   "compared": 23,
+   "resolution_same": 23,
+   "type_same": 20,
+   "type_same_after_spelling": 2
+  },
+  "run/140_collatz.odin": {
+   "only_official": 4,
+   "compared": 84,
+   "resolution_same": 84,
+   "type_same": 77,
+   "type_same_after_spelling": 6
+  },
+  "run/141_primes.odin": {
+   "only_official": 4,
+   "compared": 113,
+   "resolution_same": 113,
+   "type_same": 99,
+   "type_same_after_spelling": 13
+  },
+  "run/142_isqrt_newton.odin": {
+   "only_official": 4,
+   "compared": 105,
+   "resolution_same": 105,
+   "type_same": 96,
+   "type_same_after_spelling": 8
+  },
+  "run/143_popcount_bitrev.odin": {
+   "only_official": 4,
+   "compared": 175,
+   "resolution_same": 175,
+   "type_same": 165,
+   "type_same_after_spelling": 9
+  },
+  "run/144_fixed_point.odin": {
+   "only_official": 4,
+   "compared": 169,
+   "resolution_same": 169,
+   "type_same": 158,
+   "type_same_after_spelling": 10
+  },
+  "run/145_lcg_random.odin": {
+   "only_official": 4,
+   "compared": 109,
+   "resolution_same": 109,
+   "type_same": 97,
+   "type_same_after_spelling": 11
+  },
+  "run/146_digit_sums.odin": {
+   "only_official": 5,
+   "compared": 163,
+   "resolution_same": 163,
+   "type_same": 147,
+   "type_same_after_spelling": 15
+  },
+  "run/147_checksums.odin": {
+   "only_official": 4,
+   "compared": 107,
+   "resolution_same": 107,
+   "type_same": 101,
+   "type_same_after_spelling": 5
+  },
+  "run/148_gcd_lcm_euclid.odin": {
+   "only_official": 4,
+   "compared": 198,
+   "resolution_same": 198,
+   "type_same": 188,
+   "type_same_after_spelling": 9
+  },
+  "run/149_register_pressure.odin": {
+   "only_official": 4,
+   "compared": 301,
+   "resolution_same": 301,
+   "type_same": 294,
+   "type_same_after_spelling": 6
+  },
+  "run/150_cstring_values.odin": {
+   "only_official": 9,
+   "compared": 70,
+   "resolution_same": 70,
+   "type_same": 54,
+   "type_same_after_spelling": 13
+  },
+  "run/150_large_frame.odin": {
+   "only_official": 4,
+   "compared": 22516,
+   "resolution_same": 22516,
+   "type_same": 22512,
+   "type_same_after_spelling": 3
+  },
+  "run/151_proc_values.odin": {
+   "only_official": 19,
+   "compared": 188,
+   "resolution_same": 188,
+   "type_same": 164,
+   "type_same_after_spelling": 21
+  },
+  "run/152_when_stmt.odin": {
+   "only_official": 4,
+   "compared": 9,
+   "resolution_same": 9,
+   "type_same": 6,
+   "type_same_after_spelling": 2
+  },
+  "run/153_nested_proc.odin": {
+   "only_official": 4,
+   "compared": 13,
+   "resolution_same": 13,
+   "type_same": 10,
+   "type_same_after_spelling": 2
+  },
+  "run/154_builtin_min_max_abs.odin": {
+   "only_official": 4,
+   "compared": 18,
+   "resolution_same": 18,
+   "type_same": 12,
+   "type_same_after_spelling": 2
+  },
+  "run/155_dynamic_array_zero.odin": {
+   "compared": 4,
+   "resolution_same": 4,
+   "type_same": 4
+  },
+  "run/156_poly_basic.odin": {
+   "only_official": 31,
+   "compared": 50,
+   "resolution_same": 50,
+   "type_same": 23,
+   "type_same_after_spelling": 4,
+   "type_differs": 6
+  },
+  "run/157_simd_lanes.odin": {
+   "only_official": 4,
+   "compared": 176,
+   "resolution_same": 175,
+   "type_same": 110,
+   "type_same_after_spelling": 6,
+   "resolution_differs": 1
+  },
+  "run/158_const_compound.odin": {
+   "only_official": 7,
+   "compared": 19,
+   "resolution_same": 19,
+   "type_same": 16,
+   "type_same_after_spelling": 2
+  },
+  "run/159_or_return_else_branch.odin": {
+   "only_official": 9,
+   "compared": 130,
+   "resolution_same": 130,
+   "type_same": 110,
+   "type_same_after_spelling": 16,
+   "type_differs": 3
+  },
+  "run/160_multipointer_negative.odin": {
+   "only_official": 4,
+   "compared": 19,
+   "resolution_same": 19,
+   "type_same": 15,
+   "type_same_after_spelling": 3
+  },
+  "run/161_min_max_clamp_multi.odin": {
+   "only_official": 4,
+   "compared": 49,
+   "resolution_same": 49,
+   "type_same": 39,
+   "type_same_after_spelling": 4
+  },
+  "run/162_static_aggregates.odin": {
+   "only_official": 18,
+   "compared": 98,
+   "resolution_same": 98,
+   "type_same": 85,
+   "type_same_after_spelling": 10
+  },
+  "run/163_global_compound_init.odin": {
+   "compared": 4,
+   "resolution_same": 4,
+   "type_same": 4
+  },
+  "run/164_global_init_order.odin": {
+   "only_official": 4,
+   "compared": 66,
+   "resolution_same": 66,
+   "type_same": 49,
+   "type_same_after_spelling": 14
+  },
+  "run/165_int128.odin": {
+   "only_official": 9,
+   "compared": 224,
+   "resolution_same": 224,
+   "type_same": 205,
+   "type_same_after_spelling": 10
+  },
+  "run/166_any.odin": {
+   "only_official": 16,
+   "compared": 145,
+   "resolution_same": 145,
+   "type_same": 108,
+   "type_same_after_spelling": 19
+  },
+  "run/167_using_fields.odin": {
+   "only_official": 35,
+   "compared": 53,
+   "resolution_same": 53,
+   "type_same": 45,
+   "type_same_after_spelling": 5
+  },
+  "run/168_using_subtype.odin": {
+   "only_official": 18,
+   "compared": 54,
+   "resolution_same": 54,
+   "type_same": 47,
+   "type_same_after_spelling": 6
+  },
+  "run/169_aggregate_equality.odin": {
+   "only_official": 11,
+   "compared": 139,
+   "resolution_same": 139,
+   "type_same": 124,
+   "type_same_after_spelling": 14
+  },
+  "run/170_config_defined.odin": {
+   "only_official": 4,
+   "compared": 29,
+   "resolution_same": 29,
+   "type_same": 20,
+   "type_same_after_spelling": 7
+  },
+  "run/171_len_untyped_constant.odin": {
+   "only_official": 4,
+   "compared": 52,
+   "resolution_same": 52,
+   "type_same": 41,
+   "type_same_after_spelling": 3
+  },
+  "run/200_f32_const_rounding.odin": {
+   "only_official": 4,
+   "compared": 365,
+   "resolution_same": 365,
+   "type_same": 291,
+   "type_same_after_spelling": 73
+  },
+  "run/201_f64_const_rounding.odin": {
+   "only_official": 4,
+   "compared": 340,
+   "resolution_same": 340,
+   "type_same": 271,
+   "type_same_after_spelling": 68
+  },
+  "run/202_hex_float_literals.odin": {
+   "only_official": 4,
+   "compared": 34,
+   "resolution_same": 34,
+   "type_same": 31,
+   "type_same_after_spelling": 2
+  },
+  "run/300_m3b_defer.odin": {
+   "only_official": 4,
+   "compared": 7,
+   "resolution_same": 7,
+   "type_same": 3,
+   "type_same_after_spelling": 3
+  },
+  "run/301_m3b_fixed_array.odin": {
+   "only_official": 4,
+   "compared": 15,
+   "resolution_same": 15,
+   "type_same": 12,
+   "type_same_after_spelling": 2
+  },
+  "run/302_m3b_struct.odin": {
+   "only_official": 8,
+   "compared": 12,
+   "resolution_same": 12,
+   "type_same": 9,
+   "type_same_after_spelling": 2
+  },
+  "run/303_m3b_pointer.odin": {
+   "only_official": 4,
+   "compared": 15,
+   "resolution_same": 15,
+   "type_same": 12,
+   "type_same_after_spelling": 2
+  },
+  "run/304_m3b_multiple_returns.odin": {
+   "only_official": 4,
+   "compared": 21,
+   "resolution_same": 21,
+   "type_same": 18,
+   "type_same_after_spelling": 2
+  },
+  "run/305_m3b_distinct.odin": {
+   "only_official": 4,
+   "compared": 13,
+   "resolution_same": 13,
+   "type_same": 10,
+   "type_same_after_spelling": 2
+  },
+  "run/306_m3b_string_variable.odin": {
+   "only_official": 4,
+   "compared": 9,
+   "resolution_same": 9,
+   "type_same": 5,
+   "type_same_after_spelling": 2
+  },
+  "run/307_m3b_enum.odin": {
+   "only_official": 8,
+   "compared": 15,
+   "resolution_same": 15,
+   "type_same": 5,
+   "type_same_after_spelling": 6,
+   "type_differs": 3
+  },
+  "run/308_m3b_named_results.odin": {
+   "only_official": 4,
+   "compared": 14,
+   "resolution_same": 14,
+   "type_same": 11,
+   "type_same_after_spelling": 2
+  },
+  "run/309_m3b_slice.odin": {
+   "only_official": 4,
+   "compared": 21,
+   "resolution_same": 21,
+   "type_same": 18,
+   "type_same_after_spelling": 2
+  },
+  "run/310_m3b_structs.odin": {
+   "only_official": 129,
+   "compared": 345,
+   "resolution_same": 345,
+   "type_same": 319,
+   "type_same_after_spelling": 14
+  },
+  "run/311_m3b_arrays.odin": {
+   "only_official": 11,
+   "compared": 134,
+   "resolution_same": 134,
+   "type_same": 119,
+   "type_same_after_spelling": 12
+  },
+  "run/312_m3b_slices.odin": {
+   "only_official": 4,
+   "compared": 121,
+   "resolution_same": 121,
+   "type_same": 98,
+   "type_same_after_spelling": 10
+  },
+  "run/313_m3b_strings.odin": {
+   "only_official": 8,
+   "compared": 102,
+   "resolution_same": 102,
+   "type_same": 86,
+   "type_same_after_spelling": 9
+  },
+  "run/314_m3b_enums_bitsets.odin": {
+   "only_official": 31,
+   "compared": 159,
+   "resolution_same": 149,
+   "type_same": 104,
+   "type_same_after_spelling": 31,
+   "resolution_differs": 10,
+   "type_differs": 9
+  },
+  "run/315_m3b_unions.odin": {
+   "only_official": 20,
+   "compared": 169,
+   "resolution_same": 169,
+   "type_same": 122,
+   "type_same_after_spelling": 18
+  },
+  "run/316_m3b_groups_multi.odin": {
+   "only_official": 23,
+   "compared": 192,
+   "resolution_same": 192,
+   "type_same": 178,
+   "type_same_after_spelling": 12
+  },
+  "run/317_m3b_defer.odin": {
+   "only_official": 4,
+   "compared": 70,
+   "resolution_same": 70,
+   "type_same": 52,
+   "type_same_after_spelling": 17
+  },
+  "run/318_m3b_pointers_globals.odin": {
+   "only_official": 12,
+   "compared": 130,
+   "resolution_same": 130,
+   "type_same": 112,
+   "type_same_after_spelling": 12
+  },
+  "run/319_m3b_bounds_trap.odin": {
+   "only_official": 5,
+   "compared": 27,
+   "resolution_same": 27,
+   "type_same": 18,
+   "type_same_after_spelling": 6
+  },
+  "run/320_m3b_assert_trap.odin": {
+   "only_official": 5,
+   "compared": 23,
+   "resolution_same": 23,
+   "type_same": 14,
+   "type_same_after_spelling": 6
+  },
+  "run/321_m3b_packed_float_store.odin": {
+   "only_official": 17,
+   "compared": 35,
+   "resolution_same": 35,
+   "type_same": 31,
+   "type_same_after_spelling": 3
+  },
+  "run/322_m3b_maybe_pointer_unions.odin": {
+   "only_official": 4,
+   "compared": 62,
+   "resolution_same": 62,
+   "type_same": 45,
+   "type_same_after_spelling": 7
+  },
+  "run/323_m3b_recursive_pointer_types.odin": {
+   "only_official": 28,
+   "compared": 88,
+   "resolution_same": 88,
+   "type_same": 76,
+   "type_same_after_spelling": 4
+  },
+  "run/324_m3b_bit_set_add.odin": {
+   "only_official": 11,
+   "compared": 37,
+   "resolution_same": 37,
+   "type_same": 28,
+   "type_same_after_spelling": 4,
+   "type_differs": 4
+  },
+  "run/325_m3b_feature_sampler.odin": {
+   "only_official": 14,
+   "compared": 85,
+   "resolution_same": 84,
+   "type_same": 65,
+   "type_same_after_spelling": 11,
+   "resolution_differs": 1,
+   "type_differs": 3
+  },
+  "runtime/001_print_string.odin": {
+   "compared": 3,
+   "resolution_same": 3,
+   "type_same_after_spelling": 1,
+   "type_same": 1
+  },
+  "runtime/002_alloc_context_procs.odin": {
+   "compared": 81,
+   "resolution_same": 81,
+   "type_same": 53,
+   "only_official": 8,
+   "type_same_after_spelling": 11
+  },
+  "runtime/003_assert_fail.odin": {
+   "compared": 14,
+   "resolution_same": 14,
+   "type_same": 10,
+   "type_same_after_spelling": 2
+  },
+  "runtime/004_bounds_check_fail.odin": {
+   "compared": 14,
+   "resolution_same": 14,
+   "type_same": 9,
+   "type_same_after_spelling": 2
+  },
+  "runtime/005_slice_check_contextless.odin": {
+   "compared": 32,
+   "resolution_same": 32,
+   "type_same": 16,
+   "type_same_after_spelling": 10
+  },
+  "runtime/006_slice_check_context.odin": {
+   "compared": 21,
+   "resolution_same": 21,
+   "type_same": 11,
+   "type_same_after_spelling": 4
+  },
+  "runtime/007_rune_iteration.odin": {
+   "compared": 77,
+   "resolution_same": 77,
+   "type_same": 43,
+   "type_same_after_spelling": 17
+  },
+  "runtime/008_map_basic.odin": {
+   "compared": 104,
+   "resolution_same": 104,
+   "type_same": 52,
+   "type_same_after_spelling": 22
+  },
+  "runtime/009_map_keys_growth.odin": {
+   "compared": 363,
+   "resolution_same": 363,
+   "type_same": 307,
+   "type_same_after_spelling": 7,
+   "only_official": 22,
+   "type_differs": 3
+  },
+  "runtime/010_typeid_values.odin": {
+   "compared": 103,
+   "resolution_same": 103,
+   "type_same": 37,
+   "type_same_after_spelling": 28,
+   "only_official": 5,
+   "type_differs": 2
+  },
+  "runtime/011_typeid_local_types.odin": {
+   "compared": 65,
+   "resolution_same": 65,
+   "type_same": 18,
+   "type_same_after_spelling": 18,
+   "only_official": 7,
+   "type_differs": 4
+  },
+  "runtime/012_type_info_records.odin": {
+   "compared": 380,
+   "resolution_same": 380,
+   "type_same": 122,
+   "type_same_after_spelling": 90,
+   "only_official": 60,
+   "type_differs": 3
+  },
+  "runtime/013_type_assert_union_fail.odin": {
+   "compared": 20,
+   "resolution_same": 20,
+   "type_same": 19
+  },
+  "runtime/014_type_assert_any_fail.odin": {
+   "compared": 20,
+   "resolution_same": 20,
+   "type_same": 19
+  },
+  "runtime/015_thread_local_threads.odin": {
+   "only_official": 18,
+   "compared": 140,
+   "resolution_same": 140,
+   "type_same": 113,
+   "type_same_after_spelling": 16
+  },
+  "runtime/016_thread_local_init.odin": {
+   "only_official": 10,
+   "compared": 60,
+   "resolution_same": 60,
+   "type_same": 33,
+   "type_same_after_spelling": 15
+  },
+  "runtime/017_broadcast.odin": {
+   "compared": 97,
+   "resolution_same": 97,
+   "type_same": 79,
+   "type_same_after_spelling": 3,
+   "only_official": 3
+  },
+  "runtime/018_or_return_union.odin": {
+   "compared": 55,
+   "resolution_same": 55,
+   "type_same": 38,
+   "type_same_after_spelling": 6
+  },
+  "runtime/019_type_decl_identity.odin": {
+   "compared": 121,
+   "resolution_same": 121,
+   "type_same": 67,
+   "type_same_after_spelling": 20,
+   "type_differs": 6,
+   "only_official": 6
+  },
+  "runtime/020_type_as_typeid_value.odin": {
+   "compared": 49,
+   "resolution_same": 49,
+   "type_same": 28,
+   "type_same_after_spelling": 10
+  },
+  "runtime/021_bit_set_generics_card.odin": {
+   "compared": 82,
+   "resolution_same": 82,
+   "type_same": 18,
+   "only_official": 21,
+   "type_same_after_spelling": 23,
+   "type_differs": 6
+  },
+  "runtime/022_empty_compound_zero.odin": {
+   "only_official": 3,
+   "compared": 52,
+   "resolution_same": 52,
+   "type_same": 17,
+   "type_same_after_spelling": 14,
+   "type_differs": 2
+  },
+  "runtime/023_dynamic_array_index_slice.odin": {
+   "compared": 54,
+   "resolution_same": 54,
+   "type_same": 35,
+   "type_same_after_spelling": 7
+  },
+  "runtime/024_typeid_using_fields.odin": {
+   "compared": 74,
+   "resolution_same": 74,
+   "type_same": 40,
+   "type_same_after_spelling": 13,
+   "only_official": 14
+  },
+  "package/001_two_files": {
+   "only_official": 19,
+   "compared": 66,
+   "resolution_same": 66,
+   "type_same": 60,
+   "type_same_after_spelling": 4
+  },
+  "package/002_three_files": {
+   "compared": 57,
+   "resolution_same": 56,
+   "type_same_after_spelling": 12,
+   "only_official": 11,
+   "type_same": 34,
+   "resolution_differs": 1,
+   "type_differs": 6
+  },
+  "package/003_import_per_file": {
+   "only_official": 6,
+   "compared": 17,
+   "resolution_same": 17,
+   "type_same": 11,
+   "type_same_after_spelling": 4
+  },
+  "package/004_import_relative": {
+   "only_official": 11,
+   "compared": 47,
+   "resolution_same": 47,
+   "type_same": 26,
+   "type_same_after_spelling": 7
+  },
+  "package/005_import_diamond": {
+   "only_official": 5,
+   "compared": 21,
+   "resolution_same": 21,
+   "type_same": 10,
+   "type_same_after_spelling": 3
+  },
+  "package/006_file_selection": {
+   "only_official": 4,
+   "compared": 17,
+   "resolution_same": 17,
+   "type_same": 14,
+   "type_same_after_spelling": 2
+  },
+  "package/007_when_build_constants": {
+   "only_official": 7,
+   "compared": 62,
+   "resolution_same": 62,
+   "type_same": 55,
+   "type_same_after_spelling": 6
+  }
+ }
+}

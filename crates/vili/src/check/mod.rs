@@ -19,16 +19,27 @@ use crate::bignum::{BigInt, Rat};
 use crate::intern::{FxHashMap, FxHashSet, Sym};
 use crate::source::{Category, Diag, PResult, Span};
 use crate::types::{ConstVal, Core, FVal, IntTy, TypeId, TypeTable};
+use std::cell::Cell;
 use std::rc::Rc;
 
 mod aggr;
+mod args;
+pub use args::{ArgSrc, Location};
+mod attrs;
+mod builtins;
 mod call;
 mod consteval;
 mod convert;
 mod decl;
+mod directive;
 mod expr;
+pub mod intrinsics;
+pub mod maps;
+mod orexpr;
+mod poly;
 mod scope;
 mod stmt;
+pub mod typeinfo;
 mod typeres;
 
 use consteval::{fold_arith, fold_compare};
@@ -50,6 +61,13 @@ pub enum SymKind {
         val: ConstVal,
     },
     TypeName(TypeId),
+    /// A constant compound literal (`A :: [3]int{1, 2, 3}`): every use evaluates the
+    /// literal `expr`, checked in instance context `inst` (M4).
+    ConstExpr {
+        ty: TypeId,
+        expr: ExprId,
+        inst: u32,
+    },
     Var {
         ty: TypeId,
         storage: Storage,
@@ -68,6 +86,12 @@ pub enum SymKind {
     Unsupported,
     /// Package-level declaration not yet resolved (index into `File::decls`).
     Pending(usize),
+    /// An imported package (M4): index into the program's packages.
+    Package(usize),
+    /// The `base:intrinsics` pseudo-package.
+    Intrinsics,
+    /// The `base:builtin` pseudo-package.
+    BuiltinPkg,
     /// Resolution in progress (used to detect cycles).
     InProgress,
 }
@@ -89,11 +113,25 @@ pub enum Builtin {
     AlignOf,
     OffsetOf,
     Card,
+    /// M4.
+    RawData,
+    Min,
+    Max,
+    Abs,
+    Clamp,
+    TypeOf,
+    /// `typeid_of(T)` (M4).
+    TypeidOf,
+    TypeInfoOf,
+    /// A `base:intrinsics` procedure (M4).
+    Intr(intrinsics::Intr),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cc {
     Odin,
+    /// `"contextless"`: the Odin rules without the `context` parameter (M4).
+    Contextless,
     C,
 }
 
@@ -119,7 +157,33 @@ pub struct ProcInfo {
     pub export: bool,
     /// Index of the declaring `Decl::Proc` (None for foreign procedures).
     pub decl: Option<usize>,
+    /// For a procedure literal (nested or anonymous, M4): its index in `File::procs`.
+    pub lit: Option<u32>,
+    /// Default value of each parameter (M4).
+    pub defaults: Vec<Option<ExprId>>,
+    /// The Odin variadic parameter (`..T`, a slice), if any (M4).
+    pub variadic: Option<usize>,
+    /// The procedure's type (M4: procedure values).
+    pub ty: TypeId,
+    /// The instance context its body is checked and lowered in (see [`Checked::inst`]).
+    pub inst: u32,
+    /// A non-"odin" procedure that needs a `context`: it creates one on entry (M4).
+    pub gen_ctx: bool,
+    /// `#optional_ok`/`#optional_allocator_error`: the second result may be dropped.
+    pub optional_second: bool,
+    /// The procedures and globals its body refers to (M4).
+    pub deps: Vec<Dep>,
+    /// A polymorphic template (never lowered; calls use instances) (M4).
+    pub poly: bool,
+    /// For an instance of a template: its polymorphic bindings (M4).
+    pub instance: Option<Rc<FxHashMap<Sym, SymId>>>,
     pub span: Span,
+    /// Package that declares the procedure.
+    pub pkg: usize,
+    /// `@(disabled=true)`: calls to it are removed (M4).
+    pub disabled: bool,
+    /// The body has been checked (library procedures are checked only when reached).
+    pub body_checked: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -128,13 +192,43 @@ pub struct GlobalInfo {
     pub link_name: String,
     pub ty: TypeId,
     pub init: Option<ConstVal>,
+    /// A constant aggregate initializer (a compound literal), serialized into static
+    /// data by the lowering, with the instance context it was checked in (M4).
+    pub init_expr: Option<(ExprId, u32)>,
+    /// `@(thread_local)` (M4).
+    pub thread_local: bool,
+    /// A non-constant initializer: code run at startup, in `Checked::global_init_order`
+    /// (upstream `__$startup_runtime`), with its instance context (M4).
+    pub dyn_init: Option<(ExprId, u32)>,
+    /// The procedures and globals the initializer refers to (M4).
+    pub deps: Vec<Dep>,
+    /// Source offset of a package-level declaration (None for `@(static)` locals).
+    pub decl_off: Option<u32>,
+}
+
+/// A reference from checked code to a procedure or global variable (upstream
+/// `DeclInfo.deps`), for the global initialization order (M4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Dep {
+    Proc(usize),
+    Global(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CallTarget {
     Proc(usize),
+    /// A call through a procedure value of this procedure type (M4).
+    Indirect(TypeId),
     Convert(TypeId),
     Builtin(Builtin),
+}
+
+/// Parameter information of a procedure type (M4).
+#[derive(Clone, Debug, Default)]
+pub struct ProcTypeInfo {
+    pub names: Vec<String>,
+    pub defaults: Vec<Option<ExprId>>,
+    pub variadic: Option<usize>,
 }
 
 /// How a selector expression `x.name` resolves.
@@ -143,9 +237,9 @@ pub enum Selection {
     /// Field `index` of the struct (or raw union) `x` denotes; `deref` when `x` is a
     /// pointer to it.
     Field { index: u32, deref: bool },
-    /// The length of a fixed array `x` used as a value is never a selector; enum members
-    /// and other constants are folded instead.
-    Const,
+    /// A field the compiler defines at byte offset `off`: `allocator` of a dynamic array
+    /// or map (upstream `lookup_field_with_selection`).
+    Builtin { off: u32, deref: bool },
 }
 
 pub struct Checked {
@@ -160,26 +254,74 @@ pub struct Checked {
     /// Symbol an identifier expression resolves to, `NO_SYM` for none.
     idents: Vec<u32>,
     /// Call target of each call expression (sparse: only calls have one).
-    calls: FxHashMap<u32, CallTarget>,
+    calls: FxHashMap<u64, CallTarget>,
+    /// The polymorphic instance whose body or signature is being checked or lowered
+    /// (0: none). Expressions of a template are checked once per instance, so their
+    /// results are keyed by (instance, expression) (M4).
+    pub inst: Cell<u32>,
+    inst_types: FxHashMap<u64, TypeId>,
+    inst_consts: FxHashMap<u64, u32>,
+    inst_idents: FxHashMap<u64, u32>,
     pub syms: Vec<Symbol>,
     pub procs: Vec<ProcInfo>,
     pub globals: Vec<GlobalInfo>,
     pub foreign_libs: Vec<String>,
+    /// `@(init)` and `@(fini)` procedures, in declaration-check order (M4).
+    pub init_procs: Vec<usize>,
+    pub fini_procs: Vec<usize>,
+    /// Runtime procedures the generated code calls, by name (M4).
+    pub runtime_procs: FxHashMap<&'static str, usize>,
+    /// Calls of `#optional_ok`/`#optional_allocator_error` procedures typed as their first
+    /// result (M4).
+    pub optional_calls: FxHashSet<u64>,
+    /// With the runtime: the source position (file, line, column) reported by the bounds
+    /// check of each index expression (keyed by the index operand) and slice expression
+    /// (keyed by the slice, at its `[`) (M4, upstream `lb_set_file_line_col`).
+    pub check_locs: FxHashMap<u64, (Rc<str>, i32, i32)>,
+    /// Package-level globals in initialization order (upstream
+    /// `calculate_global_init_order`): dependencies first, then source order (M4).
+    pub global_init_order: Vec<usize>,
+    /// The runtime's `Context` type, once used (M4).
+    pub context_ty: Option<TypeId>,
+    /// Whether `intrinsics.__entry_point` is used (M4: the runtime's `main`).
+    pub uses_entry_point: bool,
+    /// Argument sources of each procedure call, by call expression (M4).
+    pub call_args: FxHashMap<u64, Vec<ArgSrc>>,
+    /// Procedure literal expressions with a body: their procedure (M4).
+    pub proc_lits: FxHashMap<u64, usize>,
+    /// Parameter names, defaults and variadic index of procedure types, for calls through
+    /// procedure values (M4; the first declaration of a structurally identical type wins).
+    pub proc_types: FxHashMap<TypeId, Rc<ProcTypeInfo>>,
     /// Symbol declared by each local name, keyed by the name's span start (unique per
     /// declared name within one file; a per-compilation key, never persisted).
-    pub decl_syms: FxHashMap<u32, SymId>,
+    pub decl_syms: FxHashMap<u64, SymId>,
     pub main_proc: usize,
     /// Selector resolution, keyed by the selector expression's id.
-    pub selections: FxHashMap<u32, Selection>,
+    pub selections: FxHashMap<u64, Selection>,
     /// Field index of each `name = value` element of a struct compound literal, keyed by
     /// the element's id.
-    pub field_elems: FxHashMap<u32, u32>,
+    pub field_elems: FxHashMap<u64, u32>,
     /// Variables whose address is taken (`&x`): they live in memory.
     pub addr_taken: FxHashSet<SymId>,
     /// The variable a type-switch clause declares, keyed by the clause's span start.
-    pub clause_syms: FxHashMap<u32, SymId>,
-    /// Type assertions used in the two-value form `v, ok := u.(T)`.
-    pub ok_asserts: FxHashSet<u32>,
+    pub clause_syms: FxHashMap<u64, SymId>,
+    /// Type assertions used in the two-value form `v, ok := u.(T)`, and map indexes in
+    /// the form `v, ok := m[k]`.
+    pub ok_asserts: FxHashSet<u64>,
+    /// Map index expressions `m[k]` (M4).
+    pub map_index: FxHashSet<u64>,
+    /// The location passed to `runtime.__dynamic_map_set` for each map insertion target.
+    pub map_locs: FxHashMap<u64, Rc<Location>>,
+    /// Types whose run-time type information is needed (M4; `typeinfo.rs`).
+    pub type_info_types: FxHashSet<TypeId>,
+    /// Addressable operands converted to `any`, which refers to them in place.
+    pub any_refs: FxHashSet<u64>,
+    /// Where each named type is declared (its `Type_Info_Named`).
+    pub named_decls: FxHashMap<TypeId, typeinfo::NamedDecl>,
+    /// `type_info_of(T)` calls with a constant type, keyed by call.
+    pub type_info_consts: FxHashMap<u64, TypeId>,
+    /// The `runtime.type_table` entries (with the runtime).
+    pub rtti: Option<typeinfo::Rtti>,
 }
 
 #[derive(Clone, Debug)]
@@ -232,20 +374,21 @@ fn err<T>(span: Span, cat: Category, msg: impl Into<String>) -> PResult<T> {
     Err(Diag::new(span, cat, msg))
 }
 
+/// Is `t` a 128-bit integer type?
+fn is_wide(t: TypeId) -> bool {
+    t.int_ty().is_some_and(|i| i.is_wide())
+}
+
+/// Refuse an operation Vili does not implement for 128-bit integers yet.
+fn no_wide<T>(span: Span, what: &str) -> PResult<T> {
+    err(at(span), Category::Unsupported, format!("{what} of 128-bit integers is not supported by Vili yet"))
+}
+
 fn at(span: Span) -> Span {
     Span { lo: span.lo, hi: span.lo + 1 }
 }
 
 const UNSUPPORTED_BUILTINS: &[&str] = &[
-    "any",
-    "typeid",
-    "i128",
-    "u128",
-    "f16",
-    "b8",
-    "b16",
-    "b32",
-    "b64",
     "complex32",
     "complex64",
     "complex128",
@@ -274,13 +417,6 @@ const UNSUPPORTED_BUILTINS: &[&str] = &[
     "f16be",
     "f32be",
     "f64be",
-    "type_of",
-    "type_info_of",
-    "typeid_of",
-    "abs",
-    "min",
-    "max",
-    "clamp",
     "swizzle",
     "complex",
     "quaternion",
@@ -292,7 +428,6 @@ const UNSUPPORTED_BUILTINS: &[&str] = &[
     "expand_values",
     "soa_zip",
     "soa_unzip",
-    "raw_data",
     "make",
     "new",
     "delete",
@@ -302,21 +437,73 @@ const UNSUPPORTED_BUILTINS: &[&str] = &[
     "panic",
     "assert",
     "unreachable",
-    "ODIN_OS",
-    "ODIN_ARCH",
-    "ODIN_DEBUG",
 ];
 
 const NO_SYM: u32 = u32::MAX;
 
 impl Checked {
+    /// The literal (signature and body) of procedure `pid`.
+    pub fn proc_lit<'f>(&self, file: &'f File, pid: usize) -> Option<&'f ProcLit> {
+        let p = &self.procs[pid];
+        match (p.decl, p.lit) {
+            (_, Some(i)) => Some(&file.procs[i as usize]),
+            (Some(di), None) => match &file.decls[di] {
+                Decl::Proc { lit, .. } => Some(lit),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The key of a sparse side table entry for expression or position `x`, in the current
+    /// instance context.
+    pub fn key(&self, x: u32) -> u64 {
+        (self.inst.get() as u64) << 32 | x as u64
+    }
+    /// The type of expression `e`.
+    pub fn ty(&self, e: ExprId) -> TypeId {
+        match self.inst.get() {
+            0 => self.types[e.index()],
+            _ => self.inst_types.get(&self.key(e.0)).copied().unwrap_or(TypeId::INVALID),
+        }
+    }
+    pub(crate) fn set_ty(&mut self, e: ExprId, t: TypeId) {
+        match self.inst.get() {
+            0 => self.types[e.index()] = t,
+            _ => {
+                self.inst_types.insert(self.key(e.0), t);
+            }
+        }
+    }
+    /// Types of expressions checked in instances (for layout checks).
+    pub(crate) fn inst_types(&self) -> impl Iterator<Item = TypeId> + '_ {
+        self.inst_types.values().copied()
+    }
     pub fn const_of(&self, e: ExprId) -> Option<&ConstVal> {
-        match self.const_ix[e.index()] {
+        let ix = match self.inst.get() {
+            0 => self.const_ix[e.index()],
+            _ => self.inst_consts.get(&self.key(e.0)).copied().unwrap_or(0),
+        };
+        match ix {
             0 => None,
             i => Some(&self.const_pool[i as usize]),
         }
     }
     pub(crate) fn set_const(&mut self, e: ExprId, v: Option<ConstVal>) {
+        if self.inst.get() != 0 {
+            let k = self.key(e.0);
+            match v {
+                None => {
+                    self.inst_consts.remove(&k);
+                }
+                Some(v) => {
+                    let i = u32::try_from(self.const_pool.len()).expect("constant pool overflow");
+                    self.const_pool.push(v);
+                    self.inst_consts.insert(k, i);
+                }
+            }
+            return;
+        }
         let slot = &mut self.const_ix[e.index()];
         match (v, *slot) {
             (None, _) => *slot = 0,
@@ -328,26 +515,81 @@ impl Checked {
         }
     }
     pub fn ident(&self, e: ExprId) -> Option<SymId> {
-        match self.idents[e.index()] {
+        let s = match self.inst.get() {
+            0 => self.idents[e.index()],
+            _ => self.inst_idents.get(&self.key(e.0)).copied().unwrap_or(NO_SYM),
+        };
+        match s {
             NO_SYM => None,
             s => Some(s as SymId),
         }
     }
     pub(crate) fn set_ident(&mut self, e: ExprId, s: SymId) {
-        self.idents[e.index()] = u32::try_from(s).ok().filter(|&s| s != NO_SYM).expect("symbol table overflow");
+        let s = u32::try_from(s).ok().filter(|&s| s != NO_SYM).expect("symbol table overflow");
+        match self.inst.get() {
+            0 => self.idents[e.index()] = s,
+            _ => {
+                self.inst_idents.insert(self.key(e.0), s);
+            }
+        }
     }
     pub fn call(&self, e: ExprId) -> Option<CallTarget> {
-        self.calls.get(&e.0).copied()
+        self.calls.get(&self.key(e.0)).copied()
     }
     pub(crate) fn set_call(&mut self, e: ExprId, t: CallTarget) {
-        self.calls.insert(e.0, t);
+        self.calls.insert(self.key(e.0), t);
     }
 }
 
+/// What the checker needs to know about a program besides its syntax (M4).
+#[derive(Clone, Debug, Default)]
+pub struct ProgramInfo {
+    /// Target of each `import` declaration (by declaration index).
+    pub imports: FxHashMap<u32, crate::loader::ImportTarget>,
+    /// Per package: whether it is a library package (from a collection), whose
+    /// declarations are checked only when the program reaches them.
+    pub library: Vec<bool>,
+    /// The `base:runtime` package, in runtime mode.
+    pub runtime: Option<usize>,
+    /// The program text (for `#file`, `#line` and `#caller_location`).
+    pub source: Option<Rc<crate::source::SourceFile>>,
+    /// Directory of each package (orders packages, as upstream's full paths do).
+    pub pkg_dirs: Vec<String>,
+}
+
+impl ProgramInfo {
+    pub fn of(p: &crate::loader::Program) -> ProgramInfo {
+        let library = p.packages.iter().map(|k| p.options.odin_root.canonicalize().is_ok_and(|r| k.dir.starts_with(r))).collect();
+        let pkg_dirs = p.packages.iter().map(|k| k.dir.to_string_lossy().to_string()).collect();
+        ProgramInfo { imports: p.imports.clone(), library, runtime: p.runtime, source: Some(Rc::new(p.source.clone())), pkg_dirs }
+    }
+}
+
+/// Check a single package (no imports).
 pub fn check(file: &File) -> PResult<Checked> {
+    check_program(file, &ProgramInfo { library: vec![false; file.packages.len().max(1)], ..Default::default() })
+}
+
+pub fn check_program(file: &File, prog: &ProgramInfo) -> PResult<Checked> {
     let n = file.expr_count();
+    let npkg = file.packages.len().max(1);
     let mut c = Checker {
         file,
+        prog: prog.clone(),
+        pkg_scopes: vec![Scope::default(); npkg],
+        file_scopes: vec![Scope::default(); file.file_starts.len().max(1)],
+        cur_pkg: 0,
+        cur_file: 0,
+        work: Vec::new(),
+        file_asserts: Vec::new(),
+        foreign_syms: FxHashMap::default(),
+        intrinsic_syms: FxHashMap::default(),
+        poly_instances: FxHashMap::default(),
+        instantiating: false,
+        next_inst: 1,
+        deferred_lits: Vec::new(),
+        poly_score: 0,
+        dep_stack: Vec::new(),
         out: Checked {
             tt: TypeTable::new(),
             types: vec![TypeId::INVALID; n],
@@ -356,10 +598,25 @@ pub fn check(file: &File) -> PResult<Checked> {
             const_pool: vec![ConstVal::Bool(false)],
             idents: vec![NO_SYM; n],
             calls: FxHashMap::default(),
+            inst: Cell::new(0),
+            inst_types: FxHashMap::default(),
+            inst_consts: FxHashMap::default(),
+            inst_idents: FxHashMap::default(),
             syms: Vec::new(),
             procs: Vec::new(),
             globals: Vec::new(),
             foreign_libs: Vec::new(),
+            init_procs: Vec::new(),
+            fini_procs: Vec::new(),
+            runtime_procs: FxHashMap::default(),
+            call_args: FxHashMap::default(),
+            context_ty: None,
+            global_init_order: Vec::new(),
+            check_locs: FxHashMap::default(),
+            optional_calls: FxHashSet::default(),
+            uses_entry_point: false,
+            proc_lits: FxHashMap::default(),
+            proc_types: FxHashMap::default(),
             decl_syms: FxHashMap::default(),
             main_proc: 0,
             selections: FxHashMap::default(),
@@ -367,10 +624,18 @@ pub fn check(file: &File) -> PResult<Checked> {
             addr_taken: FxHashSet::default(),
             clause_syms: FxHashMap::default(),
             ok_asserts: FxHashSet::default(),
+            map_index: FxHashSet::default(),
+            map_locs: FxHashMap::default(),
+            type_info_types: FxHashSet::default(),
+            any_refs: FxHashSet::default(),
+            named_decls: FxHashMap::default(),
+            type_info_consts: FxHashMap::default(),
+            rtti: None,
         },
         scopes: Vec::new(),
         breakables: Vec::new(),
         cur_proc: None,
+        scope_lo: Vec::new(),
         named_types: Vec::new(),
         defer_depth: 0,
     };
@@ -380,11 +645,45 @@ pub fn check(file: &File) -> PResult<Checked> {
 
 struct Checker<'a> {
     file: &'a File,
+    prog: ProgramInfo,
+    /// Package-level names of each package.
+    pkg_scopes: Vec<Scope>,
+    /// File-scoped names of each file (imports and foreign imports).
+    file_scopes: Vec<Scope>,
+    /// Package and file whose declarations are being checked (lookups use their scopes).
+    cur_pkg: usize,
+    cur_file: usize,
+    /// Library procedures reached but not yet checked.
+    work: Vec<usize>,
     out: Checked,
+    /// `scopes[0]` is the universe; the rest are the local scopes of the procedure
+    /// being checked (innermost last).
     scopes: Vec<Scope>,
     breakables: Vec<Breakable>,
     /// The procedure whose body is being checked.
     cur_proc: Option<usize>,
+    /// Source offsets of the open blocks of that body (canonical names of local types).
+    scope_lo: Vec<u32>,
+    /// File-scope `#assert` declarations, checked once every declaration is known.
+    file_asserts: Vec<usize>,
+    /// Foreign-block items by symbol: (declaration, item path), resolved on demand.
+    foreign_syms: FxHashMap<SymId, (usize, Vec<usize>)>,
+    /// Symbols of the `base:intrinsics` procedures used so far (M4).
+    intrinsic_syms: FxHashMap<Sym, SymId>,
+    /// Instances of polymorphic procedures by (template, bindings) (M4).
+    poly_instances: FxHashMap<(usize, String), usize>,
+    /// A template's signature is being resolved for an instance.
+    instantiating: bool,
+    /// The next instance context id.
+    next_inst: u32,
+    /// Per open block: named local procedures whose bodies are checked at its end.
+    deferred_lits: Vec<Vec<(usize, &'a ProcLit)>>,
+    /// The fit score of the last template candidate of a procedure group (see
+    /// `poly::group_fit`).
+    poly_score: u32,
+    /// References recorded by the procedure body or global initializer being checked
+    /// (innermost last).
+    dep_stack: Vec<Vec<Dep>>,
     /// Named types declared so far (their layouts are checked once all are resolved).
     named_types: Vec<(TypeId, Span)>,
     /// Nesting depth of `defer` statements being checked (no `return` inside).
@@ -428,7 +727,8 @@ impl<'a> Checker<'a> {
 
 fn strip_parens<'f>(f: &'f File, e: &'f Expr) -> &'f Expr {
     match e.kind {
-        ExprKind::Paren(inner) => strip_parens(f, f.expr(inner)),
+        // `#force_inline f()` is the call itself (inlining is an optimization).
+        ExprKind::Paren(inner) | ExprKind::InlineCall { x: inner, .. } => strip_parens(f, f.expr(inner)),
         _ => e,
     }
 }
@@ -482,7 +782,147 @@ pub fn expr_text(f: &File, e: &Expr) -> String {
             TypeLit::Union { .. } => "union {...}".to_string(),
             TypeLit::Enum { .. } => "enum {...}".to_string(),
             TypeLit::BitSet { .. } => "bit_set[...]".to_string(),
+            TypeLit::BitField { .. } => "bit_field {...}".to_string(),
         },
         ExprKind::ProcGroup(_) => "proc{...}".to_string(),
+        ExprKind::Context => "context".to_string(),
+        ExprKind::Proc(_) => "proc(...)".to_string(),
+        ExprKind::PolyType { name, .. } => format!("${}", f.name(&name)),
+        ExprKind::TypeidType(_) => "typeid".to_string(),
+        ExprKind::MapType { key, value } => format!("map[{}]{}", t(key), t(value)),
+        ExprKind::DynArrayType(x) => format!("[dynamic]{}", t(x)),
+        ExprKind::FixedDynArrayType { cap, elem } => format!("[dynamic; {}]{}", t(cap), t(elem)),
+        ExprKind::MatrixType { rows, cols, elem } => format!("matrix[{}, {}]{}", t(rows), t(cols), t(elem)),
+        ExprKind::TypeDirective { name, ty, .. } => format!("#{} {}", f.name(&name), t(ty)),
+        ExprKind::Directive { name, .. } => format!("#{}", f.name(&name)),
+        ExprKind::InlineCall { x, .. } => t(x),
+        ExprKind::AutoCast(x) => format!("auto_cast {}", t(x)),
+        ExprKind::OrReturn(x) => format!("{} or_return", t(x)),
+        ExprKind::OrElse { x, y } => format!("{} or_else {}", t(x), t(y)),
+        ExprKind::OrBranch { x, is_continue, .. } => format!("{} {}", t(x), if is_continue { "or_continue" } else { "or_break" }),
+        ExprKind::Spread(x) => format!("..{}", t(x)),
+        ExprKind::WhenTernary { cond, then_, else_ } => format!("{} when {} else {}", t(then_), t(cond), t(else_)),
+        ExprKind::MaybeUnwrap(x) => format!("{}.?", t(x)),
+        ExprKind::Imag(s) => f.lit_str(s).to_string(),
+        ExprKind::MatrixIndex { x, row, col } => format!("{}[{}, {}]", t(x), t(row), t(col)),
+        ExprKind::BoundsCheckExpr { x, .. } => t(x),
+        ExprKind::RangeKey { lo, hi, inclusive } => format!("{}{}{}", t(lo), if inclusive { "..=" } else { "..<" }, t(hi)),
+        ExprKind::GroupWhere { x, cond } => format!("{} where {}", t(x), t(cond)),
+        ExprKind::ArrowSel { x, name } => format!("{}->{}", t(x), f.name(&name)),
+    }
+}
+
+impl<'a> Checker<'a> {
+    /// The path of file `fi` of the program.
+    pub(super) fn file_path(&self, fi: usize) -> String {
+        match &self.prog.source {
+            Some(src) => src.locate(self.file.file_starts.get(fi).copied().unwrap_or(0)).0.to_string(),
+            None => String::new(),
+        }
+    }
+
+    /// With the runtime: record the position a bounds check at `off` reports.
+    pub(super) fn record_check_loc(&mut self, id: u32, off: u32) {
+        if self.prog.runtime.is_none() {
+            return;
+        }
+        let fi = self.file.file_of(off);
+        let (l, c) = self.line_col_of(off);
+        let path: Rc<str> = self.file_path(fi).into();
+        self.out.check_locs.insert(self.out.key(id), (path, l as i32, c as i32));
+    }
+
+    /// The offset of the first `[` at or after `off` in the source.
+    pub(super) fn open_bracket_after(&self, off: u32) -> u32 {
+        let Some(src) = &self.prog.source else { return off };
+        let bytes = src.text.as_bytes();
+        let mut k = off as usize;
+        while k < bytes.len() && bytes[k] != b'[' {
+            k += 1;
+        }
+        k as u32
+    }
+
+    /// The 1-based line of `off` within its file.
+    pub(super) fn line_of(&self, off: u32) -> u32 {
+        self.prog.source.as_ref().map_or(0, |s| s.locate(off).1)
+    }
+
+    /// The 1-based (line, column) of `off` within its file.
+    pub(super) fn line_col_of(&self, off: u32) -> (u32, u32) {
+        self.prog.source.as_ref().map_or((0, 0), |s| {
+            let (_, l, c) = s.locate(off);
+            (l, c)
+        })
+    }
+
+    /// The name of the procedure being checked (empty at file scope).
+    pub(super) fn cur_proc_name(&self) -> String {
+        match self.cur_proc {
+            Some(p) => self.out.procs[p].name.clone(),
+            None => String::new(),
+        }
+    }
+
+    /// A type declared by the runtime (M4).
+    pub(super) fn runtime_type(&mut self, name: &str, span: Span) -> PResult<TypeId> {
+        let s = self.runtime_sym(name, span)?;
+        match self.out.syms[s].kind {
+            SymKind::TypeName(t) => Ok(t),
+            _ => err(at(span), Category::InvalidOp, format!("runtime.{name} is not a type")),
+        }
+    }
+
+    /// The runtime's `Context` type (M4; requires the runtime).
+    pub(super) fn context_type(&mut self, span: Span) -> PResult<TypeId> {
+        let s = self.runtime_sym("Context", span)?;
+        match self.out.syms[s].kind {
+            SymKind::TypeName(t) => {
+                self.out.context_ty = Some(t);
+                Ok(t)
+            }
+            _ => err(at(span), Category::InvalidOp, "runtime.Context is not a type"),
+        }
+    }
+
+    /// A declaration of the runtime package, resolved (M4).
+    pub(super) fn runtime_sym(&mut self, name: &str, span: Span) -> PResult<SymId> {
+        let Some(rt) = self.prog.runtime else {
+            return err(at(span), Category::Unsupported, format!("'{name}' needs base:runtime (compile with --runtime)"));
+        };
+        let s = self.file.names.lookup(name).and_then(|n| self.pkg_scopes[rt].get(&n).copied());
+        let Some(s) = s else {
+            return err(at(span), Category::Undeclared, format!("runtime procedure '{name}' is missing"));
+        };
+        self.resolve_sym(s)?;
+        Ok(s)
+    }
+
+    /// A runtime procedure the generated code calls (bounds checks, `__init_context`, ...):
+    /// recorded for lowering and reached.
+    pub(super) fn runtime_proc(&mut self, name: &'static str, span: Span) -> PResult<usize> {
+        if let Some(&p) = self.out.runtime_procs.get(name) {
+            return Ok(p);
+        }
+        let s = self.runtime_sym(name, span)?;
+        let SymKind::Proc(p) = self.out.syms[s].kind else {
+            return err(at(span), Category::InvalidOp, format!("runtime.{name} is not a procedure"));
+        };
+        self.reach_proc(p);
+        self.out.runtime_procs.insert(name, p);
+        Ok(p)
+    }
+
+    /// The current procedure needs a `context` value: a non-"odin" procedure creates one
+    /// with `runtime.__init_context` (upstream `lb_find_or_generate_context_ptr`).
+    pub(super) fn need_context(&mut self) {
+        if let Some(p) = self.cur_proc
+            && self.out.procs[p].cc != Cc::Odin
+            && self.prog.runtime.is_some()
+        {
+            self.out.procs[p].gen_ctx = true;
+            let _ = self.context_type(Span::default());
+            let _ = self.runtime_proc("__init_context", Span::default());
+        }
     }
 }

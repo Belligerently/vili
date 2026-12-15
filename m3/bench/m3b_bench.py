@@ -39,7 +39,8 @@ import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 QUICK = "--quick" in sys.argv
-RESULTS = os.path.join(ROOT, "work", "m3bbench-quick") if QUICK else os.path.join(ROOT, "m3", "results", "m3b-bench")
+# RESULTS_ROOT (M4) redirects the results so later milestones never write under m3/results.
+RESULTS = os.path.join(ROOT, "work", "m3bbench-quick") if QUICK else (os.environ.get("RESULTS_ROOT") or os.path.join(ROOT, "m3", "results", "m3b-bench"))
 os.environ["BENCH_RESULTS"] = RESULTS
 sys.path.insert(0, os.path.join(ROOT, "m2", "bench"))
 # The M2 helpers (run, time_l, save, env_record, text_size); bench.py is not modified.

@@ -304,6 +304,21 @@ impl Lexer<'_> {
                     }
                     self.pos += 1;
                 }
+                // Upstream `tokenizer_get_token`: `\` continues the line (no ';' is inserted
+                // for the newline that must follow it).
+                b'\\' => {
+                    let at = self.pos;
+                    let mut i = self.pos + 1;
+                    while matches!(self.src.get(i), Some(b' ' | b'\t' | b'\r')) {
+                        i += 1;
+                    }
+                    let comment = self.src.get(i) == Some(&b'/') && self.src.get(i + 1) == Some(&b'/');
+                    if !(comment || matches!(self.src.get(i), Some(b'\n') | None)) {
+                        return Err(self.err(at, "Expected a newline after \\"));
+                    }
+                    self.insert_semi = false;
+                    self.pos = i;
+                }
                 b'/' if self.peek(1) == b'/' => {
                     while self.pos < self.src.len() && self.peek(0) != b'\n' {
                         self.pos += 1;

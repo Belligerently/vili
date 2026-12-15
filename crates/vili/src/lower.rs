@@ -22,7 +22,7 @@
 
 use crate::abi::{self, Part, Pass, Results, RetPass};
 use crate::ast::*;
-use crate::check::{Builtin, CallTarget, Cc, Checked, Selection, Storage, SymKind};
+use crate::check::{ArgSrc, Builtin, CallTarget, Cc, Checked, Selection, Storage, SymKind};
 use crate::intern::FxHashMap;
 use crate::intern::Sym;
 use crate::types::{ConstVal, Core, IntTy, TypeId, TypeKind, TypeTable};
@@ -30,6 +30,21 @@ use oir::{
     AbiParam, AddrOf, BinOp, BlockId, CallConv, CastOp, DataId, ExternId, FloatCC, FuncBuilder, FuncId, GlobalId, InstKind, IntCC, Linkage, LocalId, Sig,
     SlotId, StaticId, Term, Ty, UnOp, ValueId,
 };
+
+mod call;
+mod equal;
+mod guard;
+mod intr;
+mod maps;
+mod ops;
+mod stmt;
+mod typeinfo;
+mod unions;
+mod wide;
+use wide::is_wide;
+mod orexpr;
+mod simd;
+mod statics;
 
 /// Name of the C entry point emitted in subset mode.
 pub const ENTRY: &str = "main";
@@ -68,6 +83,14 @@ enum Place {
     Var(Var),
     Mem(ValueId),
     Discard,
+    /// `m[k]` on a map (M4): the map's address in a local, the key in a slot, the map type
+    /// and the index expression's id. Read by a lookup, written by an insertion.
+    Map {
+        mp: LocalId,
+        key: SlotId,
+        mt: TypeId,
+        at: u32,
+    },
 }
 
 /// A value kept across blocks: a scalar in a local, an aggregate copied to a slot.
@@ -77,17 +100,46 @@ enum Kept {
     Mem(SlotId),
 }
 
-/// Helper functions the lowering synthesizes on demand (ids after the entry point).
-#[derive(Default)]
-struct Helpers {
-    str_cmp: bool,
+/// A function the lowering generates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Helper {
+    /// `vili.str_cmp`.
+    StrCmp,
+    /// A map key type's hasher and equality procedures (`lower/maps.rs`).
+    Hasher(TypeId),
+    Equal(TypeId),
 }
 
-const HELPER_STR_CMP: u32 = 1;
+/// Helper functions the lowering synthesizes on demand (ids after the entry point, in
+/// request order), and the constant map data.
+#[derive(Default)]
+struct Helpers {
+    list: Vec<Helper>,
+    ids: FxHashMap<Helper, u32>,
+    cell_infos: FxHashMap<TypeId, StaticId>,
+    map_infos: FxHashMap<(TypeId, TypeId), StaticId>,
+    /// Signatures of indirect calls, by procedure type (M4).
+    sigs: FxHashMap<TypeId, (oir::SigId, abi::Lowered)>,
+    /// C library functions the lowering calls (M4).
+    externs: FxHashMap<&'static str, ExternId>,
+    /// The `runtime.Type_Info` record of each type information entry, and the invalid
+    /// type's (M4).
+    ti_records: FxHashMap<crate::check::typeinfo::TiEntry, StaticId>,
+    ti_invalid: Option<StaticId>,
+}
 
-pub fn lower(file: &File, ck: &mut Checked) -> oir::Module {
+/// What a call calls.
+enum CallKind {
+    Direct(usize),
+    /// Through a procedure value (`callee`, kept across the argument evaluation).
+    Indirect(Kept, oir::SigId),
+}
+
+/// Lower a checked program. A construct the lowering cannot translate, or a broken
+/// internal invariant, is a positioned diagnostic, never a crash (`lower/guard.rs`).
+pub fn lower(file: &File, ck: &mut Checked) -> Result<oir::Module, crate::source::Diag> {
     let mut tt = std::mem::take(&mut ck.tt);
-    let m = lower_with(file, ck, &mut tt);
+    let m = guard::guarded(|| lower_with(file, ck, &mut tt));
     ck.tt = tt;
     m
 }
@@ -98,7 +150,15 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
     let mut callees = Vec::with_capacity(ck.procs.len());
     let mut nfuncs = 0u32;
     for p in &ck.procs {
-        if p.foreign {
+        if p.foreign && is_runtime_synth(&p.link_name) {
+            // Declared by the runtime, defined by the compiler (upstream
+            // `lb_create_startup_runtime`/`lb_create_cleanup_runtime`).
+            callees.push(Callee::Func(FuncId(nfuncs)));
+            nfuncs += 1;
+        } else if !p.foreign && !p.body_checked {
+            // A library procedure the program never reaches: not emitted.
+            callees.push(Callee::Extern(ExternId(u32::MAX)));
+        } else if p.foreign {
             m.externs.push(oir::Extern { name: p.link_name.clone(), sig: p.abi.as_ref().expect("lowered signature").sig.clone(), variadic: p.c_vararg });
             callees.push(Callee::Extern(ExternId(m.externs.len() as u32 - 1)));
         } else {
@@ -120,7 +180,9 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
     let mut globals = Vec::with_capacity(ck.globals.len());
     for (gi, g) in ck.globals.iter().enumerate() {
         let taken = global_syms.get(&gi).is_some_and(|s| ck.addr_taken.contains(s));
-        if !abi::is_aggregate(g.ty) && !taken {
+        // A cstring global initialised with a constant needs a relocation: a static.
+        let reloc = matches!(g.init, Some(ConstVal::Str(_))) || g.init_expr.is_some();
+        if !abi::is_aggregate(g.ty) && !taken && !reloc && !g.thread_local {
             let ty = abi::scalar_ty(tt, g.ty);
             let init = match &g.init {
                 Some(v) => const_bits(ty, v),
@@ -130,8 +192,14 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
             globals.push(Var::Global(GlobalId(m.globals.len() as u32 - 1)));
         } else {
             let l = tt.layout(g.ty).expect("checked layout");
-            let mut st =
-                oir::Static { name: g.link_name.clone(), size: l.size.max(1) as u32, align: l.align.max(1) as u32, init: Vec::new(), relocs: Vec::new() };
+            let mut st = oir::Static {
+                name: g.link_name.clone(),
+                size: l.size.max(1) as u32,
+                align: l.align.max(1) as u32,
+                init: Vec::new(),
+                relocs: Vec::new(),
+                thread_local: g.thread_local,
+            };
             match &g.init {
                 Some(ConstVal::Str(s)) if g.ty.core() == Core::String => {
                     let id = intern_str(&mut m, &mut strings, s);
@@ -150,14 +218,65 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
                 }
                 None => {}
             }
+            if let Some((e, inst)) = g.init_expr {
+                st.init = vec![0; st.size as usize];
+                let saved = ck.inst.replace(inst);
+                let mut si = statics::StaticInit { f: file, ck, tt: &mut *tt, m: &mut m, strings: &mut strings, callees: &callees };
+                si.fill(file.expr(e), g.ty, 0, &mut st);
+                ck.inst.set(saved);
+            }
             m.statics.push(st);
             globals.push(Var::Static(StaticId(m.statics.len() as u32 - 1)));
         }
     }
     let mut helpers = Helpers::default();
+    typeinfo::alloc_records(ck, tt, &mut m, &mut helpers, &globals);
     for (pid, p) in ck.procs.iter().enumerate() {
-        let Some(di) = p.decl else { continue };
-        let Decl::Proc { lit, .. } = &file.decls[di] else { unreachable!() };
+        if p.foreign && is_runtime_synth(&p.link_name) {
+            // Declared by the runtime, defined by the compiler (upstream
+            // `lb_create_startup_runtime`/`lb_create_cleanup_runtime`): global
+            // initialization in `Checked::global_init_order`, then the `@(init)` procedures;
+            // the cleanup calls the `@(fini)` procedures.
+            ck.inst.set(0);
+            let lowered = p.abi.clone().expect("lowered signature");
+            let b = FuncBuilder::new(p.link_name.clone(), lowered.sig.clone(), Linkage::Local);
+            let mut l = Lower {
+                f: file,
+                ck,
+                tt: &mut *tt,
+                m: &mut m,
+                callees: &callees,
+                strings: &mut strings,
+                helpers: &mut helpers,
+                globals: &globals,
+                nfuncs,
+                b,
+                vars: FxHashMap::default(),
+                targets: Vec::new(),
+                defers: Vec::new(),
+                ctx: None,
+                ctx_stack: Vec::new(),
+                ctx_owned: None,
+                pid,
+                lowered,
+            };
+            l.prologue();
+            if p.link_name == "__$startup_runtime" {
+                l.global_inits();
+                l.call_all(&ck.init_procs);
+            } else {
+                l.call_all(&ck.fini_procs);
+            }
+            l.b.terminate(Term::Ret(None));
+            let f = l.b.finish();
+            m.funcs.push(f);
+            continue;
+        }
+        if p.foreign || !p.body_checked {
+            continue;
+        }
+        let lit = ck.proc_lit(file, pid).expect("procedure literal");
+        ck.inst.set(p.inst);
         let linkage = if p.export { Linkage::Export } else { Linkage::Local };
         let lowered = p.abi.clone().expect("lowered signature");
         let b = FuncBuilder::new(p.link_name.clone(), lowered.sig.clone(), linkage);
@@ -176,6 +295,8 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
             targets: Vec::new(),
             defers: Vec::new(),
             ctx: None,
+            ctx_stack: Vec::new(),
+            ctx_owned: None,
             pid,
             lowered,
         };
@@ -202,19 +323,122 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
         );
         m.funcs.push(f);
     }
-    // Subset-mode entry point: C `main` calls the Odin `main` with a null context.
-    let Callee::Func(odin_main) = callees[ck.main_proc] else { unreachable!() };
-    let mut b = FuncBuilder::new(ENTRY.into(), Sig::simple(vec![], Some(AbiParam::new(Ty::I32)), CallConv::C), Linkage::Export);
-    let null = b.ins(InstKind::Iconst { ty: Ty::Ptr, imm: 0 }, Ty::Ptr);
-    b.call_func(odin_main, &[null], None);
-    let zero = b.ins(InstKind::Iconst { ty: Ty::I32, imm: 0 }, Ty::I32);
-    b.terminate(Term::Ret(Some(zero)));
-    m.funcs.push(b.finish());
-    if helpers.str_cmp {
-        debug_assert_eq!(m.funcs.len() as u32, nfuncs + HELPER_STR_CMP);
-        m.funcs.push(str_cmp_helper());
+    if ck.rtti.is_some() {
+        let lowered = abi::lower_sig_ctx(tt, &[], &[], abi::Mode::C, false);
+        let b = FuncBuilder::new("vili.type_info".into(), lowered.sig.clone(), Linkage::Local);
+        let mut l = Lower {
+            f: file,
+            ck,
+            tt: &mut *tt,
+            m: &mut m,
+            callees: &callees,
+            strings: &mut strings,
+            helpers: &mut helpers,
+            globals: &globals,
+            nfuncs,
+            b,
+            vars: FxHashMap::default(),
+            targets: Vec::new(),
+            defers: Vec::new(),
+            ctx: None,
+            ctx_stack: Vec::new(),
+            ctx_owned: None,
+            pid: ck.main_proc,
+            lowered,
+        };
+        l.fill_records();
+    }
+    // Subset-mode entry point: C `main` initializes the globals, runs the `@(init)`
+    // procedures, calls the Odin `main` with a null context, then the `@(fini)`
+    // procedures, as the runtime's startup would. With the runtime, its own C `main`
+    // starts the program (`intrinsics.__entry_point`); the entry slot then holds an unused
+    // local stub, keeping the helpers' numbering.
+    let entry = if ck.uses_entry_point {
+        let mut b = FuncBuilder::new("vili.no_entry".into(), Sig::simple(vec![], None, CallConv::C), Linkage::Local);
+        b.terminate(Term::Ret(None));
+        b
+    } else {
+        ck.inst.set(0);
+        let i32t = TypeId::int(IntTy::I32);
+        let lowered = abi::lower_sig_ctx(tt, &[], &[i32t], abi::Mode::C, false);
+        let b = FuncBuilder::new(ENTRY.into(), Sig::simple(vec![], Some(AbiParam::new(Ty::I32)), CallConv::C), Linkage::Export);
+        let mut l = Lower {
+            f: file,
+            ck,
+            tt: &mut *tt,
+            m: &mut m,
+            callees: &callees,
+            strings: &mut strings,
+            helpers: &mut helpers,
+            globals: &globals,
+            nfuncs,
+            b,
+            vars: FxHashMap::default(),
+            targets: Vec::new(),
+            defers: Vec::new(),
+            ctx: None,
+            ctx_stack: Vec::new(),
+            ctx_owned: None,
+            pid: ck.main_proc,
+            lowered,
+        };
+        l.global_inits();
+        l.call_all(&ck.init_procs);
+        l.call_all(&[ck.main_proc]);
+        l.call_all(&ck.fini_procs);
+        let zero = l.iconst(Ty::I32, 0);
+        l.b.terminate(Term::Ret(Some(zero)));
+        l.b
+    };
+    m.funcs.push(entry.finish());
+    // Generated helpers; one may request more (appended).
+    let mut k = 0;
+    while k < helpers.list.len() {
+        let h = helpers.list[k];
+        debug_assert_eq!(m.funcs.len(), (nfuncs + 1) as usize + k);
+        let f = match h {
+            Helper::StrCmp => str_cmp_helper(),
+            Helper::Hasher(_) | Helper::Equal(_) => {
+                ck.inst.set(0);
+                let (params, result, name) = match h {
+                    Helper::Hasher(_) => (vec![TypeId::RAWPTR, TypeId::int(IntTy::Uintptr)], TypeId::int(IntTy::Uintptr), "hasher"),
+                    _ => (vec![TypeId::RAWPTR, TypeId::RAWPTR], TypeId::BOOL, "equal"),
+                };
+                let lowered = abi::lower_sig_ctx(tt, &params, &[result], abi::Mode::Odin, false);
+                let b = FuncBuilder::new(format!("vili.{name}.{k}"), lowered.sig.clone(), Linkage::Local);
+                let mut l = Lower {
+                    f: file,
+                    ck,
+                    tt: &mut *tt,
+                    m: &mut m,
+                    callees: &callees,
+                    strings: &mut strings,
+                    helpers: &mut helpers,
+                    globals: &globals,
+                    nfuncs,
+                    b,
+                    vars: FxHashMap::default(),
+                    targets: Vec::new(),
+                    defers: Vec::new(),
+                    ctx: None,
+                    ctx_stack: Vec::new(),
+                    ctx_owned: None,
+                    pid: ck.main_proc,
+                    lowered,
+                };
+                l.key_helper(h);
+                l.b.finish()
+            }
+        };
+        m.funcs.push(f);
+        k += 1;
     }
     m
+}
+
+/// Runtime procedures the compiler defines (declared `foreign` by `base:runtime`).
+fn is_runtime_synth(link_name: &str) -> bool {
+    matches!(link_name, "__$startup_runtime" | "__$cleanup_runtime")
 }
 
 fn intern_str(m: &mut oir::Module, strings: &mut FxHashMap<Vec<u8>, DataId>, s: &[u8]) -> DataId {
@@ -308,6 +532,7 @@ fn const_bits(ty: Ty, v: &ConstVal) -> u64 {
             _ => f.to_f64().to_bits(),
         },
         ConstVal::Str(_) => panic!("string constant has no bit pattern"),
+        ConstVal::Typeid(_) => panic!("typeid constants are lowered by `constant`"),
     }
 }
 
@@ -337,13 +562,18 @@ struct Lower<'a> {
     /// Deferred statements of each open scope (innermost last).
     defers: Vec<Vec<StmtId>>,
     ctx: Option<LocalId>,
+    /// Contexts replaced by `context` writes: (previous pointer local, previous owner
+    /// depth, depth of the scope that made the copy) (M4).
+    ctx_stack: Vec<(Option<LocalId>, Option<usize>, usize)>,
+    /// The scope depth whose fresh copy the current context is, if any.
+    ctx_owned: Option<usize>,
     pid: usize,
     lowered: abi::Lowered,
 }
 
 fn strip<'f>(f: &'f File, e: &'f Expr) -> &'f Expr {
     match e.kind {
-        ExprKind::Paren(x) => strip(f, f.expr(x)),
+        ExprKind::Paren(x) | ExprKind::InlineCall { x, .. } => strip(f, f.expr(x)),
         _ => e,
     }
 }
@@ -366,11 +596,17 @@ impl<'a> Lower<'a> {
     }
     fn strip(&self, e: &'a Expr) -> &'a Expr {
         let f: &'a File = self.f;
-        strip(f, e)
+        let e = strip(f, e);
+        // `x when c else y`: the branch the checker chose (M4).
+        if let ExprKind::WhenTernary { cond, then_, else_ } = e.kind {
+            let t = matches!(self.ck.const_of(cond), Some(ConstVal::Bool(true)));
+            return self.strip(self.ex(if t { then_ } else { else_ }));
+        }
+        e
     }
 
     fn ty(&self, e: &Expr) -> TypeId {
-        self.ck.types[e.id.index()]
+        self.ck.ty(e.id)
     }
 
     // ------------------------------------------------------------- types
@@ -571,6 +807,12 @@ impl<'a> Lower<'a> {
     fn constant(&mut self, t: TypeId, v: &ConstVal) -> V {
         let t = if t.is_untyped() && t != TypeId::UNTYPED_STRING { t.default_type() } else { t };
         match v {
+            ConstVal::Int(i) if is_wide(t) => self.wide_const(i),
+            ConstVal::Typeid(x) => {
+                let id = self.tt.typeid_of(*x);
+                V::S(self.iconst(Ty::I64, id))
+            }
+            ConstVal::Float(f) if is_wide(t) => self.wide_const(&f.as_integer().expect("integral constant")),
             ConstVal::Str(s) if t.core() == Core::String || t == TypeId::UNTYPED_STRING => {
                 let data = self.str_data(s);
                 let len = self.iconst(Ty::I64, s.len() as u64);
@@ -617,7 +859,7 @@ impl<'a> Lower<'a> {
         if self.f.name(name) == "_" {
             return None;
         }
-        let sid = *self.ck.decl_syms.get(&name.span.lo)?;
+        let sid = *self.ck.decl_syms.get(&self.ck.key(name.span.lo))?;
         match &self.ck.syms[sid].kind {
             SymKind::Var { ty, storage: Storage::Local, .. } => Some((sid, *ty)),
             _ => None,
@@ -661,6 +903,7 @@ impl<'a> Lower<'a> {
                 self.load_mem(a, t)
             }
             Place::Mem(a) => self.load_mem(a, t),
+            Place::Map { mp, key, mt, .. } => self.map_load(mp, key, mt),
             Place::Discard => unreachable!("load from `_`"),
         }
     }
@@ -684,6 +927,7 @@ impl<'a> Lower<'a> {
                 self.store_mem(a, t, v);
             }
             Place::Mem(a) => self.store_mem(a, t, v),
+            Place::Map { mp, key, mt, at } => self.map_store(mp, key, mt, at, v),
         }
     }
 
@@ -727,6 +971,17 @@ impl<'a> Lower<'a> {
         let p = &self.ck.procs[self.pid];
         let (params, syms, results, rsyms) = (p.params.clone(), p.param_syms.clone(), p.results.clone(), p.result_syms.clone());
         self.ctx = self.lowered.ctx.map(LocalId);
+        if self.ctx.is_none() && p.gen_ctx {
+            // A non-"odin" procedure that needs a context makes one (upstream
+            // `lb_find_or_generate_context_ptr`: `__init_context` in the entry block).
+            let ct = self.ck.context_ty.expect("context type");
+            let s = self.temp(ct);
+            let a = self.slot_addr(s);
+            let init = *self.ck.runtime_procs.get("__init_context").expect("runtime __init_context");
+            let Callee::Func(f) = self.callees[init] else { unreachable!("__init_context has a body") };
+            self.b.call_func(f, &[a], None);
+            self.ctx = Some(self.local_of(a));
+        }
         for (k, (&t, &sid)) in params.iter().zip(&syms).enumerate() {
             let (pass, first) = self.lowered.params[k].clone();
             let var = match pass {
@@ -885,613 +1140,30 @@ impl<'a> Lower<'a> {
         self.emit_ret(regs);
     }
 
-    // ------------------------------------------------------------- statements
-
-    /// A block scope: its deferred statements run when control leaves it normally.
-    fn scoped(&mut self, stmts: StmtList) {
-        self.defers.push(Vec::new());
-        for &s in self.ls(stmts) {
-            self.stmt(self.st(s));
-        }
-        self.close_scope();
-    }
-
-    /// Close the innermost scope, running its deferred statements (last first) when
-    /// control reaches its end.
-    fn close_scope(&mut self) {
-        let ds = self.defers.pop().unwrap();
-        if self.b.is_open() {
-            for &d in ds.iter().rev() {
-                self.defers.push(Vec::new());
-                self.stmt(self.st(d));
-                self.close_scope();
-            }
-        }
-    }
-
-    /// Run the deferred statements of the scopes at index `depth` and above (innermost
-    /// first), for a `return`, `break` or `continue` leaving them. The scopes stay open.
-    fn run_defers(&mut self, depth: usize) {
-        let saved = std::mem::take(&mut self.defers);
-        for (i, scope) in saved.iter().enumerate().skip(depth).rev() {
-            self.defers = saved[..i].to_vec();
-            for &d in scope.iter().rev() {
-                self.ensure_open();
-                self.defers.push(Vec::new());
-                self.stmt(self.st(d));
-                self.close_scope();
-            }
-        }
-        self.defers = saved;
-    }
-
-    fn stmt(&mut self, s: &'a Stmt) {
-        self.ensure_open();
-        match s.kind {
-            StmtKind::Expr(e) => {
-                let e = self.strip(self.ex(e));
-                if let ExprKind::Call { .. } = e.kind
-                    && let Some(CallTarget::Proc(_)) = self.ck.call(e.id)
-                {
-                    self.call_expr(e);
-                } else {
-                    self.val_any(e);
-                }
-            }
-            StmtKind::Const { .. } => {}
-            StmtKind::Var { names, values, .. } => {
-                let names = self.ls(names);
-                let refs = self.exprs(values);
-                if refs.len() == 1 && names.len() > 1 {
-                    let vs = self.multi(refs[0]);
-                    for (n, (v, t)) in names.iter().zip(vs) {
-                        if let Some((var, vt)) = self.sym_var(n) {
-                            let v = self.coerce(v, t, vt);
-                            self.store_place(Place::Var(var), vt, v);
-                        }
-                    }
-                    return;
-                }
-                if refs.is_empty() || refs.iter().all(|e| matches!(e.kind, ExprKind::Uninit)) {
-                    for n in names {
-                        if let Some((var, t)) = self.sym_var(n) {
-                            self.zero_var(var, t);
-                        }
-                    }
-                    return;
-                }
-                // All values are evaluated before any variable is initialised.
-                let tys: Vec<TypeId> = names.iter().zip(&refs).map(|(n, r)| self.decl_sym(n).map_or_else(|| self.ty(r), |x| x.1)).collect();
-                let vals = self.vals_list(&refs, Some(&tys));
-                for ((n, v), &t) in names.iter().zip(vals).zip(&tys) {
-                    if let Some((var, _)) = self.sym_var(n) {
-                        self.store_place(Place::Var(var), t, v);
-                    }
-                }
-            }
-            StmtKind::Assign { lhs, op: None, rhs, .. } => {
-                let lhs = self.exprs(lhs);
-                let refs = self.exprs(rhs);
-                if refs.len() == 1 && lhs.len() > 1 {
-                    let vs = self.multi(refs[0]);
-                    let kept = self.keep(&vs);
-                    for ((l, (_, t)), k) in lhs.into_iter().zip(vs).zip(kept) {
-                        let lt = self.ty(l);
-                        let v = self.restore(k);
-                        let v = self.coerce(v, t, lt);
-                        let p = self.place(l);
-                        self.store_place(p, lt, v);
-                    }
-                    return;
-                }
-                let tys: Vec<TypeId> = lhs.iter().zip(&refs).map(|(l, r)| if self.is_discard(l) { self.ty(r) } else { self.ty(l) }).collect();
-                let vals = self.vals_list(&refs, Some(&tys));
-                if lhs.len() == 1 {
-                    let p = self.place(lhs[0]);
-                    self.store_place(p, tys[0], vals[0]);
-                    return;
-                }
-                // Parallel assignment: every value is read before any store.
-                let pairs: Vec<(V, TypeId)> = vals.into_iter().zip(tys.iter().copied()).collect();
-                let kept = self.keep(&pairs);
-                for ((l, k), &t) in lhs.into_iter().zip(kept).zip(&tys) {
-                    let v = self.restore(k);
-                    let p = self.place(l);
-                    self.store_place(p, t, v);
-                }
-            }
-            StmtKind::Assign { lhs, op: Some(op), rhs, .. } => {
-                let target = self.ex(self.ls(lhs)[0]);
-                let rhs0 = self.ex(self.ls(rhs)[0]);
-                let t = self.ty(target);
-                // Upstream evaluates the right-hand side before loading the target
-                // (`g += f()` sees f's write to g).
-                let rt = self.ty(rhs0);
-                let b = self.expr(rhs0);
-                let b = if self.has_cf(target) {
-                    let l = self.local_of(b);
-                    let p = self.place(target);
-                    let ty = self.b.func.locals[l.index()];
-                    let b = self.local_get(l, ty);
-                    let a = Self::scalar(self.load_place(p, t));
-                    let v = self.arith_any(op, t, rt, a, b);
-                    self.store_place(p, t, V::S(v));
-                    return;
-                } else {
-                    b
-                };
-                let p = self.place(target);
-                let a = Self::scalar(self.load_place(p, t));
-                let v = self.arith_any(op, t, rt, a, b);
-                self.store_place(p, t, V::S(v));
-            }
-            StmtKind::If { init, cond, then_, else_ } => {
-                self.defers.push(Vec::new());
-                if let Some(i) = init {
-                    self.stmt(self.st(i));
-                }
-                let then_b = self.b.new_block();
-                let else_b = self.b.new_block();
-                let done = self.b.new_block();
-                self.branch(self.ex(cond), then_b, else_b);
-                self.b.switch_to(then_b);
-                self.scoped(then_.stmts);
-                self.jump(done);
-                self.b.switch_to(else_b);
-                if let Some(e) = else_ {
-                    self.stmt(self.st(e));
-                }
-                self.jump(done);
-                self.b.switch_to(done);
-                self.close_scope();
-            }
-            StmtKind::For { label, init, cond, post, body } => {
-                self.defers.push(Vec::new());
-                if let Some(i) = init {
-                    self.stmt(self.st(i));
-                }
-                let head = self.b.new_block();
-                let body_b = self.b.new_block();
-                let post_b = self.b.new_block();
-                let done = self.b.new_block();
-                self.jump(head);
-                self.b.switch_to(head);
-                match cond {
-                    Some(c) => self.branch(self.ex(c), body_b, done),
-                    None => self.b.terminate(Term::Jump(body_b)),
-                }
-                self.b.switch_to(body_b);
-                let depth = self.defers.len();
-                self.targets.push(Target { label: label.map(|l| l.sym), brk: done, cont: Some(post_b), unlabeled: true, defer_depth: depth });
-                self.scoped(body.stmts);
-                self.targets.pop();
-                self.jump(post_b);
-                self.b.switch_to(post_b);
-                if let Some(p) = post {
-                    self.stmt(self.st(p));
-                }
-                self.jump(head);
-                self.b.switch_to(done);
-                self.close_scope();
-            }
-            StmtKind::ForRange { label, var, lo, hi, inclusive, body } => self.range_loop(label, var, self.ex(lo), self.ex(hi), inclusive, body),
-            StmtKind::ForIn { label, vals, by_ref, x, body } => self.for_in(label, self.ls(vals), by_ref, self.ex(x), body),
-            StmtKind::Switch { label, init, tag, clauses, .. } => {
-                self.defers.push(Vec::new());
-                if let Some(i) = init {
-                    self.stmt(self.st(i));
-                }
-                self.switch(label, tag.map(|t| self.ex(t)), self.ls(clauses));
-                self.close_scope();
-            }
-            StmtKind::TypeSwitch { label, by_ref, x, clauses, .. } => self.type_switch(label, by_ref, self.ex(x), self.ls(clauses)),
-            StmtKind::Defer(d) => {
-                self.defers.last_mut().expect("defer inside a scope").push(d);
-            }
-            StmtKind::Return(vs) => {
-                let es = self.exprs(vs);
-                let results = self.ck.procs[self.pid].results.clone();
-                let vals: Vec<V> = if es.is_empty() {
-                    Vec::new()
-                } else if es.len() == 1 && results.len() > 1 {
-                    let vs = self.multi(es[0]);
-                    vs.into_iter().zip(&results).map(|((v, t), &rt)| self.coerce(v, t, rt)).collect()
-                } else {
-                    self.vals_list(&es, Some(&results))
-                };
-                self.finish_return(vals);
-            }
-            StmtKind::Break(label) | StmtKind::Continue(label) => {
-                let is_break = matches!(s.kind, StmtKind::Break(_));
-                let t = self
-                    .targets
-                    .iter()
-                    .rev()
-                    .find(|t| match label {
-                        Some(l) => t.label == Some(l.sym),
-                        None => t.unlabeled && (is_break || t.cont.is_some()),
-                    })
-                    .expect("checked branch target");
-                let to = if is_break { t.brk } else { t.cont.unwrap() };
-                let depth = t.defer_depth;
-                self.run_defers(depth);
-                self.ensure_open();
-                self.b.terminate(Term::Jump(to));
-            }
-            StmtKind::Fallthrough => unreachable!("fallthrough is handled by the switch lowering"),
-            StmtKind::Block(b) => self.scoped(b.stmts),
-            StmtKind::Labeled { label, stmt } => {
-                let done = self.b.new_block();
-                let depth = self.defers.len();
-                self.targets.push(Target { label: Some(label.sym), brk: done, cont: None, unlabeled: false, defer_depth: depth });
-                self.stmt(self.st(stmt));
-                self.targets.pop();
-                self.jump(done);
-                self.b.switch_to(done);
-            }
-        }
-    }
-
-    fn is_discard(&self, e: &Expr) -> bool {
-        matches!(self.strip_ref(e).kind, ExprKind::Ident(_)) && self.ck.ident(self.strip_ref(e).id).is_none()
-    }
-    fn strip_ref<'e>(&self, e: &'e Expr) -> &'e Expr
-    where
-        'a: 'e,
-    {
-        match e.kind {
-            ExprKind::Paren(x) => self.strip_ref(self.ex(x)),
-            _ => e,
-        }
-    }
-
-    /// Mirrors the official `lb_build_range_interval`.
-    fn range_loop(&mut self, label: Option<Name>, var: Option<Name>, lo: &'a Expr, hi: &'a Expr, inclusive: bool, body: Block) {
-        let t = self.ty(lo);
-        let mt = self.mt(t);
-        let ty = self.sty(t);
-        let lov = self.expr(lo);
-        let value = self.b.new_local(ty);
-        let upper = self.b.new_local(ty);
-        self.b.ins_void(InstKind::LocalSet(value, lov));
-        let head = self.b.new_block();
-        let body_b = self.b.new_block();
-        let check = self.b.new_block();
-        let post = self.b.new_block();
-        let done = self.b.new_block();
-        self.jump(head);
-        self.b.switch_to(head);
-        let up = self.expr(hi);
-        self.b.ins_void(InstKind::LocalSet(upper, up));
-        let cur = self.local_get(value, ty);
-        let cc = match (inclusive, mt.signed()) {
-            (false, true) => IntCC::Slt,
-            (false, false) => IntCC::Ult,
-            (true, true) => IntCC::Sle,
-            (true, false) => IntCC::Ule,
-        };
-        let c = self.b.ins(InstKind::Icmp { cc, ty, a: cur, b: up }, Ty::I8);
-        self.b.terminate(Term::Br { cond: c, then_: body_b, else_: done });
-        self.b.switch_to(body_b);
-        self.defers.push(Vec::new());
-        if let Some(v) = var
-            && let Some((var, vt)) = self.sym_var(&v)
-        {
-            let cur = self.local_get(value, ty);
-            self.store_place(Place::Var(var), vt, V::S(cur));
-        }
-        let cont = if inclusive { check } else { post };
-        let depth = self.defers.len();
-        self.targets.push(Target { label: label.map(|l| l.sym), brk: done, cont: Some(cont), unlabeled: true, defer_depth: depth });
-        self.scoped(body.stmts);
-        self.targets.pop();
-        self.close_scope();
-        self.jump(cont);
-        // `..=`: stop when the value reached the bound, so the increment cannot wrap.
-        self.b.switch_to(check);
-        if inclusive {
-            let cur = self.local_get(value, ty);
-            let up = self.local_get(upper, ty);
-            let ne = self.b.ins(InstKind::Icmp { cc: IntCC::Ne, ty, a: cur, b: up }, Ty::I8);
-            self.b.terminate(Term::Br { cond: ne, then_: post, else_: done });
-        } else {
-            self.b.terminate(Term::Unreachable);
-        }
-        self.b.switch_to(post);
-        let cur = self.local_get(value, ty);
-        let one = self.iconst(ty, 1);
-        let next = self.b.ins(InstKind::Bin { op: BinOp::Add, ty, a: cur, b: one }, ty);
-        self.b.ins_void(InstKind::LocalSet(value, next));
-        self.b.terminate(Term::Jump(head));
-        self.b.switch_to(done);
-    }
-
-    /// `for v, i in x` over an array or a slice (`x` evaluated once; the official
-    /// `lb_build_range_indexed`).
-    fn for_in(&mut self, label: Option<Name>, names: &'a [Name], by_ref: bool, x: &'a Expr, body: Block) {
-        let xt = self.ty(x);
-        // A pointer to an array or a slice is iterated through.
-        let (xt, via_ptr) = match self.base_kind(xt) {
-            Some(TypeKind::Pointer(inner)) => (inner, true),
-            _ => (xt, false),
-        };
-        let (elem, len_const) = match self.base_kind(xt) {
-            Some(TypeKind::Array { elem, len }) => (elem, Some(len)),
-            Some(TypeKind::Slice(elem)) => (elem, None),
-            _ => unreachable!("checked for-in operand"),
-        };
-        let esize = self.size(elem);
-        let xp = if via_ptr {
-            self.expr(x)
-        } else {
-            let xv = self.val(x);
-            self.mem_of(xv, xt)
-        };
-        let (base, n) = match len_const {
-            Some(n) => (xp, self.iconst(Ty::I64, n)),
-            None => (self.load(Ty::Ptr, xp, 0), self.load(Ty::I64, xp, 8)),
-        };
-        let base_l = self.local_of(base);
-        let len_l = self.local_of(n);
-        let z = self.iconst(Ty::I64, 0);
-        let idx = self.local_of(z);
-        let head = self.b.new_block();
-        let body_b = self.b.new_block();
-        let post = self.b.new_block();
-        let done = self.b.new_block();
-        self.jump(head);
-        self.b.switch_to(head);
-        let i = self.local_get(idx, Ty::I64);
-        let n = self.local_get(len_l, Ty::I64);
-        let c = self.b.ins(InstKind::Icmp { cc: IntCC::Slt, ty: Ty::I64, a: i, b: n }, Ty::I8);
-        self.b.terminate(Term::Br { cond: c, then_: body_b, else_: done });
-        self.b.switch_to(body_b);
-        self.defers.push(Vec::new());
-        let i = self.local_get(idx, Ty::I64);
-        let base = self.local_get(base_l, Ty::Ptr);
-        let ep = self.b.ins(InstKind::PtrAdd { ptr: base, idx: Some(i), scale: esize, off: 0 }, Ty::Ptr);
-        if let Some(n0) = names.first()
-            && let Some((sid, _)) = self.decl_sym(n0)
-        {
-            if by_ref {
-                let l = self.local_of(ep);
-                self.vars.insert(sid, Var::Ind(l));
-            } else {
-                let var = self.new_var(sid, elem);
-                let v = self.load_mem(ep, elem);
-                self.store_place(Place::Var(var), elem, v);
-            }
-        }
-        if let Some(n1) = names.get(1)
-            && let Some((var, _)) = self.sym_var(n1)
-        {
-            let i = self.local_get(idx, Ty::I64);
-            self.store_place(Place::Var(var), TypeId::int(IntTy::Int), V::S(i));
-        }
-        let depth = self.defers.len();
-        self.targets.push(Target { label: label.map(|l| l.sym), brk: done, cont: Some(post), unlabeled: true, defer_depth: depth });
-        self.scoped(body.stmts);
-        self.targets.pop();
-        self.close_scope();
-        self.jump(post);
-        self.b.switch_to(post);
-        let i = self.local_get(idx, Ty::I64);
-        let one = self.iconst(Ty::I64, 1);
-        let i1 = self.b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: i, b: one }, Ty::I64);
-        self.b.ins_void(InstKind::LocalSet(idx, i1));
-        self.b.terminate(Term::Jump(head));
-        self.b.switch_to(done);
-    }
-
-    fn switch(&mut self, label: Option<Name>, tag: Option<&'a Expr>, clauses: &'a [CaseClause]) {
-        let tag_info = tag.map(|t| {
-            let ty = self.ty(t);
-            let v = self.val(t);
-            (ty, self.keep(&[(v, ty)])[0])
-        });
-        let bodies: Vec<BlockId> = clauses.iter().map(|_| self.b.new_block()).collect();
-        let done = self.b.new_block();
-        let default = clauses.iter().position(|c| c.items.is_empty());
-        for (ci, cl) in clauses.iter().enumerate() {
-            for &item in self.ls(cl.items) {
-                let next = self.b.new_block();
-                let cond = match (item, tag_info) {
-                    (CaseItem::Single(e), None) => self.expr(self.ex(e)),
-                    (CaseItem::Single(e), Some((t, kept))) => {
-                        let v = self.val_as(self.ex(e), t);
-                        let tv = self.restore(kept);
-                        self.compare_v(BinaryOp::Eq, t, tv, v)
-                    }
-                    (CaseItem::Range { lo, hi, inclusive }, Some((t, kept))) => {
-                        // lo <= tag && tag < hi (or <= hi); both bounds are evaluated.
-                        let bounds = self.eval_list(&[self.ex(lo), self.ex(hi)]);
-                        let tv = Self::scalar(self.restore(kept));
-                        let mt = self.mt(t);
-                        let c1 = self.compare(BinaryOp::LtEq, mt, bounds[0], tv);
-                        let c2 = self.compare(if inclusive { BinaryOp::LtEq } else { BinaryOp::Lt }, mt, tv, bounds[1]);
-                        self.b.ins(InstKind::Bin { op: BinOp::And, ty: Ty::I8, a: c1, b: c2 }, Ty::I8)
-                    }
-                    (CaseItem::Range { .. }, None) => unreachable!("checked"),
-                };
-                self.b.terminate(Term::Br { cond, then_: bodies[ci], else_: next });
-                self.b.switch_to(next);
-            }
-        }
-        self.jump(default.map_or(done, |d| bodies[d]));
-        let depth = self.defers.len();
-        self.targets.push(Target { label: label.map(|l| l.sym), brk: done, cont: None, unlabeled: true, defer_depth: depth });
-        for (ci, cl) in clauses.iter().enumerate() {
-            self.b.switch_to(bodies[ci]);
-            let body = self.ls(cl.body);
-            let falls = matches!(body.last().map(|&s| self.st(s).kind), Some(StmtKind::Fallthrough));
-            let n = if falls { body.len() - 1 } else { body.len() };
-            self.defers.push(Vec::new());
-            for &st in &body[..n] {
-                self.stmt(self.st(st));
-            }
-            self.close_scope();
-            // `fallthrough` in the last clause leaves the switch (accepted upstream).
-            let to = if falls { bodies.get(ci + 1).copied().unwrap_or(done) } else { done };
-            self.jump(to);
-        }
-        self.targets.pop();
-        self.b.switch_to(done);
-    }
-
-    // ------------------------------------------------------------- unions
-
-    /// A union's tag: (offset, OIR type), or None for a nil-tagged single-pointer union.
-    fn union_tag(&mut self, t: TypeId) -> Option<(u32, Ty)> {
-        let tb = self.tt.union_tag_bytes(t).expect("checked layout") as u32;
-        if tb == 0 {
-            return None;
-        }
-        let Some(TypeKind::Union(u)) = self.base_kind(t) else { unreachable!() };
-        let max = u.variants.iter().map(|&v| self.size(v)).max().unwrap_or(0);
-        let ty = match tb {
-            1 => Ty::I8,
-            2 => Ty::I16,
-            4 => Ty::I32,
-            _ => Ty::I64,
-        };
-        Some((max.next_multiple_of(tb), ty))
-    }
-
-    /// The tag value of variant `v` (upstream `union_variant_index`: 1-based, 0-based for
-    /// `#no_nil` unions; 1 for a non-nil single-pointer union).
-    fn variant_tag(&mut self, t: TypeId, v: TypeId) -> u64 {
-        if self.union_tag(t).is_none() {
-            return 1;
-        }
-        let Some(TypeKind::Union(u)) = self.base_kind(t) else { unreachable!() };
-        let i = u.variants.iter().position(|&x| x == v).expect("variant") as u64;
-        if u.no_nil { i } else { i + 1 }
-    }
-
-    /// The tag of the union at `p` widened to `I64` (pointer unions: 1 when non-nil).
-    fn read_tag(&mut self, t: TypeId, p: ValueId) -> ValueId {
-        match self.union_tag(t) {
-            Some((off, ty)) => {
-                let v = self.load(ty, p, off);
-                if ty == Ty::I64 { v } else { self.b.ins(InstKind::Cast { op: CastOp::Zext, from: ty, to: Ty::I64, a: v }, Ty::I64) }
-            }
-            None => {
-                let v = self.load(Ty::Ptr, p, 0);
-                let z = self.iconst(Ty::Ptr, 0);
-                let ne = self.b.ins(InstKind::Icmp { cc: IntCC::Ne, ty: Ty::Ptr, a: v, b: z }, Ty::I8);
-                self.b.ins(InstKind::Cast { op: CastOp::Zext, from: Ty::I8, to: Ty::I64, a: ne }, Ty::I64)
-            }
-        }
-    }
-
-    /// Does the union at `p` hold variant `vt`?
-    fn has_variant(&mut self, ut: TypeId, p: ValueId, vt: TypeId) -> ValueId {
-        let tag = self.read_tag(ut, p);
-        let want = self.variant_tag(ut, vt);
-        let w = self.iconst(Ty::I64, want);
-        self.b.ins(InstKind::Icmp { cc: IntCC::Eq, ty: Ty::I64, a: tag, b: w }, Ty::I8)
-    }
-
-    /// Build a union of type `t` holding `v` of variant type `vt`.
-    fn make_union(&mut self, t: TypeId, vt: TypeId, v: V) -> V {
-        let s = self.temp(t);
-        let p = self.slot_addr(s);
-        let size = self.size(t);
-        self.memzero(p, size);
-        self.store_mem(p, vt, v);
-        if let Some((off, ty)) = self.union_tag(t) {
-            let tag = self.variant_tag(t, vt);
-            let tv = self.iconst(ty, tag);
-            self.store_at(ty, p, off, tv);
-        }
-        V::M(p)
-    }
-
-    fn type_switch(&mut self, label: Option<Name>, by_ref: bool, x: &'a Expr, clauses: &'a [CaseClause]) {
-        let ut = self.ty(x);
-        let xv = self.val(x);
-        let up = self.mem_of(xv, ut);
-        // `switch v in u` switches on a copy, `switch &v in u` on the union itself.
-        let up = if by_ref {
-            up
-        } else {
-            let s = self.temp(ut);
-            let d = self.slot_addr(s);
-            let size = self.size(ut);
-            self.copy(d, up, size);
-            d
-        };
-        let ul = self.local_of(up);
-        let tag = self.read_tag(ut, up);
-        let tagl = self.local_of(tag);
-        let bodies: Vec<BlockId> = clauses.iter().map(|_| self.b.new_block()).collect();
-        let done = self.b.new_block();
-        let default = clauses.iter().position(|c| c.items.is_empty());
-        for (ci, cl) in clauses.iter().enumerate() {
-            for &item in self.ls(cl.items) {
-                let CaseItem::Single(te) = item else { unreachable!() };
-                let te = self.ex(te);
-                let vt = self.ty(te);
-                let want = if vt == TypeId::UNTYPED_NIL { 0 } else { self.variant_tag(ut, vt) };
-                let next = self.b.new_block();
-                let tv = self.local_get(tagl, Ty::I64);
-                let w = self.iconst(Ty::I64, want);
-                let c = self.b.ins(InstKind::Icmp { cc: IntCC::Eq, ty: Ty::I64, a: tv, b: w }, Ty::I8);
-                self.b.terminate(Term::Br { cond: c, then_: bodies[ci], else_: next });
-                self.b.switch_to(next);
-            }
-        }
-        self.jump(default.map_or(done, |d| bodies[d]));
-        let depth = self.defers.len();
-        self.targets.push(Target { label: label.map(|l| l.sym), brk: done, cont: None, unlabeled: true, defer_depth: depth });
-        for (ci, cl) in clauses.iter().enumerate() {
-            self.b.switch_to(bodies[ci]);
-            self.defers.push(Vec::new());
-            if let Some(&sid) = self.ck.clause_syms.get(&cl.span.lo)
-                && let SymKind::Var { ty, .. } = self.ck.syms[sid].kind
-                && self.ck.syms[sid].name.is_some_and(|n| self.f.str(n) != "_")
-            {
-                let up = self.local_get(ul, Ty::Ptr);
-                if by_ref {
-                    let l = self.local_of(up);
-                    self.vars.insert(sid, Var::Ind(l));
-                } else {
-                    let var = self.new_var(sid, ty);
-                    let v = self.load_mem(up, ty);
-                    self.store_place(Place::Var(var), ty, v);
-                }
-            }
-            for &st in self.ls(cl.body) {
-                self.stmt(self.st(st));
-            }
-            self.close_scope();
-            self.jump(done);
-        }
-        self.targets.pop();
-        self.b.switch_to(done);
-    }
-
-    fn branch(&mut self, cond: &'a Expr, then_: BlockId, else_: BlockId) {
-        let c = self.expr(cond);
-        self.b.terminate(Term::Br { cond: c, then_, else_ });
-    }
-
     // ------------------------------------------------------------- places
 
     fn place(&mut self, e: &'a Expr) -> Place {
         let e = self.strip(e);
         match e.kind {
-            ExprKind::Ident(_) => {
+            // A package member `pkg.name` is resolved like an identifier.
+            ExprKind::Ident(_) | ExprKind::Selector { .. } if !matches!(e.kind, ExprKind::Selector { .. }) || self.ck.ident(e.id).is_some() => {
                 let Some(sid) = self.ck.ident(e.id) else { return Place::Discard };
                 match &self.ck.syms[sid].kind {
                     SymKind::Var { .. } => Place::Var(self.var_of(sid)),
                     _ => Place::Discard,
                 }
             }
+            ExprKind::Context => {
+                let p = self.ctx_ptr();
+                Place::Mem(p)
+            }
             ExprKind::Deref(x) => Place::Mem(self.expr(self.ex(x))),
             ExprKind::Selector { x, .. } => {
                 let x = self.ex(x);
-                let Some(Selection::Field { index, deref }) = self.ck.selections.get(&e.id.0).copied() else { unreachable!("checked selector") };
+                let sel = *self.ck.selections.get(&self.ck.key(e.id.0)).expect("checked selector");
+                let deref = match sel {
+                    Selection::Field { deref, .. } | Selection::Builtin { deref, .. } => deref,
+                };
                 let (base, st) = if deref {
                     let pt = self.ty(x);
                     let Some(TypeKind::Pointer(inner)) = self.base_kind(pt) else { unreachable!() };
@@ -1501,12 +1173,17 @@ impl<'a> Lower<'a> {
                     let v = self.val(x);
                     (self.mem_of(v, xt), xt)
                 };
-                let offs = self.tt.field_offsets(st).expect("checked layout");
-                let off = offs[index as usize] as u32;
+                let off = match sel {
+                    Selection::Field { index, .. } => self.tt.field_offsets(st).expect("checked layout")[index as usize] as u32,
+                    Selection::Builtin { off, .. } => off,
+                };
                 Place::Mem(self.ptr_add(base, off))
             }
             ExprKind::Index { x, i } => {
                 let (x, i) = (self.ex(x), self.ex(i));
+                if self.is_map_index(e) {
+                    return self.map_place(e, x, i);
+                }
                 Place::Mem(self.index_addr(x, i))
             }
             _ => {
@@ -1528,7 +1205,7 @@ impl<'a> Lower<'a> {
             return (self.load(Ty::Ptr, p, 0), Some(self.load(Ty::I64, p, 8)), TypeId::int(IntTy::U8));
         }
         let (kind, via_ptr) = match self.base_kind(xt) {
-            Some(TypeKind::Pointer(inner)) if inner.core() == Core::Array => (self.base_kind(inner), true),
+            Some(TypeKind::Pointer(inner)) if matches!(inner.core(), Core::Array | Core::Slice | Core::DynArray) => (self.base_kind(inner), true),
             k => (k, false),
         };
         match kind {
@@ -1541,9 +1218,14 @@ impl<'a> Lower<'a> {
                 };
                 (p, Some(self.iconst(Ty::I64, len)), elem)
             }
-            Some(TypeKind::Slice(elem)) => {
-                let v = self.val(x);
-                let p = self.mem_of(v, xt);
+            // A slice or dynamic array: `data` at 0, `len` at 8.
+            Some(TypeKind::Slice(elem) | TypeKind::DynArray(elem)) => {
+                let p = if via_ptr {
+                    self.expr(x)
+                } else {
+                    let v = self.val(x);
+                    self.mem_of(v, xt)
+                };
                 (self.load(Ty::Ptr, p, 0), Some(self.load(Ty::I64, p, 8)), elem)
             }
             Some(TypeKind::MultiPointer(elem)) => (self.expr(x), None, elem),
@@ -1563,17 +1245,28 @@ impl<'a> Lower<'a> {
             let iv = self.widen_i64(it, iv);
             let base = self.local_get(bl, Ty::Ptr);
             let len = ll.map(|l| self.local_get(l, Ty::I64));
-            return self.elem_addr(base, len, elem, iv);
+            return self.elem_addr(base, len, elem, iv, Some(i.id.0));
         }
         let (base, len, elem) = self.seq(x);
         let iv = self.expr(i);
         let iv = self.widen_i64(it, iv);
-        self.elem_addr(base, len, elem, iv)
+        self.elem_addr(base, len, elem, iv, Some(i.id.0))
     }
 
-    fn elem_addr(&mut self, base: ValueId, len: Option<ValueId>, elem: TypeId, iv: ValueId) -> ValueId {
+    fn elem_addr(&mut self, base: ValueId, len: Option<ValueId>, elem: TypeId, iv: ValueId, at: Option<u32>) -> ValueId {
         if let Some(n) = len {
-            self.b.ins_void(InstKind::BoundsCheck { idx: iv, len: n });
+            match at.and_then(|id| self.ck.check_locs.get(&self.ck.key(id)).cloned()) {
+                // With the runtime: `runtime.bounds_check_error_*` reports and traps.
+                Some(loc) => {
+                    let (bl, il, nl) = (self.local_of(base), self.local_of(iv), self.local_of(n));
+                    let (iv2, n2) = (self.local_get(il, Ty::I64), self.local_get(nl, Ty::I64));
+                    self.runtime_check("bounds_check_error", &loc, &[iv2, n2]);
+                    let es = self.size(elem);
+                    let (base, iv) = (self.local_get(bl, Ty::Ptr), self.local_get(il, Ty::I64));
+                    return self.b.ins(InstKind::PtrAdd { ptr: base, idx: Some(iv), scale: es, off: 0 }, Ty::Ptr);
+                }
+                None => self.b.ins_void(InstKind::BoundsCheck { idx: iv, len: n }),
+            }
         }
         let es = self.size(elem);
         self.b.ins(InstKind::PtrAdd { ptr: base, idx: Some(iv), scale: es, off: 0 }, Ty::Ptr)
@@ -1589,19 +1282,34 @@ impl<'a> Lower<'a> {
         }
         let any = |s: &Self, xs: &[ExprId]| xs.iter().any(|&x| s.has_cf(s.ex(x)));
         match e.kind {
-            ExprKind::Paren(x) | ExprKind::Unary { x, .. } | ExprKind::Cast { x, .. } | ExprKind::Transmute { x, .. } => self.has_cf(self.ex(x)),
+            ExprKind::Paren(x) | ExprKind::InlineCall { x, .. } | ExprKind::Unary { x, .. } | ExprKind::Cast { x, .. } | ExprKind::Transmute { x, .. } => {
+                self.has_cf(self.ex(x))
+            }
             ExprKind::AddrOf(x) | ExprKind::Deref(x) | ExprKind::Selector { x, .. } => self.has_cf(self.ex(x)),
-            ExprKind::Binary { op: BinaryOp::CmpAnd | BinaryOp::CmpOr, .. } | ExprKind::Ternary { .. } | ExprKind::TypeAssert { .. } => true,
+            ExprKind::Binary { op: BinaryOp::CmpAnd | BinaryOp::CmpOr, .. }
+            | ExprKind::Ternary { .. }
+            | ExprKind::TypeAssert { .. }
+            | ExprKind::OrReturn(_)
+            | ExprKind::OrElse { .. }
+            | ExprKind::OrBranch { .. } => true,
             ExprKind::Binary { l, r, .. } | ExprKind::Index { x: l, i: r } => self.has_cf(self.ex(l)) || self.has_cf(self.ex(r)),
             ExprKind::Slice { x, lo, hi } => {
                 self.has_cf(self.ex(x)) || lo.is_some_and(|l| self.has_cf(self.ex(l))) || hi.is_some_and(|h| self.has_cf(self.ex(h)))
             }
             ExprKind::FieldValue { value, .. } => self.has_cf(self.ex(value)),
             ExprKind::Compound { elems, .. } => any(self, self.ls(elems)),
-            ExprKind::Call { args, .. } => {
-                let diverging = matches!(self.ck.call(e.id), Some(CallTarget::Proc(p)) if self.ck.procs[p].diverging);
-                diverging || any(self, self.ls(args))
+            ExprKind::WhenTernary { cond, then_, else_ } => {
+                let t = matches!(self.ck.const_of(cond), Some(ConstVal::Bool(true)));
+                self.has_cf(self.ex(if t { then_ } else { else_ }))
             }
+            ExprKind::Call { args, .. } => match self.ck.call(e.id) {
+                Some(CallTarget::Proc(p)) if self.ck.procs[p].diverging => true,
+                // Lowered with a branch (`select`).
+                Some(CallTarget::Builtin(
+                    Builtin::Min | Builtin::Max | Builtin::Clamp | Builtin::Abs | Builtin::Intr(crate::check::intrinsics::Intr::Trap),
+                )) => true,
+                _ => any(self, self.ls(args)),
+            },
             _ => false,
         }
     }
@@ -1644,8 +1352,34 @@ impl<'a> Lower<'a> {
     /// The value of `e` converted to `target` (implicit conversions: union construction).
     fn val_as(&mut self, e: &'a Expr, target: TypeId) -> V {
         let from = self.ty(e);
+        if target.core() == Core::Any && from.core() != Core::Any && from != TypeId::UNTYPED_NIL && from != TypeId::INVALID {
+            return self.box_any(e, from);
+        }
         let v = self.val(e);
         self.coerce(v, from, target)
+    }
+
+    /// A value of (or convertible to) `elem` in every element of the array or vector `to`:
+    /// element 0 is stored, then the filled prefix is copied over the rest, doubling it
+    /// (straight-line: `log2(len)` copies).
+    fn broadcast(&mut self, v: V, from: TypeId, to: TypeId, len: u32, elem: TypeId) -> V {
+        let s = self.temp(to);
+        let es = self.size(elem);
+        let ev = self.coerce(v, from, elem);
+        if len == 0 {
+            return V::M(self.slot_addr(s));
+        }
+        let p = self.slot_addr(s);
+        self.store_mem(p, elem, ev);
+        let mut filled = 1u32;
+        while filled < len {
+            let n = filled.min(len - filled);
+            let base = self.slot_addr(s);
+            let dst = self.ptr_add(base, filled * es);
+            self.copy(dst, base, n * es);
+            filled += n;
+        }
+        V::M(self.slot_addr(s))
     }
 
     fn coerce(&mut self, v: V, from: TypeId, to: TypeId) -> V {
@@ -1661,24 +1395,83 @@ impl<'a> Lower<'a> {
         if self.agg(to) && from == TypeId::UNTYPED_NIL {
             return self.zero_value(to);
         }
+        if let Some(TypeKind::Array { len, elem } | TypeKind::Simd { len, elem }) = self.base_kind(to)
+            && !self.tt.same_base(from, to)
+            && !self.tt.assignable(from, to)
+        {
+            return self.broadcast(v, from, to, len as u32, elem);
+        }
+        if to.core() == Core::Any && from.core() != Core::Any {
+            return self.box_value(v, from);
+        }
+        // Through a `using` field: its address (a pointer) or a copy of it (a struct).
+        match (from.core(), to.core()) {
+            (Core::Struct, Core::Struct) => {
+                if let Some(off) = self.tt.using_offset(from, to) {
+                    let p = self.mem_of(v, from);
+                    let src = self.ptr_add(p, off as u32);
+                    let s = self.temp(to);
+                    let d = self.slot_addr(s);
+                    let size = self.size(to);
+                    self.copy(d, src, size);
+                    return V::M(d);
+                }
+            }
+            (Core::Pointer, Core::Pointer) => {
+                if let (Some(TypeKind::Pointer(a)), Some(TypeKind::Pointer(b))) = (self.base_kind(from), self.base_kind(to))
+                    && let Some(off) = self.tt.using_offset(a, b)
+                {
+                    let p = Self::scalar(v);
+                    return V::S(self.ptr_add(p, off as u32));
+                }
+            }
+            _ => {}
+        }
         v
     }
 
     fn val_any(&mut self, e: &'a Expr) -> Option<V> {
+        let prev = guard::enter(e.span.lo);
+        let v = self.val_any_at(e);
+        guard::leave(prev);
+        v
+    }
+
+    fn val_any_at(&mut self, e: &'a Expr) -> Option<V> {
         self.ensure_open();
         let t = self.ty(e);
         if let Some(v) = self.ck.const_of(e.id) {
             return Some(self.constant(t, v));
         }
         Some(match e.kind {
-            ExprKind::Paren(x) => return self.val_any(self.ex(x)),
-            ExprKind::Ident(_) => {
+            ExprKind::Paren(x) | ExprKind::InlineCall { x, .. } => return self.val_any(self.ex(x)),
+            ExprKind::WhenTernary { .. } => return self.val_any(self.strip(e)),
+            ExprKind::Proc(_) => V::S(self.proc_addr(self.ck.proc_lits[&self.ck.key(e.id.0)])),
+            ExprKind::OrReturn(_) | ExprKind::OrBranch { .. } => return self.multi(e).into_iter().next().map(|v| v.0),
+            ExprKind::Context => {
+                let p = self.ctx_ptr();
+                self.load_mem(p, t)
+            }
+            ExprKind::OrElse { x, y } => self.or_else(self.ex(x), self.ex(y), t),
+            ExprKind::Ident(_) | ExprKind::Selector { .. } if !matches!(e.kind, ExprKind::Selector { .. }) || self.ck.ident(e.id).is_some() => {
                 let sid = self.ck.ident(e.id).expect("resolved identifier");
-                if let SymKind::Nil = self.ck.syms[sid].kind {
-                    return Some(self.zero_value(t));
+                match self.ck.syms[sid].kind {
+                    SymKind::Nil => return Some(self.zero_value(t)),
+                    SymKind::Proc(pid) => return Some(V::S(self.proc_addr(pid))),
+                    SymKind::ConstExpr { expr, inst, .. } => {
+                        let saved = self.ck.inst.replace(inst);
+                        let v = self.val_any(self.ex(expr));
+                        self.ck.inst.set(saved);
+                        return v; // the literal has the constant's layout
+                    }
+                    _ => {}
                 }
                 let p = Place::Var(self.var_of(sid));
                 self.load_place(p, t)
+            }
+            ExprKind::Unary { op, x } if is_wide(t) => {
+                let v = self.val(self.ex(x));
+                self.wide_unary(op, v)
             }
             ExprKind::Unary { op, x } => {
                 let v = self.expr(self.ex(x));
@@ -1723,8 +1516,12 @@ impl<'a> Lower<'a> {
             ExprKind::Binary { op: op @ (BinaryOp::In | BinaryOp::NotIn), l, r, .. } => {
                 let (l, r) = (self.ex(l), self.ex(r));
                 let (lt, rt) = (self.ty(l), self.ty(r));
-                let ab = self.eval_list(&[l, r]);
-                let inside = self.bit_set_has(rt, ab[1], lt, ab[0]);
+                let inside = if rt.core() == Core::Map {
+                    self.map_has(l, r)
+                } else {
+                    let ab = self.eval_list(&[l, r]);
+                    self.bit_set_has(rt, ab[1], lt, ab[0])
+                };
                 if op == BinaryOp::In {
                     V::S(inside)
                 } else {
@@ -1740,6 +1537,14 @@ impl<'a> Lower<'a> {
                     let ot = if lt.is_untyped() { rt } else { lt };
                     let ab = self.vals_list(&[l, r], None);
                     V::S(self.compare_v(op, ot, ab[0], ab[1]))
+                } else if is_wide(t) {
+                    let ab = self.vals_list(&[l, r], None);
+                    self.wide_arith(op, t, rt, ab[0], ab[1])
+                } else if is_wide(rt) {
+                    // A 128-bit shift amount.
+                    let ab = self.vals_list(&[l, r], None);
+                    let n = self.shift_amount(rt, ab[1]);
+                    V::S(self.arith_any(op, t, TypeId::int(IntTy::Uint), Self::scalar(ab[0]), n))
                 } else {
                     let ab = self.eval_list(&[l, r]);
                     V::S(self.arith_any(op, t, rt, ab[0], ab[1]))
@@ -1793,8 +1598,10 @@ impl<'a> Lower<'a> {
             }
             ExprKind::Call { args, .. } => match self.ck.call(e.id).expect("checked call") {
                 CallTarget::Convert(to) => self.conversion(self.ex(self.ls(args)[0]), to),
+                CallTarget::Builtin(Builtin::Intr(i)) => return self.intrinsic(i, e).into_iter().next().map(|x| x.0),
+                CallTarget::Builtin(Builtin::TypeInfoOf) => self.type_info_of(e, self.ex(self.ls(args)[0])),
                 CallTarget::Builtin(b) => self.builtin(b, self.exprs(args)),
-                CallTarget::Proc(_) => return self.call_expr(e).into_iter().next().map(|x| x.0),
+                CallTarget::Proc(_) | CallTarget::Indirect(_) => return self.call_expr(e).into_iter().next().map(|x| x.0),
             },
             ExprKind::AddrOf(x) => {
                 let x = self.ex(x);
@@ -1807,7 +1614,7 @@ impl<'a> Lower<'a> {
                     match self.place(x) {
                         Place::Mem(p) => V::S(p),
                         Place::Var(var) => V::S(self.var_addr(var)),
-                        Place::Discard => unreachable!(),
+                        Place::Discard | Place::Map { .. } => unreachable!("checked: addressable"),
                     }
                 }
             }
@@ -1818,19 +1625,30 @@ impl<'a> Lower<'a> {
             ExprKind::Slice { x, lo, hi } => self.slice(e, self.ex(x), lo.map(|l| self.ex(l)), hi.map(|h| self.ex(h))),
             ExprKind::Compound { elems, .. } => self.compound(e, self.ls(elems)),
             ExprKind::TypeAssert { x, .. } => {
-                // The single-value form traps when the union holds another variant (the
-                // official compiler panics).
+                // The single-value form fails when the value holds another type: with the
+                // runtime, through `runtime.type_assertion_check2_*` (upstream
+                // `lb_emit_union_cast`/`lb_emit_any_cast`), which reports and traps;
+                // in subset mode, a trap.
                 let x = self.ex(x);
-                let ut = self.ty(x);
-                let xv = self.val(x);
-                let p = self.mem_of(xv, ut);
+                let (ok, p, from) = self.assert_parts(x, t);
                 let pl = self.local_of(p);
-                let ok = self.has_variant(ut, p, t);
-                let (good, bad) = (self.b.new_block(), self.b.new_block());
-                self.b.terminate(Term::Br { cond: ok, then_: good, else_: bad });
-                self.b.switch_to(bad);
-                self.b.terminate(Term::Unreachable);
-                self.b.switch_to(good);
+                if let Some(loc) = self.ck.check_locs.get(&self.ck.key(e.id.0)).cloned() {
+                    let to = self.tt.typeid_of(t);
+                    let to = self.iconst(Ty::I64, to);
+                    let data = self.local_get(pl, Ty::Ptr);
+                    self.runtime_check_ok(
+                        "type_assertion_check2",
+                        ok,
+                        &loc,
+                        &[(V::S(from), TypeId::TYPEID), (V::S(to), TypeId::TYPEID), (V::S(data), TypeId::RAWPTR)],
+                    );
+                } else {
+                    let (good, bad) = (self.b.new_block(), self.b.new_block());
+                    self.b.terminate(Term::Br { cond: ok, then_: good, else_: bad });
+                    self.b.switch_to(bad);
+                    self.b.terminate(Term::Unreachable);
+                    self.b.switch_to(good);
+                }
                 let p = self.local_get(pl, Ty::Ptr);
                 if self.agg(t) {
                     // A copy, so later changes to the union do not show through.
@@ -1846,17 +1664,17 @@ impl<'a> Lower<'a> {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::HexFloat(_) | ExprKind::Rune(_) | ExprKind::Str(_) => {
                 unreachable!("literal without a constant value")
             }
-            _ => unreachable!("rejected by the checker"),
+            _ => {
+                guard::fail(e.span.lo, "Vili cannot lower this expression yet".into());
+                self.zero_value(t)
+            }
         })
     }
 
     /// The two-value type assertion `v, ok := u.(T)`: the payload when the tag matches,
     /// otherwise the zero value.
     fn type_assert_ok(&mut self, x: &'a Expr, t: TypeId) -> Vec<(V, TypeId)> {
-        let ut = self.ty(x);
-        let xv = self.val(x);
-        let p = self.mem_of(xv, ut);
-        let ok = self.has_variant(ut, p, t);
+        let (ok, p, _) = self.assert_parts(x, t);
         let s = self.temp(t);
         let d = self.slot_addr(s);
         let size = self.size(t);
@@ -1876,15 +1694,46 @@ impl<'a> Lower<'a> {
         vec![(self.load_mem(d, t), t), (V::S(okv), TypeId::BOOL)]
     }
 
+    /// For `x.(T)`: whether `x` (a union or an `any`) holds a `T`, the address of the
+    /// payload (meaningful only when it does), and the typeid a failure reports as the
+    /// source (the union's; the `any`'s dynamic type).
+    fn assert_parts(&mut self, x: &'a Expr, t: TypeId) -> (ValueId, ValueId, ValueId) {
+        let xt = self.ty(x);
+        let xv = self.val(x);
+        let p = self.mem_of(xv, xt);
+        if xt.core() == Core::Any {
+            let id = self.load(Ty::I64, p, 8);
+            let want = self.tt.typeid_of(t);
+            let want = self.iconst(Ty::I64, want);
+            let ok = self.b.ins(InstKind::Icmp { cc: IntCC::Eq, ty: Ty::I64, a: id, b: want }, Ty::I8);
+            let data = self.load(Ty::Ptr, p, 0);
+            return (ok, data, id);
+        }
+        let ok = self.has_variant(xt, p, t);
+        let from = self.tt.typeid_of(xt);
+        let from = self.iconst(Ty::I64, from);
+        (ok, p, from)
+    }
+
     /// The several values of a multi-value expression (a call with several results, or
     /// the two-value type assertion).
     fn multi(&mut self, e: &'a Expr) -> Vec<(V, TypeId)> {
         let inner = self.strip(e);
+        match inner.kind {
+            ExprKind::OrReturn(x) => return self.or_return(self.ex(x)),
+            ExprKind::OrBranch { x, is_continue, label } => return self.or_branch(self.ex(x), is_continue, label),
+            _ => {}
+        }
         if let ExprKind::TypeAssert { x, .. } = inner.kind
-            && self.ck.ok_asserts.contains(&inner.id.0)
+            && self.ck.ok_asserts.contains(&self.ck.key(inner.id.0))
         {
             let t = self.ty(inner);
             return self.type_assert_ok(self.ex(x), t);
+        }
+        if let ExprKind::Index { x, i } = inner.kind
+            && self.ck.ok_asserts.contains(&self.ck.key(inner.id.0))
+        {
+            return self.map_index_ok(self.ex(x), self.ex(i));
         }
         self.call_expr(inner)
     }
@@ -1892,6 +1741,13 @@ impl<'a> Lower<'a> {
     fn conversion(&mut self, x: &'a Expr, to: TypeId) -> V {
         let from = self.ty(x);
         let v = self.val(x);
+        if is_wide(from) || is_wide(to) {
+            return self.wide_convert(from, to, v);
+        }
+        if from.core() == Core::Cstring && to.core() == Core::String {
+            // Upstream `lb_emit_conv`: `runtime.cstring_to_string` (nil gives "").
+            return self.runtime_call("cstring_to_string", vec![v]).swap_remove(0).0;
+        }
         if self.agg(to) || self.agg(from) {
             return self.coerce(v, from, to);
         }
@@ -1924,7 +1780,7 @@ impl<'a> Lower<'a> {
                 self.memzero(p, size);
                 let offs = self.tt.field_offsets(t).expect("checked layout");
                 for &el in elems {
-                    let idx = *self.ck.field_elems.get(&el.0).expect("checked field") as usize;
+                    let idx = *self.ck.field_elems.get(&self.ck.key(el.0)).expect("checked field") as usize;
                     let ve = match self.ex(el).kind {
                         ExprKind::FieldValue { value, .. } => self.ex(value),
                         _ => self.ex(el),
@@ -1937,7 +1793,7 @@ impl<'a> Lower<'a> {
                 }
                 V::M(self.slot_addr(s))
             }
-            Some(TypeKind::Array { elem, .. }) => {
+            Some(TypeKind::Array { elem, .. } | TypeKind::Simd { elem, .. }) => {
                 let s = self.temp(t);
                 let size = self.size(t);
                 let p = self.slot_addr(s);
@@ -1945,7 +1801,7 @@ impl<'a> Lower<'a> {
                 let es = self.size(elem);
                 for (k, &el) in elems.iter().enumerate() {
                     let (idx, ve) = match self.ex(el).kind {
-                        ExprKind::FieldValue { value, .. } => (*self.ck.field_elems.get(&el.0).expect("checked index") as usize, self.ex(value)),
+                        ExprKind::FieldValue { value, .. } => (*self.ck.field_elems.get(&self.ck.key(el.0)).expect("checked index") as usize, self.ex(value)),
                         _ => (k, self.ex(el)),
                     };
                     let v = self.val_as(ve, elem);
@@ -1996,6 +1852,7 @@ impl<'a> Lower<'a> {
                 let r = self.local_get(acc, Ty::I64);
                 V::S(if ty == Ty::I64 { r } else { self.b.ins(InstKind::Cast { op: CastOp::Trunc, from: Ty::I64, to: ty, a: r }, ty) })
             }
+            _ if elems.is_empty() => self.zero_value(t),
             _ => unreachable!("checked compound literal"),
         }
     }
@@ -2053,7 +1910,24 @@ impl<'a> Lower<'a> {
             // A multi-pointer: only lo <= hi can be checked.
             None => hiv,
         };
-        self.b.ins_void(InstKind::SliceCheck { lo: lov, hi: hiv, len: n });
+        match self.ck.check_locs.get(&self.ck.key(e.id.0)).cloned() {
+            Some(loc) => {
+                // With the runtime: `runtime.*slice_expr_error*` reports and traps.
+                let hl = self.local_of(hiv);
+                let nl = self.local_of(n);
+                let (lo2, hi2, n2) = (self.local_get(lol, Ty::I64), self.local_get(hl, Ty::I64), self.local_get(nl, Ty::I64));
+                if ll.is_none() {
+                    self.runtime_check("multi_pointer_slice_expr_error", &loc, &[lo2, hi2]);
+                } else if lo.is_some() {
+                    self.runtime_check("slice_expr_error_lo_hi", &loc, &[lo2, hi2, n2]);
+                } else {
+                    self.runtime_check("slice_expr_error_hi", &loc, &[hi2, n2]);
+                }
+                let _ = (lov, hiv);
+                return self.slice_value(t, bl, lol, hl, es);
+            }
+            None => self.b.ins_void(InstKind::SliceCheck { lo: lov, hi: hiv, len: n }),
+        }
         let base = self.local_get(bl, Ty::Ptr);
         let d = self.b.ins(InstKind::PtrAdd { ptr: base, idx: Some(lov), scale: es, off: 0 }, Ty::Ptr);
         let n = self.b.ins(InstKind::Bin { op: BinOp::Sub, ty: Ty::I64, a: hiv, b: lov }, Ty::I64);
@@ -2064,14 +1938,70 @@ impl<'a> Lower<'a> {
         V::M(rp)
     }
 
+    /// The slice `base[lo:hi]` from locals (after a runtime check, which is a call).
+    fn slice_value(&mut self, t: TypeId, bl: LocalId, lol: LocalId, hl: LocalId, es: u32) -> V {
+        let base = self.local_get(bl, Ty::Ptr);
+        let lov = self.local_get(lol, Ty::I64);
+        let hiv = self.local_get(hl, Ty::I64);
+        let d = self.b.ins(InstKind::PtrAdd { ptr: base, idx: Some(lov), scale: es, off: 0 }, Ty::Ptr);
+        let n = self.b.ins(InstKind::Bin { op: BinOp::Sub, ty: Ty::I64, a: hiv, b: lov }, Ty::I64);
+        let r = self.temp(t);
+        let rp = self.slot_addr(r);
+        self.store_at(Ty::Ptr, rp, 0, d);
+        self.store_at(Ty::I64, rp, 8, n);
+        V::M(rp)
+    }
+
+    /// Call the runtime check `base` (`_with_context` when this procedure has a context,
+    /// else `_contextless`, as upstream) with the position and the `int` operands.
+    fn runtime_check(&mut self, base: &str, loc: &(std::rc::Rc<str>, i32, i32), ints: &[ValueId]) {
+        let name = if self.ctx.is_some() { format!("{base}_with_context") } else { format!("{base}_contextless") };
+        let pid = *self.ck.runtime_procs.get(name.as_str()).expect("runtime check procedure");
+        let d = self.str_data(loc.0.as_bytes());
+        let n = self.iconst(Ty::I64, loc.0.len() as u64);
+        let file = self.make_string(d, n);
+        let line = self.iconst(Ty::I32, loc.1 as u32 as u64);
+        let col = self.iconst(Ty::I32, loc.2 as u32 as u64);
+        let mut vals = vec![file, V::S(line), V::S(col)];
+        vals.extend(ints.iter().map(|&v| V::S(v)));
+        let tys = self.ck.procs[pid].params.clone();
+        self.call_with(CallKind::Direct(pid), vals, tys);
+    }
+
+    /// A runtime check taking `ok` before the location (`type_assertion_check2_*`), then
+    /// `rest`.
+    fn runtime_check_ok(&mut self, base: &str, ok: ValueId, loc: &(std::rc::Rc<str>, i32, i32), rest: &[(V, TypeId)]) {
+        let name = if self.ctx.is_some() { format!("{base}_with_context") } else { format!("{base}_contextless") };
+        let pid = *self.ck.runtime_procs.get(name.as_str()).expect("runtime check procedure");
+        let d = self.str_data(loc.0.as_bytes());
+        let n = self.iconst(Ty::I64, loc.0.len() as u64);
+        let file = self.make_string(d, n);
+        let line = self.iconst(Ty::I32, loc.1 as u32 as u64);
+        let col = self.iconst(Ty::I32, loc.2 as u32 as u64);
+        let mut vals = vec![V::S(ok), file, V::S(line), V::S(col)];
+        vals.extend(rest.iter().map(|&(v, _)| v));
+        let tys = self.ck.procs[pid].params.clone();
+        self.call_with(CallKind::Direct(pid), vals, tys);
+    }
+
     fn builtin(&mut self, b: Builtin, args: Vec<&'a Expr>) -> V {
         match b {
+            Builtin::Intr(_) => unreachable!("intrinsics are lowered by `intrinsic`"),
             Builtin::Len | Builtin::Cap => {
                 let x = args[0];
                 let xt = self.ty(x);
                 let v = self.val(x);
-                let p = self.mem_of(v, xt);
-                V::S(self.load(Ty::I64, p, 8))
+                // Upstream `len`/`cap` look through one pointer.
+                let (p, xt) = match self.base_kind(xt) {
+                    Some(TypeKind::Pointer(inner)) => (Self::scalar(v), inner),
+                    _ => (self.mem_of(v, xt), xt),
+                };
+                if xt.core() == Core::Map {
+                    return V::S(self.map_len_cap(p, b == Builtin::Cap));
+                }
+                // `Raw_Dynamic_Array{data, len, cap, allocator}`; a slice's capacity is its length.
+                let off = if b == Builtin::Cap && xt.core() == Core::DynArray { 16 } else { 8 };
+                V::S(self.load(Ty::I64, p, off))
             }
             Builtin::Card => {
                 let x = args[0];
@@ -2080,8 +2010,95 @@ impl<'a> Lower<'a> {
                 let v = self.widen_i64(xt, v);
                 V::S(self.popcount(v))
             }
-            Builtin::SizeOf | Builtin::AlignOf | Builtin::OffsetOf => unreachable!("folded by the checker"),
+            Builtin::RawData => {
+                let x = args[0];
+                let xt = self.ty(x);
+                let v = self.val(x);
+                if matches!(self.base_kind(xt), Some(TypeKind::Pointer(_))) {
+                    return v;
+                }
+                let p = self.mem_of(v, xt);
+                V::S(self.load(Ty::Ptr, p, 0))
+            }
+            Builtin::Min | Builtin::Max => {
+                let t = self.ty(args[0]);
+                let t = self.mt(t);
+                let vals: Vec<ValueId> = args.iter().map(|&a| self.val_as(a, t)).map(Self::scalar).collect();
+                // Each `select` ends the block: later operands are read back from locals.
+                let ty = self.sty(t);
+                let locals: Vec<LocalId> = vals.iter().map(|&v| self.local_of(v)).collect();
+                let mut best = self.local_get(locals[0], ty);
+                for &l in &locals[1..] {
+                    let v = self.local_get(l, ty);
+                    // `min`: take `v` when v < best; `max`: when best < v.
+                    let take = if b == Builtin::Min { self.less(t, v, best) } else { self.less(t, best, v) };
+                    best = self.select(take, v, best, ty);
+                }
+                V::S(best)
+            }
+            Builtin::Clamp => {
+                let t = self.ty(args[0]);
+                let t = self.mt(t);
+                let v: Vec<ValueId> = args.iter().map(|&a| self.val_as(a, t)).map(Self::scalar).collect();
+                let ty = self.sty(t);
+                let hi = self.local_of(v[2]);
+                let lt_lo = self.less(t, v[0], v[1]);
+                let x = self.select(lt_lo, v[1], v[0], ty);
+                let h = self.local_get(hi, ty);
+                let gt_hi = self.less(t, h, x);
+                V::S(self.select(gt_hi, h, x, ty))
+            }
+            Builtin::Abs => {
+                let t = self.ty(args[0]);
+                let t = self.mt(t);
+                let x = self.val_as(args[0], t);
+                let x = Self::scalar(x);
+                let ty = self.sty(t);
+                if t.is_float() {
+                    let z = self.b.ins(InstKind::Fconst { ty, value: 0.0 }, ty);
+                    let neg = self.b.ins(InstKind::Fcmp { cc: FloatCC::Lt, ty, a: x, b: z }, Ty::I8);
+                    let n = self.b.ins(InstKind::Un { op: UnOp::FNeg, ty, a: x }, ty);
+                    V::S(self.select(neg, n, x, ty))
+                } else if t.is_unsigned_int() {
+                    V::S(x)
+                } else {
+                    let z = self.iconst(ty, 0);
+                    let neg = self.b.ins(InstKind::Icmp { cc: IntCC::Slt, ty, a: x, b: z }, Ty::I8);
+                    let n = self.b.ins(InstKind::Un { op: UnOp::Neg, ty, a: x }, ty);
+                    V::S(self.select(neg, n, x, ty))
+                }
+            }
+            Builtin::SizeOf | Builtin::AlignOf | Builtin::OffsetOf | Builtin::TypeOf | Builtin::TypeidOf => unreachable!("folded by the checker"),
+            Builtin::TypeInfoOf => unreachable!("lowered by `type_info_of`"),
         }
+    }
+
+    /// `a < b` for two scalars of the ordered type `t` (an `I8` truth value).
+    fn less(&mut self, t: TypeId, a: ValueId, b: ValueId) -> ValueId {
+        let ty = self.sty(t);
+        if t.is_float() {
+            self.b.ins(InstKind::Fcmp { cc: FloatCC::Lt, ty, a, b }, Ty::I8)
+        } else {
+            let cc = if t.signed() { IntCC::Slt } else { IntCC::Ult };
+            self.b.ins(InstKind::Icmp { cc, ty, a, b }, Ty::I8)
+        }
+    }
+
+    /// `cond ? a : b` for scalars (through a local, as the ternary operator).
+    fn select(&mut self, cond: ValueId, a: ValueId, b: ValueId, ty: Ty) -> ValueId {
+        // OIR values are block-local: both operands go through locals.
+        let res = self.b.new_local(ty);
+        let la = self.b.new_local(ty);
+        self.b.ins_void(InstKind::LocalSet(la, a));
+        self.b.ins_void(InstKind::LocalSet(res, b));
+        let (tb, done) = (self.b.new_block(), self.b.new_block());
+        self.b.terminate(Term::Br { cond, then_: tb, else_: done });
+        self.b.switch_to(tb);
+        let av = self.local_get(la, ty);
+        self.b.ins_void(InstKind::LocalSet(res, av));
+        self.jump(done);
+        self.b.switch_to(done);
+        self.local_get(res, ty)
     }
 
     /// Population count of an `I64` (SWAR).
@@ -2108,352 +2125,5 @@ impl<'a> Lower<'a> {
         let x = bin(self, BinOp::Mul, x, h);
         let s56 = c(self, 56);
         bin(self, BinOp::LShr, x, s56)
-    }
-
-    // ------------------------------------------------------------- calls
-
-    /// A call's results (empty for none).
-    fn call_expr(&mut self, e: &'a Expr) -> Vec<(V, TypeId)> {
-        let ExprKind::Call { args, .. } = e.kind else { unreachable!() };
-        let Some(CallTarget::Proc(pid)) = self.ck.call(e.id) else { unreachable!() };
-        let args = self.exprs(args);
-        self.call(pid, &args)
-    }
-
-    fn call(&mut self, pid: usize, args: &[&'a Expr]) -> Vec<(V, TypeId)> {
-        let p = &self.ck.procs[pid];
-        let (params, results, diverging, cc) = (p.params.clone(), p.results.clone(), p.diverging, p.cc);
-        let lw = p.abi.clone().expect("lowered signature");
-        let tys: Vec<TypeId> = args.iter().enumerate().map(|(i, a)| params.get(i).copied().unwrap_or_else(|| self.ty(a))).collect();
-        let evaluated = self.vals_list(args, Some(&tys));
-        let n = lw.sig.params.len();
-        let mut vals: Vec<Option<ValueId>> = vec![None; n];
-        let mut extra: Vec<ValueId> = Vec::new();
-        for (i, v) in evaluated.into_iter().enumerate() {
-            if i < params.len() {
-                let (pass, first) = lw.params[i].clone();
-                let t = params[i];
-                match pass {
-                    Pass::Ignore => {}
-                    Pass::Scalar(_) => vals[first as usize] = Some(Self::scalar(v)),
-                    Pass::Parts(parts) => {
-                        let m = self.mem_of(v, t);
-                        for (k, x) in self.load_parts(m, t, &parts).into_iter().enumerate() {
-                            vals[first as usize + k] = Some(x);
-                        }
-                    }
-                    Pass::Indirect => {
-                        let m = self.mem_of(v, t);
-                        let m = if cc == Cc::C {
-                            // C: the callee owns (and may modify) a copy.
-                            let s = self.temp(t);
-                            let d = self.slot_addr(s);
-                            let size = self.size(t);
-                            self.copy(d, m, size);
-                            d
-                        } else {
-                            m
-                        };
-                        vals[first as usize] = Some(m);
-                    }
-                }
-            } else {
-                // C default argument promotions for variadic arguments.
-                let t = self.mt(tys[i]);
-                let v = Self::scalar(v);
-                let v = match t.core() {
-                    Core::F32 => self.b.ins(InstKind::Cast { op: CastOp::FPromote, from: Ty::F32, to: Ty::F64, a: v }, Ty::F64),
-                    Core::Bool => self.b.ins(InstKind::Cast { op: CastOp::Zext, from: Ty::I8, to: Ty::I32, a: v }, Ty::I32),
-                    Core::Int(it) if it.bits() < 32 => {
-                        let op = if it.signed() { CastOp::Sext } else { CastOp::Zext };
-                        let from = t.oir();
-                        self.b.ins(InstKind::Cast { op, from, to: Ty::I32, a: v }, Ty::I32)
-                    }
-                    _ => v,
-                };
-                extra.push(v);
-            }
-        }
-        // Result storage passed by address.
-        let mut sret_slot = None;
-        let mut out_slots: Vec<SlotId> = Vec::new();
-        if lw.sig.sret {
-            let rt = match &lw.results {
-                Results::Tuple { tuple, .. } => *tuple,
-                _ => *results.last().unwrap(),
-            };
-            let s = self.temp(rt);
-            vals[0] = Some(self.slot_addr(s));
-            sret_slot = Some(s);
-        }
-        if let Results::Split { out, .. } = &lw.results {
-            for (k, &o) in out.iter().enumerate() {
-                let s = self.temp(results[k]);
-                vals[o as usize] = Some(self.slot_addr(s));
-                out_slots.push(s);
-            }
-        }
-        if let Some(c) = lw.ctx {
-            let ctx = match self.ctx {
-                Some(l) => self.local_get(l, Ty::Ptr),
-                None => self.iconst(Ty::Ptr, 0),
-            };
-            vals[c as usize] = Some(ctx);
-        }
-        // Fillers carry zero.
-        let mut flat = Vec::with_capacity(n + extra.len());
-        for (k, v) in vals.into_iter().enumerate() {
-            let v = match v {
-                Some(v) => v,
-                None => {
-                    let ty = lw.sig.params[k].ty;
-                    self.zero(ty)
-                }
-            };
-            flat.push(v);
-        }
-        flat.extend(extra);
-        let ret_ty = lw.sig.ret.map(|r| r.ty);
-        let first = match self.callees[pid] {
-            Callee::Func(func) => self.b.call_func(func, &flat, ret_ty),
-            Callee::Extern(ext) => self.b.call_extern(ext, &flat, n, ret_ty),
-        };
-        let mut regs: Vec<ValueId> = first.into_iter().collect();
-        for (k, r) in lw.sig.rets.iter().enumerate() {
-            regs.push(self.b.ins(InstKind::CallResult { idx: k as u32 + 1 }, r.ty));
-        }
-        if diverging {
-            self.b.terminate(Term::Unreachable);
-            return Vec::new();
-        }
-        // Rebuild the source-level results.
-        let one = |s: &mut Self, rp: &RetPass, t: TypeId, regs: &[ValueId]| -> V {
-            match rp {
-                RetPass::Void => s.zero_value(t),
-                RetPass::Scalar(_) => V::S(regs[0]),
-                RetPass::Parts(parts) => {
-                    let slot = s.temp_parts(t, parts);
-                    let p = s.slot_addr(slot);
-                    for (part, &r) in parts.iter().zip(regs) {
-                        s.store_at(part.ty, p, part.off, r);
-                    }
-                    V::M(p)
-                }
-                RetPass::Sret => V::M(s.slot_addr(sret_slot.unwrap())),
-            }
-        };
-        match &lw.results {
-            Results::Single(_) if results.is_empty() => Vec::new(),
-            Results::Single(rp) => vec![(one(self, rp, results[0], &regs), results[0])],
-            Results::Tuple { tuple, offsets, ret } => {
-                let tv = one(self, ret, *tuple, &regs);
-                let V::M(tp) = tv else { unreachable!("tuple results are in memory") };
-                results
-                    .iter()
-                    .zip(offsets)
-                    .map(|(&t, &off)| {
-                        let a = self.ptr_add(tp, off);
-                        (self.load_mem(a, t), t)
-                    })
-                    .collect()
-            }
-            Results::Split { last, .. } => {
-                let mut out: Vec<(V, TypeId)> = Vec::new();
-                for (k, &s) in out_slots.iter().enumerate() {
-                    let p = self.slot_addr(s);
-                    out.push((self.load_mem(p, results[k]), results[k]));
-                }
-                let lt = *results.last().unwrap();
-                out.push((one(self, last, lt, &regs), lt));
-                out
-            }
-        }
-    }
-
-    // ------------------------------------------------------------- scalar operators
-
-    /// Comparison of two values of type `t` (scalars, strings; slices and unions against
-    /// nil).
-    fn compare_v(&mut self, op: BinaryOp, t: TypeId, a: V, b: V) -> ValueId {
-        let mem_side = |a: V, b: V| match (a, b) {
-            (V::M(p), _) | (_, V::M(p)) => p,
-            _ => unreachable!("comparison against nil without an aggregate side"),
-        };
-        let eq_cc = if op == BinaryOp::Eq { IntCC::Eq } else { IntCC::Ne };
-        match t.core() {
-            Core::String | Core::UntypedString => {
-                let (ap, bp) = (self.mem_of(a, TypeId::STRING), self.mem_of(b, TypeId::STRING));
-                let (ad, al) = (self.load(Ty::Ptr, ap, 0), self.load(Ty::I64, ap, 8));
-                let (bd, bl) = (self.load(Ty::Ptr, bp, 0), self.load(Ty::I64, bp, 8));
-                self.helpers.str_cmp = true;
-                let f = FuncId(self.nfuncs + HELPER_STR_CMP);
-                let c = self.b.call_func(f, &[ad, al, bd, bl], Some(Ty::I64)).unwrap();
-                let z = self.iconst(Ty::I64, 0);
-                self.compare(op, TypeId::int(IntTy::Int), c, z)
-            }
-            Core::Slice => {
-                // A slice is nil when its data pointer is.
-                let m = mem_side(a, b);
-                let d = self.load(Ty::Ptr, m, 0);
-                let z = self.iconst(Ty::Ptr, 0);
-                self.b.ins(InstKind::Icmp { cc: eq_cc, ty: Ty::Ptr, a: d, b: z }, Ty::I8)
-            }
-            Core::Union => {
-                let m = mem_side(a, b);
-                let tag = self.read_tag(t, m);
-                let z = self.iconst(Ty::I64, 0);
-                self.b.ins(InstKind::Icmp { cc: eq_cc, ty: Ty::I64, a: tag, b: z }, Ty::I8)
-            }
-            Core::BitSet if !matches!(op, BinaryOp::Eq | BinaryOp::NotEq) => {
-                let (a, b) = (Self::scalar(a), Self::scalar(b));
-                let ty = self.sty(t);
-                // a <= b: a & ~b == 0 (strict: and a != b).
-                let (x, y) = if matches!(op, BinaryOp::LtEq | BinaryOp::Lt) { (a, b) } else { (b, a) };
-                let ny = self.b.ins(InstKind::Un { op: UnOp::Not, ty, a: y }, ty);
-                let r = self.b.ins(InstKind::Bin { op: BinOp::And, ty, a: x, b: ny }, ty);
-                let z = self.iconst(ty, 0);
-                let sub = self.b.ins(InstKind::Icmp { cc: IntCC::Eq, ty, a: r, b: z }, Ty::I8);
-                if matches!(op, BinaryOp::Lt | BinaryOp::Gt) {
-                    let ne = self.b.ins(InstKind::Icmp { cc: IntCC::Ne, ty, a, b }, Ty::I8);
-                    self.b.ins(InstKind::Bin { op: BinOp::And, ty: Ty::I8, a: sub, b: ne }, Ty::I8)
-                } else {
-                    sub
-                }
-            }
-            _ => {
-                let m = self.mt(t);
-                self.compare(op, m, Self::scalar(a), Self::scalar(b))
-            }
-        }
-    }
-
-    fn compare(&mut self, op: BinaryOp, t: TypeId, a: ValueId, b: ValueId) -> ValueId {
-        let ty = self.sty(t);
-        if t.is_float() {
-            let cc = match op {
-                BinaryOp::Eq => FloatCC::Eq,
-                BinaryOp::NotEq => FloatCC::Ne,
-                BinaryOp::Lt => FloatCC::Lt,
-                BinaryOp::LtEq => FloatCC::Le,
-                BinaryOp::Gt => FloatCC::Gt,
-                BinaryOp::GtEq => FloatCC::Ge,
-                _ => unreachable!(),
-            };
-            return self.b.ins(InstKind::Fcmp { cc, ty, a, b }, Ty::I8);
-        }
-        let s = t.signed();
-        let cc = match (op, s) {
-            (BinaryOp::Eq, _) => IntCC::Eq,
-            (BinaryOp::NotEq, _) => IntCC::Ne,
-            (BinaryOp::Lt, true) => IntCC::Slt,
-            (BinaryOp::Lt, false) => IntCC::Ult,
-            (BinaryOp::LtEq, true) => IntCC::Sle,
-            (BinaryOp::LtEq, false) => IntCC::Ule,
-            (BinaryOp::Gt, true) => IntCC::Sgt,
-            (BinaryOp::Gt, false) => IntCC::Ugt,
-            (BinaryOp::GtEq, true) => IntCC::Sge,
-            (BinaryOp::GtEq, false) => IntCC::Uge,
-            _ => unreachable!(),
-        };
-        self.b.ins(InstKind::Icmp { cc, ty, a, b }, Ty::I8)
-    }
-
-    /// Arithmetic, including the bit_set operators (`|`, `&`, `~` as symmetric difference,
-    /// `-` and `&~` as difference).
-    fn arith_any(&mut self, op: BinaryOp, t: TypeId, rt: TypeId, a: ValueId, b: ValueId) -> ValueId {
-        if t.core() == Core::BitSet {
-            let ty = self.sty(t);
-            return match op {
-                BinaryOp::Or | BinaryOp::Add => self.b.ins(InstKind::Bin { op: BinOp::Or, ty, a, b }, ty),
-                BinaryOp::And => self.b.ins(InstKind::Bin { op: BinOp::And, ty, a, b }, ty),
-                BinaryOp::Xor => self.b.ins(InstKind::Bin { op: BinOp::Xor, ty, a, b }, ty),
-                _ => {
-                    let nb = self.b.ins(InstKind::Un { op: UnOp::Not, ty, a: b }, ty);
-                    self.b.ins(InstKind::Bin { op: BinOp::And, ty, a, b: nb }, ty)
-                }
-            };
-        }
-        let m = self.mt(t);
-        let rm = self.mt(rt);
-        self.arith(op, m, rm, a, b)
-    }
-
-    /// Arithmetic on two already-evaluated operands of type `t` (shift amounts may differ).
-    fn arith(&mut self, op: BinaryOp, t: TypeId, _amount_ty: TypeId, a: ValueId, b: ValueId) -> ValueId {
-        let ty = t.oir();
-        let bin = |s: &mut Self, op: BinOp, a, b| s.b.ins(InstKind::Bin { op, ty, a, b }, ty);
-        if t.is_float() {
-            let fop = match op {
-                BinaryOp::Add => BinOp::FAdd,
-                BinaryOp::Sub => BinOp::FSub,
-                BinaryOp::Mul => BinOp::FMul,
-                BinaryOp::Quo => BinOp::FDiv,
-                _ => unreachable!("checked float operator"),
-            };
-            return bin(self, fop, a, b);
-        }
-        let s = t.signed();
-        match op {
-            BinaryOp::Add => bin(self, BinOp::Add, a, b),
-            BinaryOp::Sub => bin(self, BinOp::Sub, a, b),
-            BinaryOp::Mul => bin(self, BinOp::Mul, a, b),
-            BinaryOp::Quo => bin(self, if s { BinOp::SDiv } else { BinOp::UDiv }, a, b),
-            BinaryOp::Mod => bin(self, if s { BinOp::SRem } else { BinOp::URem }, a, b),
-            BinaryOp::ModMod if !s => bin(self, BinOp::URem, a, b),
-            BinaryOp::ModMod => {
-                // r = a % b; r + (b if r != 0 && sign(r) != sign(b) else 0)
-                let r = bin(self, BinOp::SRem, a, b);
-                let zero = self.iconst(ty, 0);
-                let nz = self.b.ins(InstKind::Icmp { cc: IntCC::Ne, ty, a: r, b: zero }, Ty::I8);
-                let x = bin(self, BinOp::Xor, r, b);
-                let neg = self.b.ins(InstKind::Icmp { cc: IntCC::Slt, ty, a: x, b: zero }, Ty::I8);
-                let c = self.b.ins(InstKind::Bin { op: BinOp::And, ty: Ty::I8, a: nz, b: neg }, Ty::I8);
-                let cw = if ty == Ty::I8 { c } else { self.b.ins(InstKind::Cast { op: CastOp::Zext, from: Ty::I8, to: ty, a: c }, ty) };
-                let m = self.b.ins(InstKind::Un { op: UnOp::Neg, ty, a: cw }, ty);
-                let adj = bin(self, BinOp::And, b, m);
-                bin(self, BinOp::Add, r, adj)
-            }
-            BinaryOp::And => bin(self, BinOp::And, a, b),
-            BinaryOp::Or => bin(self, BinOp::Or, a, b),
-            BinaryOp::Xor => bin(self, BinOp::Xor, a, b),
-            BinaryOp::AndNot => {
-                let nb = if t.is_boolean() {
-                    let one = self.iconst(Ty::I8, 1);
-                    bin(self, BinOp::Xor, b, one)
-                } else {
-                    self.b.ins(InstKind::Un { op: UnOp::Not, ty, a: b }, ty)
-                };
-                bin(self, BinOp::And, a, nb)
-            }
-            BinaryOp::Shl => bin(self, BinOp::Shl, a, b),
-            BinaryOp::Shr => bin(self, if s { BinOp::AShr } else { BinOp::LShr }, a, b),
-            _ => unreachable!("not an arithmetic operator"),
-        }
-    }
-
-    fn convert(&mut self, from: TypeId, to: TypeId, v: ValueId) -> ValueId {
-        let (ft, tt) = (from.oir(), to.oir());
-        let cast = |s: &mut Self, op: CastOp| s.b.ins(InstKind::Cast { op, from: ft, to: tt, a: v }, tt);
-        match (from.is_float(), to.is_float()) {
-            (true, true) => match (ft, tt) {
-                (Ty::F32, Ty::F64) => cast(self, CastOp::FPromote),
-                (Ty::F64, Ty::F32) => cast(self, CastOp::FDemote),
-                _ => v,
-            },
-            (false, true) => cast(self, if from.signed() { CastOp::SIntToF } else { CastOp::UIntToF }),
-            (true, false) => cast(self, if to.signed() { CastOp::FToSInt } else { CastOp::FToUInt }),
-            (false, false) => {
-                if ft.bits() == tt.bits() {
-                    v
-                } else if ft.bits() > tt.bits() {
-                    cast(self, CastOp::Trunc)
-                } else if from.signed() {
-                    cast(self, CastOp::Sext)
-                } else {
-                    // Unsigned integers and booleans (0 or 1) zero-extend.
-                    cast(self, CastOp::Zext)
-                }
-            }
-        }
     }
 }

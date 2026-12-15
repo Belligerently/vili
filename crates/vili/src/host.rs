@@ -105,6 +105,10 @@ impl Host for LibcHost {
                 let s = mem.read_cstr(args[0].1).ok_or_else(|| Stop::Error("puts: argument is not a string constant".into()))?;
                 Ok(Some(sys::c_puts(&sys::cstring(s)) as u32 as Bits))
             }
+            "strlen" => {
+                let s = mem.read_cstr(args[0].1).ok_or_else(|| Stop::Error("strlen: argument is not a valid string".into()))?;
+                Ok(Some(s.len() as Bits))
+            }
             "putchar" => Ok(Some(sys::c_putchar(args[0].1 as u32 as i32) as u32 as Bits)),
             "exit" => Err(Stop::Exit(args[0].1 as u32 as i32)),
             // `fflush(NULL)` flushes every stream; the interpreter has no `FILE *` values.

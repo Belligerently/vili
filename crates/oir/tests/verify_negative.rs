@@ -52,6 +52,7 @@ fn base() -> Module {
         globals: vec![Global { name: "g".into(), ty: Ty::I64, init: 5 }],
         data: vec![Data { name: "fmt".into(), bytes: b"%lld\n\0".to_vec() }],
         statics: vec![],
+        sigs: vec![],
     }
 }
 
@@ -200,6 +201,14 @@ fn cases() -> Vec<(&'static str, Mutation, &'static str)> {
         ("duplicate data/function", |m| m.data[0].name = "main".into(), "duplicate symbol"),
         ("empty name", |m| m.globals[0].name = String::new(), "invalid symbol name"),
         ("NUL in name", |m| m.funcs[0].name = "f\0x".into(), "invalid symbol name"),
+        (
+            "pointer to thread-local static",
+            |m| {
+                let st = |name: &str, relocs, thread_local| Static { name: name.into(), size: 8, align: 8, init: vec![], relocs, thread_local };
+                m.statics = vec![st("tls", vec![], true), st("holder", vec![(0, AddrOf::Static(StaticId(0), 0))], false)];
+            },
+            "thread-local static",
+        ),
     ]
 }
 

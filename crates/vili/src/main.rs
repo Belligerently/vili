@@ -43,6 +43,9 @@ fn help() {
     println!("  --emit-oir PATH|-   write the verified OIR as text");
     println!("  --timings PATH      write per-phase timings as JSON");
     println!("  --keep-obj          keep the intermediate object file");
+    println!("  --runtime           compile with the official base:runtime (M4, in progress)");
+    println!("  --export-uses PATH  (check) write the name resolution as JSON, for comparison with");
+    println!("                      the official -export-semantics (difftest semantics)");
     println!("  --backends          list the code generators compiled into this binary");
     println!("  --version           print the version");
     println!("  -h, --help          print this help");
@@ -56,6 +59,10 @@ struct Opts {
     timings: Option<PathBuf>,
     keep_obj: bool,
     backend: String,
+    /// M4: load and compile the official `base:runtime` (runtime mode).
+    runtime: bool,
+    /// M4: `check --export-uses PATH`.
+    export_uses: Option<PathBuf>,
 }
 
 fn parse_args() -> Option<Opts> {
@@ -75,7 +82,17 @@ fn parse_args() -> Option<Opts> {
         }
         std::process::exit(0);
     }
-    let mut o = Opts { cmd, input: PathBuf::new(), output: None, emit_oir: None, timings: None, keep_obj: false, backend: DEFAULT_BACKEND.into() };
+    let mut o = Opts {
+        cmd,
+        input: PathBuf::new(),
+        output: None,
+        emit_oir: None,
+        timings: None,
+        keep_obj: false,
+        backend: DEFAULT_BACKEND.into(),
+        runtime: false,
+        export_uses: None,
+    };
     let mut input = None;
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -83,6 +100,8 @@ fn parse_args() -> Option<Opts> {
             "--emit-oir" => o.emit_oir = Some(args.next()?),
             "--timings" => o.timings = Some(args.next()?.into()),
             "--keep-obj" => o.keep_obj = true,
+            "--runtime" => o.runtime = true,
+            "--export-uses" => o.export_uses = Some(args.next()?.into()),
             "--backend" => o.backend = args.next()?,
             s if s.starts_with('-') => return None,
             s => input = Some(PathBuf::from(s)),
@@ -121,8 +140,22 @@ fn main() -> ExitCode {
 
 fn driver(startup_ns: u64, startup_instr: u64, wall: Instant) -> ExitCode {
     let Some(o) = parse_args() else { return usage() };
+    if let Some(path) = &o.export_uses {
+        if o.cmd != "check" {
+            return usage();
+        }
+        let r = vili::export_uses(&o.input, &vili::loader::LoadOptions::new(o.runtime))
+            .and_then(|json| std::fs::write(path, json).map_err(|e| format!("vili: cannot write {}: {e}", path.display())));
+        return match r {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(msg) => {
+                eprintln!("{msg}");
+                ExitCode::from(1)
+            }
+        };
+    }
     let mut t = Timer::new();
-    let fe = match vili::frontend(&o.input, &mut t) {
+    let fe = match vili::frontend_with(&o.input, &vili::loader::LoadOptions::new(o.runtime), &mut t) {
         Ok(fe) => fe,
         Err(msg) => {
             eprintln!("{msg}");

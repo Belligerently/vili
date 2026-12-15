@@ -1,0 +1,357 @@
+{
+ "lines": 7,
+ "build": {
+  "official -o:none": {
+   "instructions_median": 888968184,
+   "max_rss_median_bytes": 159514624,
+   "wall_median_s": 0.11,
+   "reps": [
+    {
+     "wall_s": 0.11,
+     "user_s": 0.16,
+     "sys_s": 0.05,
+     "max_rss_bytes": 159612928,
+     "peak_footprint_bytes": 132596456,
+     "instructions_retired": 888968184,
+     "cycles_elapsed": 390021634
+    },
+    {
+     "wall_s": 0.12,
+     "user_s": 0.15,
+     "sys_s": 0.05,
+     "max_rss_bytes": 159285248,
+     "peak_footprint_bytes": 132219624,
+     "instructions_retired": 881699634,
+     "cycles_elapsed": 373518461
+    },
+    {
+     "wall_s": 0.12,
+     "user_s": 0.15,
+     "sys_s": 0.05,
+     "max_rss_bytes": 159563776,
+     "peak_footprint_bytes": 132547304,
+     "instructions_retired": 892649320,
+     "cycles_elapsed": 392855287
+    },
+    {
+     "wall_s": 0.1,
+     "user_s": 0.15,
+     "sys_s": 0.05,
+     "max_rss_bytes": 159514624,
+     "peak_footprint_bytes": 132498152,
+     "instructions_retired": 890949934,
+     "cycles_elapsed": 397390376
+    },
+    {
+     "wall_s": 0.11,
+     "user_s": 0.16,
+     "sys_s": 0.05,
+     "max_rss_bytes": 159399936,
+     "peak_footprint_bytes": 132350696,
+     "instructions_retired": 887026784,
+     "cycles_elapsed": 391675234
+    }
+   ]
+  },
+  "official -o:minimal": {
+   "instructions_median": 851013478,
+   "max_rss_median_bytes": 160219136,
+   "wall_median_s": 0.13,
+   "reps": [
+    {
+     "wall_s": 0.11,
+     "user_s": 0.14,
+     "sys_s": 0.05,
+     "max_rss_bytes": 160219136,
+     "peak_footprint_bytes": 131859176,
+     "instructions_retired": 854629306,
+     "cycles_elapsed": 388824592
+    },
+    {
+     "wall_s": 0.14,
+     "user_s": 0.15,
+     "sys_s": 0.05,
+     "max_rss_bytes": 160022528,
+     "peak_footprint_bytes": 131662544,
+     "instructions_retired": 850603450,
+     "cycles_elapsed": 376910803
+    },
+    {
+     "wall_s": 0.13,
+     "user_s": 0.15,
+     "sys_s": 0.05,
+     "max_rss_bytes": 160055296,
+     "peak_footprint_bytes": 131711720,
+     "instructions_retired": 866379707,
+     "cycles_elapsed": 397243583
+    },
+    {
+     "wall_s": 0.13,
+     "user_s": 0.16,
+     "sys_s": 0.05,
+     "max_rss_bytes": 160595968,
+     "peak_footprint_bytes": 132252392,
+     "instructions_retired": 851013478,
+     "cycles_elapsed": 391825088
+    },
+    {
+     "wall_s": 0.13,
+     "user_s": 0.15,
+     "sys_s": 0.05,
+     "max_rss_bytes": 160563200,
+     "peak_footprint_bytes": 132252416,
+     "instructions_retired": 849867695,
+     "cycles_elapsed": 381717717
+    }
+   ]
+  },
+  "vili native": {
+   "instructions_median": 100825644,
+   "max_rss_median_bytes": 40353792,
+   "wall_median_s": 0.06,
+   "reps": [
+    {
+     "wall_s": 0.06,
+     "user_s": 0.04,
+     "sys_s": 0.02,
+     "max_rss_bytes": 40189952,
+     "peak_footprint_bytes": 8585672,
+     "instructions_retired": 103312143,
+     "cycles_elapsed": 36477226
+    },
+    {
+     "wall_s": 0.05,
+     "user_s": 0.04,
+     "sys_s": 0.01,
+     "max_rss_bytes": 40353792,
+     "peak_footprint_bytes": 8749512,
+     "instructions_retired": 100314016,
+     "cycles_elapsed": 36691273
+    },
+    {
+     "wall_s": 0.06,
+     "user_s": 0.04,
+     "sys_s": 0.02,
+     "max_rss_bytes": 40435712,
+     "peak_footprint_bytes": 8651208,
+     "instructions_retired": 98888209,
+     "cycles_elapsed": 33814409
+    },
+    {
+     "wall_s": 0.06,
+     "user_s": 0.04,
+     "sys_s": 0.02,
+     "max_rss_bytes": 40304640,
+     "peak_footprint_bytes": 9912800,
+     "instructions_retired": 100825644,
+     "cycles_elapsed": 39465455
+    },
+    {
+     "wall_s": 0.06,
+     "user_s": 0.04,
+     "sys_s": 0.02,
+     "max_rss_bytes": 40583168,
+     "peak_footprint_bytes": 8651232,
+     "instructions_retired": 100846451,
+     "cycles_elapsed": 37944818
+    }
+   ]
+  },
+  "vili native-baseline": {
+   "instructions_median": 101984342,
+   "max_rss_median_bytes": 40271872,
+   "wall_median_s": 0.06,
+   "reps": [
+    {
+     "wall_s": 0.06,
+     "user_s": 0.03,
+     "sys_s": 0.01,
+     "max_rss_bytes": 40173568,
+     "peak_footprint_bytes": 8634824,
+     "instructions_retired": 101513882,
+     "cycles_elapsed": 35264298
+    },
+    {
+     "wall_s": 0.07,
+     "user_s": 0.04,
+     "sys_s": 0.02,
+     "max_rss_bytes": 40288256,
+     "peak_footprint_bytes": 8831432,
+     "instructions_retired": 102157668,
+     "cycles_elapsed": 35508919
+    },
+    {
+     "wall_s": 0.09,
+     "user_s": 0.04,
+     "sys_s": 0.02,
+     "max_rss_bytes": 40189952,
+     "peak_footprint_bytes": 9028064,
+     "instructions_retired": 101752951,
+     "cycles_elapsed": 37032403
+    },
+    {
+     "wall_s": 0.05,
+     "user_s": 0.04,
+     "sys_s": 0.02,
+     "max_rss_bytes": 40271872,
+     "peak_footprint_bytes": 9634248,
+     "instructions_retired": 101984342,
+     "cycles_elapsed": 36601187
+    },
+    {
+     "wall_s": 0.06,
+     "user_s": 0.05,
+     "sys_s": 0.02,
+     "max_rss_bytes": 40468480,
+     "peak_footprint_bytes": 8815072,
+     "instructions_retired": 102371903,
+     "cycles_elapsed": 37998679
+    }
+   ]
+  },
+  "vili cranelift": {
+   "instructions_median": 173295641,
+   "max_rss_median_bytes": 40124416,
+   "wall_median_s": 0.07,
+   "reps": [
+    {
+     "wall_s": 0.07,
+     "user_s": 0.05,
+     "sys_s": 0.02,
+     "max_rss_bytes": 40042496,
+     "peak_footprint_bytes": 10338784,
+     "instructions_retired": 173295641,
+     "cycles_elapsed": 67555549
+    },
+    {
+     "wall_s": 0.07,
+     "user_s": 0.05,
+     "sys_s": 0.02,
+     "max_rss_bytes": 39878656,
+     "peak_footprint_bytes": 9798112,
+     "instructions_retired": 176093929,
+     "cycles_elapsed": 69461823
+    },
+    {
+     "wall_s": 0.1,
+     "user_s": 0.06,
+     "sys_s": 0.02,
+     "max_rss_bytes": 40124416,
+     "peak_footprint_bytes": 10568184,
+     "instructions_retired": 174704178,
+     "cycles_elapsed": 76227655
+    },
+    {
+     "wall_s": 0.07,
+     "user_s": 0.05,
+     "sys_s": 0.02,
+     "max_rss_bytes": 40386560,
+     "peak_footprint_bytes": 9535968,
+     "instructions_retired": 172899614,
+     "cycles_elapsed": 56822802
+    },
+    {
+     "wall_s": 0.07,
+     "user_s": 0.05,
+     "sys_s": 0.02,
+     "max_rss_bytes": 40189952,
+     "peak_footprint_bytes": 9503200,
+     "instructions_retired": 171684400,
+     "cycles_elapsed": 55628640
+    }
+   ]
+  }
+ },
+ "sizes": {
+  "official -o:none": {
+   "exe_bytes": 92224,
+   "text_bytes": 30964
+  },
+  "official -o:minimal": {
+   "exe_bytes": 75664,
+   "text_bytes": 21676
+  },
+  "vili native": {
+   "exe_bytes": 89016,
+   "text_bytes": 38872
+  },
+  "vili native-baseline": {
+   "exe_bytes": 155088,
+   "text_bytes": 99176
+  },
+  "vili cranelift": {
+   "exe_bytes": 88992,
+   "text_bytes": 33996
+  }
+ },
+ "vili_phases": {
+  "native": {
+   "startup": {
+    "ms": 3.92325,
+    "instructions": 18630526
+   },
+   "parse": {
+    "ms": 5.211667,
+    "instructions": 50058730
+   },
+   "check": {
+    "ms": 1.6445,
+    "instructions": 12601723
+   },
+   "lower": {
+    "ms": 0.645625,
+    "instructions": 6392585
+   },
+   "verify": {
+    "ms": 0.102542,
+    "instructions": 808774
+   },
+   "codegen": {
+    "ms": 1.211917,
+    "instructions": 8397835
+   },
+   "write_object": {
+    "ms": 0.189583,
+    "instructions": 766958
+   },
+   "link": {
+    "ms": 41.771458,
+    "instructions": 1340626
+   }
+  },
+  "cranelift": {
+   "startup": {
+    "ms": 3.756333,
+    "instructions": 18969843
+   },
+   "parse": {
+    "ms": 6.495708,
+    "instructions": 50494808
+   },
+   "check": {
+    "ms": 1.426,
+    "instructions": 12454765
+   },
+   "lower": {
+    "ms": 0.651458,
+    "instructions": 6411785
+   },
+   "verify": {
+    "ms": 0.104042,
+    "instructions": 810988
+   },
+   "codegen": {
+    "ms": 7.891958,
+    "instructions": 81483091
+   },
+   "write_object": {
+    "ms": 0.172417,
+    "instructions": 772489
+   },
+   "link": {
+    "ms": 42.3015,
+    "instructions": 1315959
+   }
+  }
+ }
+}

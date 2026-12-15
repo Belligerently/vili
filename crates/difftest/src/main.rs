@@ -79,12 +79,23 @@ pub struct Behaviour {
 }
 
 pub fn run_exe(exe: &Path, args: &[&str]) -> Behaviour {
+    run_exe_full(exe, args).0
+}
+
+/// [`run_exe`] plus the standard error output.
+pub fn run_exe_full(exe: &Path, args: &[&str]) -> (Behaviour, Vec<u8>) {
     let mut child =
         Command::new(exe).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap_or_else(|e| panic!("spawn {}: {e}", exe.display()));
     let mut out = child.stdout.take().unwrap();
+    let mut err = child.stderr.take().unwrap();
     let reader = std::thread::spawn(move || {
         let mut v = Vec::new();
         std::io::Read::read_to_end(&mut out, &mut v).ok();
+        v
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        std::io::Read::read_to_end(&mut err, &mut v).ok();
         v
     });
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -103,7 +114,7 @@ pub fn run_exe(exe: &Path, args: &[&str]) -> Behaviour {
         }
         std::thread::sleep(Duration::from_millis(2));
     };
-    Behaviour { stdout: reader.join().unwrap(), status }
+    (Behaviour { stdout: reader.join().unwrap(), status }, err_reader.join().unwrap())
 }
 
 pub fn fnv(bytes: &[u8]) -> u64 {
@@ -329,6 +340,41 @@ fn corpus(env: &Env, filter: &str) -> bool {
     );
     report("unsupported (refused, never miscompiled)", &t, &mut summary);
 
+    // M4: programs using the official `base:runtime` (vili `--runtime`). Standard output,
+    // standard error and exit status must match; the interpreter is not used, since it
+    // cannot call the foreign procedures the runtime writes output with.
+    let rt = files(&base.join("runtime"), "odin", filter);
+    let t = parallel(
+        &rt,
+        |p| p.file_name().unwrap().to_string_lossy().into(),
+        |p| {
+            let name = p.file_stem().unwrap().to_string_lossy().to_string();
+            let ref_exe = official_build(env, p, b"runtime").map_err(|e| format!("official build failed: {e}"))?;
+            let expect = run_exe_full(&ref_exe, &[]);
+            let mut errs = Vec::new();
+            for backend in &env.backends {
+                let exe = env.work.join("out").join(format!("rt_{name}.{backend}"));
+                let b = vili(env, &["build", p.to_str().unwrap(), "--runtime", "-o", exe.to_str().unwrap(), "--backend", backend]);
+                if !b.status.success() {
+                    errs.push(format!("vili build ({backend}) failed: {}", String::from_utf8_lossy(&b.stderr).trim()));
+                    continue;
+                }
+                let got = run_exe_full(&exe, &[]);
+                if got != expect {
+                    errs.push(format!(
+                        "{backend} differs\n  official: {} stderr {:?}\n  {backend}: {} stderr {:?}",
+                        show(&expect.0),
+                        String::from_utf8_lossy(&expect.1),
+                        show(&got.0),
+                        String::from_utf8_lossy(&got.1)
+                    ));
+                }
+            }
+            if errs.is_empty() { Ok(()) } else { Err(errs.join("\n")) }
+        },
+    );
+    report("runtime (official vs each vili backend with base:runtime: stdout, stderr, status)", &t, &mut summary);
+
     // Packages (M3B minimal multi-file support): each directory is one package.
     let mut pkgs: Vec<PathBuf> =
         std::fs::read_dir(base.join("package")).map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_dir()).collect()).unwrap_or_default();
@@ -386,11 +432,73 @@ fn corpus(env: &Env, filter: &str) -> bool {
     fails == 0
 }
 
+/// `difftest parse-files FILE...`: parse every file with Vili's parser (no checking) and
+/// print `ok` or the first diagnostic with its line and column.
+/// `load-program PATH [--runtime]`: load a program and list its packages and files.
+fn load_program(args: &[String]) -> bool {
+    let runtime = args.iter().any(|a| a == "--runtime");
+    let Some(path) = args.iter().find(|a| !a.starts_with("--")) else {
+        println!("usage: difftest load-program PATH [--runtime]");
+        return false;
+    };
+    match vili::loader::load(std::path::Path::new(path), &vili::loader::LoadOptions::new(runtime)) {
+        Ok(p) => {
+            for (i, pk) in p.packages.iter().enumerate() {
+                let decl = &p.ast.packages[i];
+                println!("package {i} {} ({:?}) {}", p.ast.name(&decl.name), pk.kind, pk.dir.display());
+                for &f in &decl.files {
+                    let (path, _, _) = p.source.locate(p.ast.file_starts[f as usize]);
+                    println!("  {}", path);
+                }
+            }
+            println!("== {} packages, {} files, {} declarations, {} bytes", p.packages.len(), p.ast.file_starts.len(), p.ast.decls.len(), p.source.text.len());
+            true
+        }
+        Err(e) => {
+            println!("{e}");
+            false
+        }
+    }
+}
+
+fn parse_files(files: &[String]) -> bool {
+    let mut fails = 0;
+    for f in files {
+        let text = match std::fs::read_to_string(f) {
+            Ok(t) => t,
+            Err(e) => {
+                println!("{f}: cannot read: {e}");
+                fails += 1;
+                continue;
+            }
+        };
+        match vili::parser::parse_file(&text) {
+            Ok(_) => println!("ok   {f}"),
+            Err(d) => {
+                let pre = &text[..(d.span.lo as usize).min(text.len())];
+                let line = pre.matches('\n').count() + 1;
+                let col = pre.len() - pre.rfind('\n').map_or(0, |i| i + 1) + 1;
+                println!("FAIL {f}({line}:{col}) [{:?}] {}", d.cat, d.msg);
+                fails += 1;
+            }
+        }
+    }
+    println!("== parse-files: {} ok, {fails} failed", files.len() - fails);
+    fails == 0
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // In-process frontend measurement needs neither the vili binary nor the official compiler.
     if args.first().map(String::as_str) == Some("frontend") {
         std::process::exit(if frontbench::run(&args[1..]) { 0 } else { 1 });
+    }
+    // Parser coverage (M4): parse each file on its own and report the first error, if any.
+    if args.first().map(String::as_str) == Some("parse-files") {
+        std::process::exit(if parse_files(&args[1..]) { 0 } else { 1 });
+    }
+    if args.first().map(String::as_str) == Some("load-program") {
+        std::process::exit(if load_program(&args[1..]) { 0 } else { 1 });
     }
     let env = Env::new();
     let ok = match args.first().map(String::as_str) {

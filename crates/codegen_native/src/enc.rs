@@ -227,6 +227,24 @@ pub fn cmp_reg(sz: Sz, rn: X, rm: X) -> R {
 pub fn neg(sz: Sz, rd: X, rm: X) -> R {
     sub_reg(sz, rd, X::Zr, rm, Shift::Lsl, 0)
 }
+/// Data-processing (1 source): `clz`, `rbit`, `rev`, `rev16` (M4).
+fn dp1(base: u32, sz: Sz, rd: X, rn: X) -> R {
+    Ok(base | sf(sz) | zr(rn)? << 5 | zr(rd)?)
+}
+pub fn clz(sz: Sz, rd: X, rn: X) -> R {
+    dp1(0x5ac0_1000, sz, rd, rn)
+}
+pub fn rbit(sz: Sz, rd: X, rn: X) -> R {
+    dp1(0x5ac0_0000, sz, rd, rn)
+}
+/// Reverse the bytes of the whole register.
+pub fn rev(sz: Sz, rd: X, rn: X) -> R {
+    dp1(if sz == Sz::X { 0x5ac0_0c00 } else { 0x5ac0_0800 }, sz, rd, rn)
+}
+/// Reverse the bytes of each halfword.
+pub fn rev16(sz: Sz, rd: X, rn: X) -> R {
+    dp1(0x5ac0_0400, sz, rd, rn)
+}
 
 /// Logical (shifted register) operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -620,6 +638,9 @@ pub fn fmov_reg(f: Fsz, vd: V, vn: V) -> R {
 pub fn fneg(f: Fsz, vd: V, vn: V) -> R {
     Ok(0x1e21_4000 | ft(f) | vr(vn)? << 5 | vr(vd)?)
 }
+pub fn fsqrt(f: Fsz, vd: V, vn: V) -> R {
+    Ok(0x1e21_c000 | ft(f) | vr(vn)? << 5 | vr(vd)?)
+}
 /// `fcvt` between single and double (`from` -> the other width).
 pub fn fcvt(from: Fsz, vd: V, vn: V) -> R {
     let base = match from {
@@ -752,6 +773,18 @@ mod tests {
             (fmov_imm(Fsz::D, V(0), 1.0), 0x1e6e1000),                         // fmov d0, #1.0
             (logic_imm(Logic::And, Sz::W, X0, X1, 0xff), 0x12001c20),          // and w0, w1, #0xff
             (logic_imm(Logic::Orr, Sz::X, X0, X::Zr, 0x5555_5555_5555_5555), 0xb200f3e0), // orr x0, xzr, #0x5555...
+            // M4
+            (clz(Sz::W, X0, X1), 0x5ac01020),
+            (clz(Sz::X, X0, X1), 0xdac01020),
+            (rbit(Sz::W, X0, X1), 0x5ac00020),
+            (rbit(Sz::X, X0, X1), 0xdac00020),
+            (rev(Sz::W, X0, X1), 0x5ac00820),
+            (rev(Sz::X, X0, X1), 0xdac00c20),
+            (rev16(Sz::W, X0, X1), 0x5ac00420),
+            (fsqrt(Fsz::S, V(0), V(1)), 0x1e21c020),
+            (fsqrt(Fsz::D, V(0), V(1)), 0x1e61c020),
+            (blr(X::R(16)), 0xd63f0200),
+            (ls_uimm(Ls::Ldr(Mem::X), Rt::X(X0), X0, 0), 0xf9400000), // ldr x0, [x0] (GOT load, before relocation)
         ];
         for (i, (got, want)) in cases.into_iter().enumerate() {
             if want == 0 {

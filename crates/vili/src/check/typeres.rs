@@ -2,20 +2,21 @@
 //! declarations, and the struct / union / enum / bit_set literals (M3B).
 //!
 //! Rules follow the official compiler (dev-2026-12, `check_type.cpp`, `check_decl.cpp`
-//! `check_type_decl`): a declaration whose value is a `struct`/`union`/`enum`/`bit_set`
-//! literal or a `distinct` type creates a new named type; any other type expression
-//! declares an alias. A named type exists before its body is resolved, so bodies may refer
+//! `check_type_decl`, `is_type_distinct`): a declaration whose value is a
+//! `struct`/`union`/`enum`/`bit_field` literal, a procedure type or a `distinct` type
+//! creates a new named type; any other type expression (`bit_set` included) declares an
+//! alias (M4: `bit_set` and procedure types corrected, found by the `-export-semantics`
+//! comparison). A named type exists before its body is resolved, so bodies may refer
 //! to it through pointers, slices and multi-pointers; by-value cycles are rejected once
 //! every declaration is resolved (`check_layouts`).
 
 use super::*;
-use crate::types::table::CallConv as TCallConv;
 use crate::types::{EnumType, Field, LayoutError, StructType, TypeKind, UnionType};
 
 impl<'a> Checker<'a> {
     pub(super) fn resolve_type(&mut self, e: &Expr) -> PResult<TypeId> {
         let t = self.type_expr(e)?;
-        self.out.types[e.id.index()] = t;
+        self.out.set_ty(e.id, t);
         Ok(t)
     }
 
@@ -56,9 +57,52 @@ impl<'a> Checker<'a> {
                 let t = self.resolve_type(self.ex(elem))?;
                 Ok(self.out.tt.array(n, t))
             }
+            ExprKind::TypeidType(None) => Ok(TypeId::TYPEID),
+            ExprKind::DynArrayType(x) => {
+                let t = self.resolve_type(self.ex(x))?;
+                Ok(self.out.tt.intern(TypeKind::DynArray(t)))
+            }
+            ExprKind::MapType { key, value } => {
+                let k = self.resolve_type(self.ex(key))?;
+                let v = self.resolve_type(self.ex(value))?;
+                Ok(self.out.tt.intern(TypeKind::Map { key: k, value: v }))
+            }
+            ExprKind::TypeDirective { name, arg: Some(n), ty } if self.nm(&name) == "simd" => {
+                let n = self.const_count(self.ex(n), "#simd length")?;
+                let t = self.resolve_type(self.ex(ty))?;
+                Ok(self.out.tt.intern(TypeKind::Simd { len: n, elem: t }))
+            }
+            // `#simd[N]T` (the directive applied to an array type).
+            ExprKind::TypeDirective { name, arg: None, ty } if self.nm(&name) == "simd" => match self.ex(ty).kind {
+                ExprKind::ArrayType { len: Some(len), elem } => {
+                    let n = self.const_count(self.ex(len), "#simd length")?;
+                    let t = self.resolve_type(self.ex(elem))?;
+                    Ok(self.out.tt.intern(TypeKind::Simd { len: n, elem: t }))
+                }
+                _ => err(at(e.span), Category::TypeMismatch, "#simd requires an array type"),
+            },
+            ExprKind::TypeDirective { name, .. } if self.nm(&name) != "type" => {
+                err(at(e.span), Category::Unsupported, format!("'#{}' types are not supported by Vili yet", self.nm(&name)))
+            }
             ExprKind::TypeLit(i) => self.type_lit(i, None),
+            // `$T` in an instance's signature: its binding.
+            ExprKind::PolyType { name, .. } => match self.lookup(name.sym).map(|s| &self.out.syms[s].kind) {
+                Some(SymKind::TypeName(t)) => Ok(*t),
+                _ => err(at(e.span), Category::Unsupported, format!("'{}' is not supported by Vili (M1 subset)", self.text(e))),
+            },
+            ExprKind::Proc(i) => self.proc_type(&self.file.procs[i as usize]),
+            ExprKind::TypeDirective { name, arg: None, ty } if self.nm(&name) == "type" => self.resolve_type(self.ex(ty)),
             ExprKind::DistinctType(_) => err(at(e.span), Category::InvalidOp, "'distinct' is only allowed in a type declaration"),
-            ExprKind::Selector { .. } => err(at(e.span), Category::Unsupported, "package-qualified types are not supported by Vili yet"),
+            ExprKind::Selector { x, name } => match self.package_selector(self.ex(x), &name)? {
+                Some(s) => {
+                    self.out.set_ident(e.id, s);
+                    match self.out.syms[s].kind {
+                        SymKind::TypeName(t) => Ok(t),
+                        _ => err(at(e.span), Category::TypeMismatch, format!("'{}' is not a type", self.text(e))),
+                    }
+                }
+                None => err(at(e.span), Category::TypeMismatch, format!("'{}' is not a type", self.text(e))),
+            },
             _ => {
                 // Not a type expression: check it as a value for the diagnostic.
                 let op = self.expr(e, None)?;
@@ -106,10 +150,13 @@ impl<'a> Checker<'a> {
             _ => (false, value),
         };
         let lit = match inner.kind {
-            ExprKind::TypeLit(i) => Some(i),
+            // A `bit_set` literal is an alias unless `distinct`.
+            ExprKind::TypeLit(i) if distinct || !matches!(self.file.type_lits[i as usize], TypeLit::BitSet { .. }) => Some(i),
             _ => None,
         };
+        let proc_type = matches!(inner.kind, ExprKind::Proc(i) if self.file.procs[i as usize].is_type);
         let tname = self.nm(name).to_string();
+        let canon = self.canonical_entity_name(&tname);
         let named = match lit {
             Some(i) => {
                 let core = match &self.file.type_lits[i as usize] {
@@ -117,15 +164,16 @@ impl<'a> Checker<'a> {
                     TypeLit::Union { .. } => Core::Union,
                     TypeLit::Enum { .. } => Core::Enum,
                     TypeLit::BitSet { .. } => Core::BitSet,
+                    TypeLit::BitField { .. } => return err(at(inner.span), Category::Unsupported, "'bit_field' types are not supported by Vili (M1 subset)"),
                 };
                 let named = self.out.tt.declare_named(&tname, core, distinct);
                 self.out.syms[s].kind = SymKind::TypeName(named);
                 let base = self.type_lit(i, Some(named))?;
-                self.out.types[inner.id.index()] = named;
+                self.out.set_ty(inner.id, named);
                 self.out.tt.set_base(named, base);
                 named
             }
-            None if distinct => {
+            None if distinct || proc_type => {
                 let base = self.resolve_type(inner)?;
                 if base.is_untyped() || base == TypeId::INVALID {
                     return err(at(inner.span), Category::TypeMismatch, format!("Invalid distinct base type '{}'", self.tname(base)));
@@ -137,9 +185,32 @@ impl<'a> Checker<'a> {
             }
             None => return Ok(false),
         };
-        self.out.types[value.id.index()] = named;
+        self.out.set_ty(value.id, named);
+        self.out.tt.canon.insert(named, canon.into());
+        let pkg = self.nm(&self.file.packages.get(self.cur_pkg).map_or(self.file.package, |p| p.name)).into();
+        self.out.named_decls.insert(named, super::typeinfo::NamedDecl { pkg, lo: name.span.lo, procedure: self.cur_proc_name().into() });
         self.named_types.push((named, name.span));
         Ok(true)
+    }
+
+    /// Upstream `write_canonical_entity_name` for a type declared here: `pkg::Name` at
+    /// package scope, `pkg::proc::Name::$N` in a procedure body, N being one more than the
+    /// file offset of the innermost enclosing block's brace.
+    pub(super) fn canonical_entity_name(&self, name: &str) -> String {
+        let pkg = self.nm(&self.file.packages.get(self.cur_pkg).map_or(self.file.package, |p| p.name)).to_string();
+        match self.cur_proc {
+            Some(pid) => {
+                let proc_name = &self.out.procs[pid].name;
+                match self.scope_lo.last() {
+                    Some(&lo) => {
+                        let start = self.file.file_starts.get(self.file.file_of(lo)).copied().unwrap_or(0);
+                        format!("{pkg}::{proc_name}::{name}::${}", 1 + lo - start)
+                    }
+                    None => format!("{pkg}::{proc_name}::{name}"),
+                }
+            }
+            None => format!("{pkg}::{name}"),
+        }
     }
 
     /// Every named type must have a finite layout (no by-value cycles).
@@ -198,9 +269,19 @@ impl<'a> Checker<'a> {
     pub(super) fn type_lit(&mut self, i: u32, named: Option<TypeId>) -> PResult<TypeId> {
         let file = self.file;
         match &file.type_lits[i as usize] {
-            TypeLit::Struct { fields, packed, raw_union, align } => {
+            TypeLit::Struct { fields, packed, raw_union, align, params, where_clauses, directives } => {
+                if let Some(p) = params.first() {
+                    return err(at(p.name.span), Category::Unsupported, "polymorphic structs are not supported by Vili (M1 subset)");
+                }
+                if let Some(&w) = where_clauses.first() {
+                    return err(at(self.ex(w).span), Category::Unsupported, "'where' clauses are not supported by Vili (M1 subset)");
+                }
+                if let Some((n, _)) = directives.first() {
+                    return err(at(n.span), Category::Unsupported, format!("struct directive #{} is not supported by Vili (M1 subset)", self.nm(n)));
+                }
+
                 if *packed && *raw_union {
-                    let first = fields.first().map_or(Span::default(), |f| f.0[0].span);
+                    let first = fields.first().map_or(Span::default(), |f| f.names[0].span);
                     return err(at(first), Category::InvalidOp, "'#raw_union' cannot also be '#packed'");
                 }
                 if let (true, Some(a)) = (*packed, align) {
@@ -210,10 +291,15 @@ impl<'a> Checker<'a> {
                 let align = self.record_align(*align)?;
                 let mut out: Vec<Field> = Vec::new();
                 let mut seen: Vec<Sym> = Vec::new();
-                for (names, ty) in fields {
+                for StructField { names, ty, using, tag } in fields {
+                    let tag: Option<Box<str>> = tag.map(|l| String::from_utf8_lossy(self.file.lit(l)).into());
                     let t = self.resolve_type(self.ex(*ty))?;
                     if t.is_untyped() || t == TypeId::INVALID {
                         return err(at(self.ex(*ty).span), Category::TypeMismatch, "Invalid field type");
+                    }
+                    if *using && t.core() != Core::Struct {
+                        // Upstream also allows `using` on pointers to structs.
+                        return err(at(names[0].span), Category::Unsupported, "'using' fields of a type other than a struct are not supported by Vili yet");
                     }
                     for n in names {
                         let fname = self.field_name(n);
@@ -221,13 +307,23 @@ impl<'a> Checker<'a> {
                             return err(at(n.span), Category::Redeclared, format!("'{}' is already declared in this struct", self.nm(n)));
                         }
                         seen.push(fname);
-                        out.push(Field { name: fname, ty: t });
+                        out.push(Field { name: fname, ty: t, using: *using, tag: tag.clone() });
                     }
                 }
                 let st = StructType { fields: out.into(), packed: *packed, raw_union: *raw_union, align, ..Default::default() };
                 Ok(self.out.tt.intern(TypeKind::Struct(st)))
             }
-            TypeLit::Union { variants, no_nil, shared_nil, align } => {
+            TypeLit::BitField { .. } => err(at(Span::default()), Category::Unsupported, "'bit_field' types are not supported by Vili (M1 subset)"),
+            TypeLit::Union { variants, no_nil, shared_nil, align, params, where_clauses, directives } => {
+                if let Some(p) = params.first() {
+                    return err(at(p.name.span), Category::Unsupported, "polymorphic unions are not supported by Vili (M1 subset)");
+                }
+                if let Some(&w) = where_clauses.first() {
+                    return err(at(self.ex(w).span), Category::Unsupported, "'where' clauses are not supported by Vili (M1 subset)");
+                }
+                if let Some((n, _)) = directives.first() {
+                    return err(at(n.span), Category::Unsupported, format!("union directive #{} is not supported by Vili (M1 subset)", self.nm(n)));
+                }
                 let align = self.record_align(*align)?;
                 if *no_nil && *shared_nil {
                     return err(
@@ -272,6 +368,9 @@ impl<'a> Checker<'a> {
                         let t = self.resolve_type(be)?;
                         if !t.is_integer() || t.is_untyped() {
                             return err(at(be.span), Category::TypeMismatch, format!("Base type for enumeration must be an integer, got '{}'", self.tname(t)));
+                        }
+                        if is_wide(t) {
+                            return no_wide(be.span, "an enum backed");
                         }
                         t
                     }
@@ -375,6 +474,9 @@ impl<'a> Checker<'a> {
                                 format!("Expected an underlying integer or array of integers for the bit set, got {}", self.tname(t)),
                             );
                         }
+                        if is_wide(t) {
+                            return no_wide(ue.span, "a bit_set backed");
+                        }
                         let bits = t.int_ty().unwrap().bits() as i128;
                         let is_enum = elem.is_some();
                         if lo < 0 {
@@ -432,12 +534,5 @@ impl<'a> Checker<'a> {
         let lo = e.fields.iter().map(|f| f.1).min().unwrap_or(0);
         let hi = e.fields.iter().map(|f| f.1).max().unwrap_or(0);
         Ok((lo, hi))
-    }
-
-    /// The procedure type of a signature (unused by M3B lowering; kept for diagnostics).
-    #[allow(dead_code)]
-    pub(super) fn proc_type(&mut self, params: &[TypeId], results: &[TypeId], cc: Cc) -> TypeId {
-        let cc = if cc == Cc::C { TCallConv::C } else { TCallConv::Odin };
-        self.out.tt.intern(TypeKind::Proc(crate::types::ProcSig { params: params.into(), results: results.into(), cc, variadic: false }))
     }
 }

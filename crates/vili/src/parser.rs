@@ -17,19 +17,49 @@ pub fn parse_file(src: &str) -> PResult<File> {
 /// Parse a package whose files are concatenated in `src`; `file_starts[i]` is the offset
 /// where file `i` begins (each file starts with its own `package` clause).
 pub fn parse_package(src: &str, file_starts: &[u32]) -> PResult<File> {
-    let toks = lexer::tokenize(src)?;
+    let mut f = File::default();
+    parse_into(&mut f, src, file_starts)?;
+    Ok(f)
+}
+
+/// Parse one more package into the program arena `f` (M4). `src` is the whole program
+/// text so far; the package's files are concatenated at its end, starting at the
+/// offsets `file_starts` (spans stay offsets into the whole text). Returns the new
+/// package's index in `f.packages`.
+pub fn parse_into(f: &mut File, src: &str, file_starts: &[u32]) -> PResult<usize> {
+    let base = file_starts[0];
+    let shift = |mut d: Diag| {
+        d.span.lo += base;
+        d.span.hi += base;
+        d
+    };
+    let mut toks = lexer::tokenize(&src[base as usize..]).map_err(shift)?;
+    for t in &mut toks {
+        t.span.lo += base;
+        t.span.hi += base;
+    }
     // Arena capacities from the token count (measured on the synthetic workloads: about
     // 0.45 expressions and 0.1 statements per token), so the arenas rarely reallocate.
     let n = toks.len();
-    let f = File { exprs: Vec::with_capacity(n / 2), stmts: Vec::with_capacity(n / 8), expr_lists: Vec::with_capacity(n / 16), ..File::default() };
+    let mut f_owned = std::mem::take(f);
+    f_owned.exprs.reserve(n / 2);
+    f_owned.stmts.reserve(n / 8);
+    f_owned.expr_lists.reserve(n / 16);
+    let pkg = f_owned.packages.len();
+    f_owned.packages.push(PackageDecl::default());
+    let mut heights = vec![0; f_owned.exprs.len()];
+    heights.reserve(n / 2);
     let mut p = Parser {
         src,
         toks,
         p: 0,
         level: 0,
         depth: 0,
-        heights: Vec::with_capacity(n / 2),
-        f,
+        heights,
+        f: f_owned,
+        pkg_files: file_starts.to_vec(),
+        pkg: pkg as u32,
+        cur_file: 0,
         s_exprs: Vec::new(),
         s_stmts: Vec::new(),
         s_names: Vec::new(),
@@ -37,9 +67,9 @@ pub fn parse_package(src: &str, file_starts: &[u32]) -> PResult<File> {
         s_items: Vec::new(),
         no_compound: None,
     };
-    p.f.file_starts = file_starts.to_vec();
-    p.file()?;
-    Ok(p.f)
+    let r = p.file();
+    *f = p.f;
+    r.map(|()| pkg)
 }
 
 struct Parser<'s> {
@@ -48,6 +78,12 @@ struct Parser<'s> {
     p: usize,
     /// The file being built (arenas, list buffers, interner).
     f: File,
+    /// Start offsets of the files of the package being parsed.
+    pkg_files: Vec<u32>,
+    /// Index of that package in `f.packages`.
+    pkg: u32,
+    /// Index of the file being parsed in `f.file_starts`.
+    cur_file: u32,
     /// Scratch stacks for lists under construction: a list's items are pushed above a mark
     /// and moved into the file's shared buffer when the list is complete (nested lists are
     /// completed first, so they never interleave).
@@ -209,34 +245,75 @@ impl<'s> Parser<'s> {
         }
     }
 
-    fn file(&mut self) -> PResult<()> {
-        while self.kind() == Tok::Semicolon {
-            self.advance();
+    /// `#+name rest-of-line` tags before a file's package clause.
+    fn file_tags(&mut self) -> PResult<Vec<FileTag>> {
+        let mut tags = Vec::new();
+        loop {
+            while self.kind() == Tok::Semicolon {
+                self.advance();
+            }
+            let t = self.cur();
+            if !(t.kind == Tok::Hash && self.peek(1).kind == Tok::Add && self.peek(1).span.lo == t.span.hi) {
+                return Ok(tags);
+            }
+            let start = t.span.lo as usize;
+            let line_end = self.src[start..].find('\n').map_or(self.src.len(), |i| start + i);
+            let mut text = &self.src[start + 2..line_end];
+            if let Some(i) = text.find("//") {
+                text = &text[..i];
+            }
+            let text = text.trim();
+            let (name, value) = match text.find(|c: char| c.is_whitespace()) {
+                Some(i) => (&text[..i], text[i..].trim()),
+                None => (text, ""),
+            };
+            if name.is_empty() {
+                return self.syntax(t.span, "Expected a file tag name after '#+'");
+            }
+            tags.push(FileTag { name: name.to_string(), value: value.to_string(), span: Span::new(start, line_end) });
+            while self.kind() != Tok::Eof && (self.cur().span.lo as usize) < line_end {
+                self.p += 1;
+            }
         }
-        if self.kind() == Tok::Hash {
-            return self.unsupported(self.cur().span, "file tags (#+...)");
-        }
+    }
+
+    /// Begin source file `k` of the package: its tags and package clause.
+    fn file_header(&mut self, k: usize) -> PResult<()> {
+        self.cur_file = self.f.file_starts.len() as u32;
+        self.f.file_starts.push(self.pkg_files[k]);
+        self.f.file_pkg.push(self.pkg);
+        self.f.packages[self.pkg as usize].files.push(self.cur_file);
+        let tags = self.file_tags()?;
+        self.f.file_tags.push(tags);
         self.expect(Tok::Package, "'package'")?;
-        self.f.package = self.ident()?;
-        self.expect_semi()?;
-        let mut decls = Vec::new();
+        let name = self.ident()?;
+        let pkg = self.pkg as usize;
+        if k == 0 {
+            self.f.packages[pkg].name = name;
+            if pkg == 0 {
+                self.f.package = name;
+            }
+        } else if self.f.name(&name) != self.f.name(&self.f.packages[pkg].name) {
+            let (a, b) = (self.f.name(&name).to_string(), self.f.name(&self.f.packages[pkg].name).to_string());
+            return self.syntax(name.span, format!("Different package name '{a}', expected '{b}'"));
+        }
+        self.expect_semi()
+    }
+
+    /// Add a declaration to the arena (its file is the one being parsed).
+    fn push_decl(&mut self, d: Decl) -> u32 {
+        self.f.decls.push(d);
+        self.f.decl_file.push(self.cur_file);
+        self.f.decls.len() as u32 - 1
+    }
+
+    fn file(&mut self) -> PResult<()> {
+        self.file_header(0)?;
         let mut next_file = 1;
         loop {
-            if next_file < self.f.file_starts.len() && (self.kind() == Tok::Eof || self.cur().span.lo >= self.f.file_starts[next_file]) {
+            if next_file < self.pkg_files.len() && (self.kind() == Tok::Eof || self.cur().span.lo >= self.pkg_files[next_file]) {
                 // The next file of the package: its own package clause.
-                while self.kind() == Tok::Semicolon {
-                    self.advance();
-                }
-                if self.kind() == Tok::Hash {
-                    return self.unsupported(self.cur().span, "file tags (#+...)");
-                }
-                self.expect(Tok::Package, "'package'")?;
-                let name = self.ident()?;
-                if self.f.name(&name) != self.f.name(&self.f.package) {
-                    let (a, b) = (self.f.name(&name).to_string(), self.f.name(&self.f.package).to_string());
-                    return self.syntax(name.span, format!("Different package name '{a}', expected '{b}'"));
-                }
-                self.expect_semi()?;
+                self.file_header(next_file)?;
                 next_file += 1;
                 continue;
             }
@@ -247,12 +324,12 @@ impl<'s> Parser<'s> {
                 }
                 _ => {
                     let d = self.top_decl()?;
-                    decls.push(d);
+                    let di = self.push_decl(d);
+                    self.f.top.push(di);
                     self.expect_semi()?;
                 }
             }
         }
-        self.f.decls = decls;
         Ok(())
     }
 
@@ -297,72 +374,36 @@ impl<'s> Parser<'s> {
         match t.kind {
             Tok::At => {
                 let attrs = self.attributes()?;
-                let d = self.top_decl()?;
-                match d {
-                    Decl::Proc { name, attrs: mut inner, lit } => {
+                let mut d = self.top_decl()?;
+                match &mut d {
+                    Decl::Proc { attrs: inner, .. }
+                    | Decl::Const { attrs: inner, .. }
+                    | Decl::Var { attrs: inner, .. }
+                    | Decl::ForeignImport { attrs: inner, .. }
+                    | Decl::ForeignBlock { attrs: inner, .. }
+                    | Decl::Import { attrs: inner, .. } => {
                         let mut all = attrs;
-                        all.append(&mut inner);
-                        Ok(Decl::Proc { name, attrs: all, lit })
+                        all.append(inner);
+                        *inner = all;
                     }
-                    _ => self.unsupported(t.span, "attributes on non-procedure declarations"),
+                    _ => return self.unsupported(t.span, "attributes on this kind of declaration"),
                 }
+                Ok(d)
             }
-            Tok::Import => self.unsupported(t.span, "import declarations"),
-            Tok::When => self.unsupported(t.span, "'when' statements"),
-            Tok::Hash => self.unsupported(t.span, "directives"),
-            Tok::Using => self.unsupported(t.span, "'using'"),
-            Tok::Foreign => {
+            Tok::Import => {
                 self.advance();
-                if self.kind() == Tok::Import {
-                    self.advance();
-                    if self.kind() == Tok::OpenBrace {
-                        return self.unsupported(self.cur().span, "grouped foreign imports");
-                    }
-                    let name = self.ident()?;
-                    let pt = self.expect(Tok::Str, "a library path string")?;
-                    let path = lexer::decode_string(self.text(pt)).map_err(|e| Diag::new(pt.span, Category::Syntax, e))?;
-                    Ok(Decl::ForeignImport { name, path: String::from_utf8_lossy(&path).into_owned(), path_span: pt.span })
-                } else {
-                    let lib = self.ident()?;
-                    self.skip_newline_for_literal();
-                    self.expect(Tok::OpenBrace, "'{'")?;
-                    let mut procs = Vec::new();
-                    loop {
-                        match self.kind() {
-                            Tok::CloseBrace => {
-                                self.advance();
-                                break;
-                            }
-                            Tok::Semicolon => {
-                                self.advance();
-                            }
-                            Tok::At => return self.unsupported(self.cur().span, "attributes inside foreign blocks"),
-                            Tok::Ident => {
-                                let name = self.ident()?;
-                                self.expect(Tok::Colon, "'::'")?;
-                                if self.kind() != Tok::Colon {
-                                    return self.unsupported(self.cur().span, "foreign variables");
-                                }
-                                self.advance();
-                                if self.kind() != Tok::Proc {
-                                    return self.unsupported(self.cur().span, "non-procedure foreign declarations");
-                                }
-                                let lit = self.proc_lit()?;
-                                if lit.body.is_some() {
-                                    return self.syntax(lit.span, "Procedures in a foreign block must use '---'");
-                                }
-                                procs.push((name, lit));
-                                self.expect_semi()?;
-                            }
-                            _ => {
-                                let t = self.cur();
-                                return self.syntax(t.span, format!("Expected a foreign procedure declaration, got {}", token_desc(&t, self.src)));
-                            }
-                        }
-                    }
-                    Ok(Decl::ForeignBlock { lib, procs })
-                }
+                let name = if self.kind() == Tok::Ident { Some(self.ident()?) } else { None };
+                let pt = self.expect(Tok::Str, "an import path string")?;
+                let path = lexer::decode_string(self.text(pt)).map_err(|e| Diag::new(pt.span, Category::Syntax, e))?;
+                Ok(Decl::Import { name, path: String::from_utf8_lossy(&path).into_owned(), path_span: pt.span, span: t.span.to(pt.span), attrs: Vec::new() })
             }
+            Tok::When => self.when_decl(),
+            Tok::Hash => {
+                let e = self.expr()?;
+                Ok(Decl::Directive(e))
+            }
+            Tok::Using => self.unsupported(t.span, "'using' declarations"),
+            Tok::Foreign => self.foreign_decl(),
             Tok::Ident => {
                 let mut names = vec![self.ident()?];
                 while self.kind() == Tok::Comma {
@@ -390,11 +431,11 @@ impl<'s> Parser<'s> {
                         self.advance();
                         let values = self.expr_list()?;
                         let names = self.f.push_list(names);
-                        Ok(Decl::Var { names, ty, values, span: colon.span })
+                        Ok(Decl::Var { names, ty, values, span: colon.span, attrs: Vec::new() })
                     }
                     _ => {
                         let names = self.f.push_list(names);
-                        Ok(Decl::Var { names, ty, values: ExprList::EMPTY, span: colon.span })
+                        Ok(Decl::Var { names, ty, values: ExprList::EMPTY, span: colon.span, attrs: Vec::new() })
                     }
                 }
             }
@@ -402,17 +443,21 @@ impl<'s> Parser<'s> {
         }
     }
 
-    fn const_value(&mut self, name: Name, ty: Option<ExprId>) -> PResult<Decl> {
-        match self.kind() {
-            Tok::Proc if self.peek(1).kind == Tok::OpenBrace => {
-                let start = self.advance().span;
+    /// `foreign import name "path"`, `foreign import name { "a", "b" }`, or a foreign block
+    /// `foreign [lib] { ... }` (at `foreign`).
+    fn foreign_decl(&mut self) -> PResult<Decl> {
+        let kw = self.expect(Tok::Foreign, "'foreign'")?;
+        if self.kind() == Tok::Import {
+            self.advance();
+            let name = if self.kind() == Tok::Ident { Some(self.ident()?) } else { None };
+            let mut paths = Vec::new();
+            if self.kind() == Tok::OpenBrace {
                 self.advance();
                 self.enter_parens();
-                let mark = self.s_exprs.len();
                 while self.kind() != Tok::CloseBrace {
-                    let n = self.ident()?;
-                    let e = self.new_expr(n.span, ExprKind::Ident(n.sym));
-                    self.s_exprs.push(e);
+                    let pt = self.expect(Tok::Str, "a library path string")?;
+                    let path = lexer::decode_string(self.text(pt)).map_err(|e| Diag::new(pt.span, Category::Syntax, e))?;
+                    paths.push((String::from_utf8_lossy(&path).into_owned(), pt.span));
                     if self.kind() == Tok::Comma {
                         self.advance();
                     } else {
@@ -420,98 +465,262 @@ impl<'s> Parser<'s> {
                     }
                 }
                 self.level -= 1;
-                let close = self.expect(Tok::CloseBrace, "'}'")?;
-                let procs = self.close_exprs(mark);
-                let value = self.new_expr(start.to(close.span), ExprKind::ProcGroup(procs));
-                Ok(Decl::Const { name, ty, value })
+                self.expect(Tok::CloseBrace, "'}'")?;
+            } else {
+                let pt = self.expect(Tok::Str, "a library path string")?;
+                let path = lexer::decode_string(self.text(pt)).map_err(|e| Diag::new(pt.span, Category::Syntax, e))?;
+                paths.push((String::from_utf8_lossy(&path).into_owned(), pt.span));
             }
-            Tok::Proc => {
-                if let Some(t) = ty {
-                    return self.unsupported(self.espan(t), "typed procedure constants");
+            return Ok(Decl::ForeignImport { name, paths, attrs: Vec::new() });
+        }
+        let lib = if self.kind() == Tok::Ident { Some(self.ident()?) } else { None };
+        let items = self.foreign_items()?;
+        Ok(Decl::ForeignBlock { lib, items, attrs: Vec::new(), span: kw.span.to(Span::new(self.prev_end() as usize, self.prev_end() as usize)) })
+    }
+
+    /// `{ item; ... }` of a foreign block (at `{`, possibly after a newline).
+    fn foreign_items(&mut self) -> PResult<Vec<ForeignItem>> {
+        self.skip_newline_for_literal();
+        self.expect(Tok::OpenBrace, "'{'")?;
+        let mut items = Vec::new();
+        loop {
+            match self.kind() {
+                Tok::CloseBrace => break,
+                Tok::Semicolon => {
+                    self.advance();
                 }
-                let lit = self.proc_lit()?;
-                if lit.body.is_none() {
-                    return self.unsupported(lit.span, "procedure declarations without a body outside foreign blocks");
+                Tok::When => {
+                    items.push(self.foreign_when()?);
+                    self.expect_semi()?;
                 }
-                Ok(Decl::Proc { name, attrs: Vec::new(), lit })
+                Tok::At | Tok::Ident => {
+                    let attrs = self.attributes()?;
+                    let name = self.ident()?;
+                    self.expect(Tok::Colon, "':'")?;
+                    if self.kind() != Tok::Colon {
+                        let ty = self.type_expr()?;
+                        items.push(ForeignItem::Var { name, attrs, ty });
+                        self.expect_semi()?;
+                        continue;
+                    }
+                    self.advance();
+                    if self.kind() != Tok::Proc {
+                        return self.unsupported(self.cur().span, "non-procedure foreign constant declarations");
+                    }
+                    let lit = self.proc_lit()?;
+                    if lit.body.is_some() || lit.is_type {
+                        return self.syntax(lit.span, "Procedures in a foreign block must use '---'");
+                    }
+                    items.push(ForeignItem::Proc { name, attrs, lit });
+                    self.expect_semi()?;
+                }
+                _ => {
+                    let t = self.cur();
+                    return self.syntax(t.span, format!("Expected a foreign procedure declaration, got {}", token_desc(&t, self.src)));
+                }
             }
-            Tok::BitField | Tok::Map | Tok::Matrix => self.unsupported(self.cur().span, &format!("'{}' types", self.text(self.cur()))),
-            Tok::Hash => self.unsupported(self.cur().span, "directives"),
-            _ => {
-                let value = self.expr()?;
-                Ok(Decl::Const { name, ty, value })
+        }
+        self.advance();
+        Ok(items)
+    }
+
+    fn foreign_when(&mut self) -> PResult<ForeignItem> {
+        let kw = self.expect(Tok::When, "'when'")?;
+        let cond = self.header(|p| p.expr())?;
+        let then_ = self.foreign_items()?;
+        if self.cur().kind == Tok::Semicolon && self.cur().newline && self.peek(1).kind == Tok::Else {
+            self.skip_newline_for_literal();
+        }
+        let else_ = if self.kind() == Tok::Else {
+            self.advance();
+            if self.kind() == Tok::When { vec![self.foreign_when()?] } else { self.foreign_items()? }
+        } else {
+            Vec::new()
+        };
+        let span = kw.span.to(Span::new(self.prev_end() as usize, self.prev_end() as usize));
+        Ok(ForeignItem::When { cond, then_, else_, span })
+    }
+
+    /// File-scope `when cond { decls } [else when ... | else { decls }]` (at `when`).
+    fn when_decl(&mut self) -> PResult<Decl> {
+        let kw = self.expect(Tok::When, "'when'")?;
+        let cond = self.header(|p| p.expr())?;
+        let then_ = self.decl_block()?;
+        if self.cur().kind == Tok::Semicolon && self.cur().newline && self.peek(1).kind == Tok::Else {
+            self.skip_newline_for_literal();
+        }
+        let else_ = if self.kind() == Tok::Else {
+            self.advance();
+            if self.kind() == Tok::When {
+                let d = self.when_decl()?;
+                vec![self.push_decl(d)]
+            } else {
+                self.decl_block()?
+            }
+        } else {
+            Vec::new()
+        };
+        let span = kw.span.to(Span::new(self.prev_end() as usize, self.prev_end() as usize));
+        Ok(Decl::When { cond, then_, else_, span })
+    }
+
+    /// `{ decl; decl; ... }` (the body of a file-scope `when`): indices of its
+    /// declarations, which are added to the arena.
+    fn decl_block(&mut self) -> PResult<Vec<u32>> {
+        self.skip_newline_for_literal();
+        self.expect(Tok::OpenBrace, "'{'")?;
+        let mut decls = Vec::new();
+        loop {
+            match self.kind() {
+                Tok::CloseBrace => break,
+                Tok::Eof => return self.syntax(self.cur().span, "Expected '}', got end of file"),
+                Tok::Semicolon => {
+                    self.advance();
+                }
+                _ => {
+                    let d = self.top_decl()?;
+                    decls.push(self.push_decl(d));
+                    self.expect_semi()?;
+                }
+            }
+        }
+        self.advance();
+        Ok(decls)
+    }
+
+    /// Is `#force_inline proc` / `#force_no_inline proc` next?
+    fn inline_proc_ahead(&self) -> bool {
+        self.kind() == Tok::Hash
+            && self.peek(1).kind == Tok::Ident
+            && matches!(self.text(self.peek(1)), "force_inline" | "force_no_inline")
+            && self.peek(2).kind == Tok::Proc
+    }
+
+    fn const_value(&mut self, name: Name, ty: Option<ExprId>) -> PResult<Decl> {
+        let is_proc = (self.kind() == Tok::Proc && self.peek(1).kind != Tok::OpenBrace) || self.inline_proc_ahead();
+        if is_proc {
+            let inline = if self.kind() == Tok::Hash {
+                self.advance();
+                let d = self.advance();
+                Some(self.text(d) == "force_inline")
+            } else {
+                None
+            };
+            let mut lit = self.proc_lit()?;
+            lit.inline = inline;
+            if lit.is_type {
+                let idx = self.f.procs.len() as u32;
+                let span = lit.span;
+                self.f.procs.push(lit);
+                let value = self.new_expr(span, ExprKind::Proc(idx));
+                return Ok(Decl::Const { name, ty, value, attrs: Vec::new() });
+            }
+            if let Some(t) = ty {
+                return self.unsupported(self.espan(t), "typed procedure constants");
+            }
+            return Ok(Decl::Proc { name, attrs: Vec::new(), lit });
+        }
+        let value = self.expr()?;
+        Ok(Decl::Const { name, ty, value, attrs: Vec::new() })
+    }
+
+    /// Parameter directives (`#no_alias`, `#any_int`, ...) before a parameter.
+    fn param_directives(&mut self) -> PResult<u16> {
+        let mut flags = 0;
+        while self.kind() == Tok::Hash {
+            let h = self.advance();
+            let d = self.ident()?;
+            flags |= match self.f.name(&d) {
+                "c_vararg" => pflag::C_VARARG,
+                "no_alias" => pflag::NO_ALIAS,
+                "any_int" => pflag::ANY_INT,
+                "const" => pflag::CONST,
+                "by_ptr" => pflag::BY_PTR,
+                "no_broadcast" => pflag::NO_BROADCAST,
+                other => return self.unsupported(h.span.to(d.span), &format!("parameter directive #{other}")),
+            };
+        }
+        Ok(flags)
+    }
+
+    /// Do `[$]name {, [$]name} :` (named parameters) start here?
+    fn named_params_ahead(&self) -> bool {
+        let mut i = 0;
+        loop {
+            if self.peek(i).kind == Tok::Dollar {
+                i += 1;
+            }
+            if self.peek(i).kind != Tok::Ident {
+                return false;
+            }
+            match self.peek(i + 1).kind {
+                Tok::Colon => return true,
+                Tok::Comma => i += 2,
+                _ => return false,
             }
         }
     }
 
-    fn proc_lit(&mut self) -> PResult<ProcLit> {
-        let start = self.expect(Tok::Proc, "'proc'")?.span;
-        let cc = if self.kind() == Tok::Str {
-            let t = self.advance();
-            let s = lexer::decode_string(self.text(t)).map_err(|e| Diag::new(t.span, Category::Syntax, e))?;
-            Some((String::from_utf8_lossy(&s).into_owned(), t.span))
-        } else {
-            None
-        };
-        if self.kind() == Tok::OpenBrace {
-            return self.unsupported(self.cur().span, "procedure groups");
-        }
-        self.expect(Tok::OpenParen, "'('")?;
+    /// A parameter list up to (not including) `close`.
+    fn params(&mut self, close: Tok) -> PResult<Vec<Param>> {
         let mut params = Vec::new();
-        let mut seen_vararg = false;
-        while self.kind() != Tok::CloseParen {
-            let mut c_vararg = false;
-            if self.kind() == Tok::Hash {
-                let h = self.advance();
-                let d = self.ident()?;
-                let dname = self.f.name(&d);
-                if dname != "c_vararg" {
-                    return self.unsupported(h.span.to(d.span), &format!("parameter directive #{dname}"));
-                }
-                c_vararg = true;
-            }
-            match self.kind() {
-                Tok::Using => return self.unsupported(self.cur().span, "'using' parameters"),
-                Tok::Dollar => return self.unsupported(self.cur().span, "polymorphic parameters"),
-                _ => {}
-            }
-            let mut group = vec![self.ident()?];
-            while self.kind() == Tok::Comma {
+        while self.kind() != close {
+            let mut flags = self.param_directives()?;
+            if self.kind() == Tok::Using {
                 self.advance();
-                if self.kind() == Tok::Hash {
-                    return self.unsupported(self.cur().span, "directives inside a parameter group");
+                flags |= pflag::USING;
+            }
+            if self.named_params_ahead() {
+                let mut group = Vec::new();
+                loop {
+                    let poly = if self.kind() == Tok::Dollar {
+                        self.advance();
+                        true
+                    } else {
+                        false
+                    };
+                    group.push((self.ident()?, poly));
+                    if self.kind() == Tok::Comma {
+                        self.advance();
+                    } else {
+                        break;
+                    }
                 }
-                group.push(self.ident()?);
-            }
-            if self.kind() != Tok::Colon {
-                return self.unsupported(self.cur().span, "unnamed parameters");
-            }
-            self.advance();
-            if self.kind() == Tok::Eq {
-                return self.unsupported(self.cur().span, "parameters with default values");
-            }
-            let variadic = if self.kind() == Tok::Ellipsis {
-                self.advance();
-                true
+                self.expect(Tok::Colon, "':'")?;
+                let (ty, default) = if self.kind() == Tok::Eq {
+                    self.advance();
+                    (None, Some(self.expr()?))
+                } else {
+                    if self.kind() == Tok::Ellipsis {
+                        self.advance();
+                        flags |= pflag::VARIADIC;
+                    }
+                    let ty = self.type_expr()?;
+                    let default = if self.kind() == Tok::Eq {
+                        self.advance();
+                        Some(self.expr()?)
+                    } else {
+                        None
+                    };
+                    (Some(ty), default)
+                };
+                if flags & pflag::C_VARARG != 0 && flags & pflag::VARIADIC == 0 {
+                    return self.syntax(group[0].0.span, "#c_vararg requires a variadic '..' parameter");
+                }
+                for (name, poly) in group {
+                    let f = flags | if poly { pflag::POLY_CONST } else { 0 };
+                    params.push(Param { name, ty, default, flags: f, c_vararg: f & pflag::C_VARARG != 0 });
+                }
             } else {
-                false
-            };
-            let ty = self.type_expr_or_any(variadic)?;
-            if self.kind() == Tok::Eq {
-                return self.unsupported(self.cur().span, "parameters with default values");
-            }
-            if variadic && !c_vararg {
-                return self.unsupported(self.espan(ty), "Odin variadic parameters (only #c_vararg ..any)");
-            }
-            if c_vararg && !variadic {
-                return self.syntax(self.espan(ty), "#c_vararg requires a variadic '..' parameter");
-            }
-            if seen_vararg {
-                return self.syntax(group[0].span, "Variadic parameter must be the last parameter");
-            }
-            seen_vararg |= c_vararg;
-            for name in group {
-                params.push(Param { name, ty, c_vararg });
+                if self.kind() == Tok::Ellipsis {
+                    self.advance();
+                    flags |= pflag::VARIADIC;
+                }
+                let ty = self.type_expr()?;
+                let span = self.espan(ty);
+                let name = Name { sym: self.f.names.intern("_"), span };
+                flags |= pflag::UNNAMED;
+                params.push(Param { name, ty: Some(ty), default: None, flags, c_vararg: flags & pflag::C_VARARG != 0 });
             }
             if self.kind() == Tok::Comma {
                 self.advance();
@@ -522,8 +731,37 @@ impl<'s> Parser<'s> {
                 break;
             }
         }
+        if let Some(i) = params.iter().position(|p| p.has(pflag::VARIADIC)) {
+            // Parameters after the variadic one must have default values (`loc := #caller_location`).
+            if i + 1 < params.len() && !params[i + 1..].iter().all(|q| (q.ty == params[i].ty && q.has(pflag::VARIADIC)) || q.default.is_some()) {
+                return self.syntax(params[i + 1].name.span, "Variadic parameter must be the last parameter");
+            }
+        }
+        Ok(params)
+    }
+
+    /// `proc ["cc"] (params) [-> results] [#tags] [where ...] [body | ---]` (at `proc`). A
+    /// signature with neither a body nor `---` is a procedure type.
+    fn proc_lit(&mut self) -> PResult<ProcLit> {
+        self.proc_sig(true)
+    }
+
+    fn proc_sig(&mut self, allow_body: bool) -> PResult<ProcLit> {
+        let start = self.expect(Tok::Proc, "'proc'")?.span;
+        let cc = if self.kind() == Tok::Str {
+            let t = self.advance();
+            let s = lexer::decode_string(self.text(t)).map_err(|e| Diag::new(t.span, Category::Syntax, e))?;
+            Some((String::from_utf8_lossy(&s).into_owned(), t.span))
+        } else {
+            None
+        };
+        self.expect(Tok::OpenParen, "'('")?;
+        self.enter_parens();
+        let params = self.params(Tok::CloseParen)?;
+        self.level -= 1;
         self.expect(Tok::CloseParen, "')'")?;
         let mut results = Vec::new();
+        let mut result_defaults = Vec::new();
         let mut diverging = false;
         if self.kind() == Tok::ArrowRight {
             self.advance();
@@ -544,19 +782,26 @@ impl<'s> Parser<'s> {
                                 group.push(self.ident()?);
                             }
                             self.expect(Tok::Colon, "':'")?;
-                            if self.kind() == Tok::Eq {
-                                return self.unsupported(self.cur().span, "results with default values");
-                            }
-                            let ty = self.type_expr()?;
-                            if self.kind() == Tok::Eq {
-                                return self.unsupported(self.cur().span, "results with default values");
-                            }
+                            let (ty, default) = if self.kind() == Tok::Eq {
+                                return self.unsupported(self.cur().span, "results with inferred types");
+                            } else {
+                                let ty = self.type_expr()?;
+                                let d = if self.kind() == Tok::Eq {
+                                    self.advance();
+                                    Some(self.expr()?)
+                                } else {
+                                    None
+                                };
+                                (ty, d)
+                            };
                             for n in group {
                                 results.push((Some(n), ty));
+                                result_defaults.push(default);
                             }
                         } else {
                             let ty = self.type_expr()?;
                             results.push((None, ty));
+                            result_defaults.push(None);
                         }
                         if self.kind() == Tok::Comma {
                             self.advance();
@@ -570,26 +815,74 @@ impl<'s> Parser<'s> {
                         return self.syntax(self.espan(results[0].1), "Mixture of named and unnamed results");
                     }
                 }
-                _ => results.push((None, self.type_expr()?)),
+                _ => {
+                    results.push((None, self.type_expr()?));
+                    result_defaults.push(None);
+                }
             }
         }
-        if self.kind() == Tok::Where {
-            return self.unsupported(self.cur().span, "'where' clauses");
+        if self.kind() == Tok::Semicolon && self.cur().newline && self.peek(1).kind == Tok::Where {
+            self.advance();
         }
-        if self.kind() == Tok::Hash {
-            return self.unsupported(self.cur().span, "procedure tags");
+        let mut tags = Vec::new();
+        while self.kind() == Tok::Hash && self.peek(1).kind == Tok::Ident && !matches!(self.text(self.peek(1)), "force_inline" | "force_no_inline") {
+            self.advance();
+            tags.push(self.ident()?);
+        }
+        let mut where_clauses = Vec::new();
+        if self.kind() == Tok::Where {
+            self.advance();
+            loop {
+                where_clauses.push(self.header(|p| p.expr())?);
+                if self.kind() == Tok::Comma {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+            while self.kind() == Tok::Hash && self.peek(1).kind == Tok::Ident {
+                self.advance();
+                tags.push(self.ident()?);
+            }
+        }
+        let mut lit = ProcLit {
+            span: start.to(Span::new(self.prev_end() as usize, self.prev_end() as usize)),
+            cc,
+            params,
+            results,
+            result_defaults,
+            diverging,
+            body: None,
+            is_type: true,
+            inline: None,
+            tags,
+            where_clauses,
+        };
+        if !allow_body {
+            return Ok(lit);
         }
         if self.kind() == Tok::Uninit {
             let t = self.advance();
-            return Ok(ProcLit { span: start.to(t.span), cc, params, results, diverging, body: None });
+            lit.span = start.to(t.span);
+            lit.is_type = false;
+            return Ok(lit);
         }
         self.skip_newline_for_literal();
-        if self.kind() != Tok::OpenBrace {
-            let t = self.cur();
-            return self.syntax(t.span, format!("Expected '{{' or '---', got {}", token_desc(&t, self.src)));
+        if self.kind() == Tok::OpenBrace {
+            // Upstream `parse_body`: a procedure body starts at expression level 0, so its
+            // newlines end statements even inside a call's parentheses.
+            let (saved_level, saved_nc) = (self.level, self.no_compound.take());
+            self.level = 0;
+            let body = self.block();
+            self.level = saved_level;
+            self.no_compound = saved_nc;
+            self.skip_ignored_newlines();
+            let body = body?;
+            lit.span = start.to(body.span);
+            lit.body = Some(body);
+            lit.is_type = false;
         }
-        let body = self.block()?;
-        Ok(ProcLit { span: start.to(body.span), cc, params, results, diverging, body: Some(body) })
+        Ok(lit)
     }
 
     /// In a result list, does `a, b, c :` (names followed by a colon) start here?
@@ -607,13 +900,124 @@ impl<'s> Parser<'s> {
         }
     }
 
-    fn type_expr_or_any(&mut self, variadic: bool) -> PResult<ExprId> {
-        if variadic && self.kind() == Tok::Ident && self.text(self.cur()) == "any" {
-            let t = self.advance();
-            let sym = self.f.names.intern("any");
-            return Ok(self.new_expr(t.span, ExprKind::Ident(sym)));
+    /// Push a procedure literal/type and return its expression.
+    fn proc_expr(&mut self, lit: ProcLit) -> ExprId {
+        let idx = self.f.procs.len() as u32;
+        let span = lit.span;
+        self.f.procs.push(lit);
+        self.new_expr(span, ExprKind::Proc(idx))
+    }
+
+    /// `(args)` after a callee (at `(`): positional, named (`name = x`) and spread (`..x`)
+    /// arguments.
+    fn call_args(&mut self, callee: ExprId) -> PResult<ExprId> {
+        self.advance();
+        self.enter_parens();
+        let saved = self.no_compound.take();
+        let mark = self.s_exprs.len();
+        loop {
+            if self.kind() == Tok::CloseParen {
+                break;
+            }
+            let a = if self.kind() == Tok::Ellipsis {
+                let t = self.advance();
+                let x = self.expr()?;
+                let span = t.span.to(self.espan(x));
+                self.new_expr(span, ExprKind::Spread(x))
+            } else {
+                let a = self.expr()?;
+                if self.kind() == Tok::Eq {
+                    self.advance();
+                    let v = self.expr()?;
+                    let span = self.espan(a).to(self.espan(v));
+                    self.new_expr(span, ExprKind::FieldValue { field: a, value: v })
+                } else {
+                    a
+                }
+            };
+            self.s_exprs.push(a);
+            if self.kind() == Tok::Comma {
+                self.advance();
+            } else {
+                break;
+            }
         }
-        self.type_expr()
+        self.no_compound = saved;
+        self.level -= 1;
+        let close = self.expect(Tok::CloseParen, "')'")?;
+        let args = self.close_exprs(mark);
+        let span = self.espan(callee).to(close.span);
+        Ok(self.new_expr(span, ExprKind::Call { callee, args }))
+    }
+
+    /// `#name ...` in type or operand position (at `#`).
+    fn hash_operand(&mut self) -> PResult<ExprId> {
+        let h = self.expect(Tok::Hash, "'#'")?;
+        let name = self.ident()?;
+        let span = h.span.to(name.span);
+        match self.f.name(&name) {
+            "type" => self.type_expr(),
+            "simd" | "soa" | "sparse" | "row_major" | "column_major" => {
+                let ty = self.type_expr()?;
+                let span = span.to(self.espan(ty));
+                Ok(self.new_expr(span, ExprKind::TypeDirective { name, arg: None, ty }))
+            }
+            "relative" => {
+                self.expect(Tok::OpenParen, "'('")?;
+                self.enter_parens();
+                let arg = self.type_expr()?;
+                self.level -= 1;
+                self.expect(Tok::CloseParen, "')'")?;
+                let ty = self.type_expr()?;
+                let span = span.to(self.espan(ty));
+                Ok(self.new_expr(span, ExprKind::TypeDirective { name, arg: Some(arg), ty }))
+            }
+            "force_inline" | "force_no_inline" => {
+                let inline = self.f.name(&name) == "force_inline";
+                if self.kind() == Tok::Proc {
+                    let mut lit = self.proc_lit()?;
+                    lit.inline = Some(inline);
+                    return Ok(self.proc_expr(lit));
+                }
+                let x = self.unary()?;
+                let span = span.to(self.espan(x));
+                Ok(self.new_expr(span, ExprKind::InlineCall { inline, x }))
+            }
+            "bounds_check" | "no_bounds_check" => {
+                let on = self.f.name(&name) == "bounds_check";
+                let x = self.expr()?;
+                let span = span.to(self.espan(x));
+                Ok(self.new_expr(span, ExprKind::BoundsCheckExpr { on, x }))
+            }
+            "partial" => {
+                let x = self.unary()?;
+                Ok(x)
+            }
+            _ => {
+                let mut span = span;
+                let args = if self.kind() == Tok::OpenParen {
+                    self.advance();
+                    self.enter_parens();
+                    let mark = self.s_exprs.len();
+                    while self.kind() != Tok::CloseParen {
+                        let a = self.expr()?;
+                        self.s_exprs.push(a);
+                        if self.kind() == Tok::Comma {
+                            self.advance();
+                        } else {
+                            break;
+                        }
+                    }
+                    self.level -= 1;
+                    let close = self.expect(Tok::CloseParen, "')'")?;
+                    span = span.to(close.span);
+                    self.close_exprs(mark)
+                } else {
+                    ExprList::EMPTY
+                };
+                Ok(self.new_expr(span, ExprKind::Directive { name, args }))
+            }
+        }
     }
 
     fn type_expr(&mut self) -> PResult<ExprId> {
@@ -621,15 +1025,24 @@ impl<'s> Parser<'s> {
         match t.kind {
             Tok::Ident => {
                 self.advance();
-                if self.kind() == Tok::Period {
-                    return self.unsupported(t.span.to(self.cur().span), "package-qualified types");
-                }
                 let sym = self.f.names.intern(self.text(t));
-                Ok(self.new_expr(t.span, ExprKind::Ident(sym)))
+                let mut x = self.new_expr(t.span, ExprKind::Ident(sym));
+                while self.kind() == Tok::Period && self.peek(1).kind == Tok::Ident {
+                    self.advance();
+                    let name = self.ident()?;
+                    let span = self.espan(x).to(name.span);
+                    x = self.new_expr(span, ExprKind::Selector { x, name });
+                }
+                if self.kind() == Tok::OpenParen {
+                    x = self.call_args(x)?;
+                }
+                Ok(x)
             }
             Tok::OpenParen => {
                 self.advance();
+                self.enter_parens();
                 let inner = self.type_expr()?;
+                self.level -= 1;
                 self.expect(Tok::CloseParen, "')'")?;
                 Ok(inner)
             }
@@ -646,12 +1059,59 @@ impl<'s> Parser<'s> {
                 let span = t.span.to(self.espan(base));
                 Ok(self.new_expr(span, ExprKind::DistinctType(base)))
             }
-            Tok::Struct | Tok::Enum | Tok::Union | Tok::BitSet => self.type_lit(),
-            Tok::BitField | Tok::Map | Tok::Matrix => self.unsupported(t.span, &format!("'{}' types", self.text(t))),
-            Tok::Proc => self.unsupported(t.span, "procedure types"),
-            Tok::Typeid => self.unsupported(t.span, "typeid"),
-            Tok::Dollar => self.unsupported(t.span, "polymorphic types"),
-            Tok::Hash => self.unsupported(t.span, "type directives"),
+            Tok::Struct | Tok::Enum | Tok::Union | Tok::BitSet | Tok::BitField => self.type_lit(),
+            Tok::Map => {
+                self.advance();
+                self.expect(Tok::OpenBracket, "'['")?;
+                self.enter_parens();
+                let key = self.type_expr()?;
+                self.level -= 1;
+                self.expect(Tok::CloseBracket, "']'")?;
+                let value = self.type_expr()?;
+                let span = t.span.to(self.espan(value));
+                Ok(self.new_expr(span, ExprKind::MapType { key, value }))
+            }
+            Tok::Matrix => {
+                self.advance();
+                self.expect(Tok::OpenBracket, "'['")?;
+                self.enter_parens();
+                let rows = self.expr()?;
+                self.expect(Tok::Comma, "','")?;
+                let cols = self.expr()?;
+                self.level -= 1;
+                self.expect(Tok::CloseBracket, "']'")?;
+                let elem = self.type_expr()?;
+                let span = t.span.to(self.espan(elem));
+                Ok(self.new_expr(span, ExprKind::MatrixType { rows, cols, elem }))
+            }
+            Tok::Proc => {
+                let lit = self.proc_sig(false)?;
+                Ok(self.proc_expr(lit))
+            }
+            Tok::Typeid => {
+                self.advance();
+                let spec = if self.kind() == Tok::Quo {
+                    self.advance();
+                    Some(self.type_expr()?)
+                } else {
+                    None
+                };
+                let span = t.span.to(Span::new(self.prev_end() as usize, self.prev_end() as usize));
+                Ok(self.new_expr(span, ExprKind::TypeidType(spec)))
+            }
+            Tok::Dollar => {
+                self.advance();
+                let name = self.ident()?;
+                let spec = if self.kind() == Tok::Quo {
+                    self.advance();
+                    Some(self.type_expr()?)
+                } else {
+                    None
+                };
+                let span = t.span.to(Span::new(self.prev_end() as usize, self.prev_end() as usize));
+                Ok(self.new_expr(span, ExprKind::PolyType { name, spec }))
+            }
+            Tok::Hash => self.hash_operand(),
             _ => self.syntax(t.span, format!("Expected a type, got {}", token_desc(&t, self.src))),
         }
     }
@@ -674,7 +1134,22 @@ impl<'s> Parser<'s> {
                 self.advance();
                 ExprKind::ArrayType { len: None, elem: self.type_expr()? }
             }
-            Tok::Dynamic => return self.unsupported(self.cur().span, "dynamic arrays"),
+            Tok::Dynamic if self.peek(1).kind == Tok::CloseBracket => {
+                self.advance();
+                self.advance();
+                ExprKind::DynArrayType(self.type_expr()?)
+            }
+            Tok::Dynamic if self.peek(1).kind == Tok::Semicolon && !self.peek(1).newline => {
+                self.advance();
+                self.advance();
+                self.enter_parens();
+                let cap = self.expr()?;
+                self.level -= 1;
+                self.expect(Tok::CloseBracket, "']'")?;
+                let elem = self.type_expr()?;
+                let span = open.span.to(self.espan(elem));
+                return Ok(self.new_expr(span, ExprKind::FixedDynArrayType { cap, elem }));
+            }
             _ => {
                 self.enter_parens();
                 let len = self.expr()?;
@@ -684,7 +1159,7 @@ impl<'s> Parser<'s> {
             }
         };
         let elem = match kind {
-            ExprKind::SliceType(e) | ExprKind::MultiPointerType(e) | ExprKind::ArrayType { elem: e, .. } => e,
+            ExprKind::SliceType(e) | ExprKind::MultiPointerType(e) | ExprKind::DynArrayType(e) | ExprKind::ArrayType { elem: e, .. } => e,
             _ => unreachable!(),
         };
         let span = open.span.to(self.espan(elem));
@@ -713,44 +1188,80 @@ impl<'s> Parser<'s> {
         Ok(out)
     }
 
+    /// `($T: typeid, $N: int)` after `struct`/`union`.
+    fn record_params(&mut self) -> PResult<Vec<Param>> {
+        if self.kind() != Tok::OpenParen {
+            return Ok(Vec::new());
+        }
+        self.advance();
+        self.enter_parens();
+        let params = self.params(Tok::CloseParen)?;
+        self.level -= 1;
+        self.expect(Tok::CloseParen, "')'")?;
+        Ok(params)
+    }
+
+    fn where_clauses(&mut self) -> PResult<Vec<ExprId>> {
+        let mut out = Vec::new();
+        if self.kind() == Tok::Where {
+            self.advance();
+            loop {
+                out.push(self.header(|p| p.expr())?);
+                if self.kind() == Tok::Comma {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// An optional field tag string after a field's type.
+    fn field_tag(&mut self) -> PResult<Option<LitId>> {
+        if self.kind() != Tok::Str {
+            return Ok(None);
+        }
+        let t = self.advance();
+        let bytes = lexer::decode_string(self.text(t)).map_err(|e| Diag::new(t.span, Category::Syntax, e))?;
+        Ok(Some(self.f.add_lit(&bytes)))
+    }
+
     fn type_lit(&mut self) -> PResult<ExprId> {
         let t = self.advance();
         let lit = match t.kind {
             Tok::Struct => {
-                let (mut packed, mut raw_union, mut align) = (false, false, None);
+                let params = self.record_params()?;
+                let (mut packed, mut raw_union, mut align, mut directives) = (false, false, None, Vec::new());
                 for (n, arg) in self.record_directives()? {
                     match (self.f.name(&n), arg) {
                         ("packed", None) => packed = true,
                         ("raw_union", None) => raw_union = true,
                         ("align", Some(a)) => align = Some(a),
-                        (d, _) => return self.unsupported(n.span, &format!("struct directive #{d}")),
+                        _ => directives.push((n, arg)),
                     }
                 }
-                if self.kind() == Tok::Where {
-                    return self.unsupported(self.cur().span, "'where' clauses");
-                }
-                if self.kind() == Tok::OpenParen {
-                    return self.unsupported(self.cur().span, "polymorphic structs");
-                }
+                let where_clauses = self.where_clauses()?;
                 self.skip_newline_for_literal();
                 self.expect(Tok::OpenBrace, "'{'")?;
                 self.enter_parens();
                 let mut fields = Vec::new();
                 while self.kind() != Tok::CloseBrace {
-                    if self.kind() == Tok::Using {
-                        return self.unsupported(self.cur().span, "'using' fields");
-                    }
-                    let mut group = vec![self.ident()?];
+                    let using = if self.kind() == Tok::Using {
+                        self.advance();
+                        true
+                    } else {
+                        false
+                    };
+                    let mut names = vec![self.ident()?];
                     while self.kind() == Tok::Comma {
                         self.advance();
-                        group.push(self.ident()?);
+                        names.push(self.ident()?);
                     }
                     self.expect(Tok::Colon, "':'")?;
                     let ty = self.type_expr()?;
-                    if self.kind() == Tok::Str {
-                        return self.unsupported(self.cur().span, "struct field tags");
-                    }
-                    fields.push((group, ty));
+                    let tag = self.field_tag()?;
+                    fields.push(StructField { names, ty, using, tag });
                     if self.kind() == Tok::Comma {
                         self.advance();
                     } else {
@@ -759,21 +1270,44 @@ impl<'s> Parser<'s> {
                 }
                 self.level -= 1;
                 self.expect(Tok::CloseBrace, "'}'")?;
-                TypeLit::Struct { fields, packed, raw_union, align }
+                TypeLit::Struct { fields, packed, raw_union, align, params, where_clauses, directives }
+            }
+            Tok::BitField => {
+                let backing = self.type_expr()?;
+                self.skip_newline_for_literal();
+                self.expect(Tok::OpenBrace, "'{'")?;
+                self.enter_parens();
+                let mut fields = Vec::new();
+                while self.kind() != Tok::CloseBrace {
+                    let name = self.ident()?;
+                    self.expect(Tok::Colon, "':'")?;
+                    let ty = self.type_expr()?;
+                    self.expect(Tok::Or, "'|'")?;
+                    let width = self.expr()?;
+                    let tag = self.field_tag()?;
+                    fields.push(BitFieldField { name, ty, width, tag });
+                    if self.kind() == Tok::Comma {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                self.level -= 1;
+                self.expect(Tok::CloseBrace, "'}'")?;
+                TypeLit::BitField { backing, fields }
             }
             Tok::Union => {
-                let (mut no_nil, mut shared_nil, mut align) = (false, false, None);
+                let params = self.record_params()?;
+                let (mut no_nil, mut shared_nil, mut align, mut directives) = (false, false, None, Vec::new());
                 for (n, arg) in self.record_directives()? {
                     match (self.f.name(&n), arg) {
                         ("no_nil", None) => no_nil = true,
                         ("shared_nil", None) => shared_nil = true,
                         ("align", Some(a)) => align = Some(a),
-                        (d, _) => return self.unsupported(n.span, &format!("union directive #{d}")),
+                        _ => directives.push((n, arg)),
                     }
                 }
-                if self.kind() == Tok::OpenParen {
-                    return self.unsupported(self.cur().span, "polymorphic unions");
-                }
+                let where_clauses = self.where_clauses()?;
                 self.skip_newline_for_literal();
                 self.expect(Tok::OpenBrace, "'{'")?;
                 self.enter_parens();
@@ -788,7 +1322,7 @@ impl<'s> Parser<'s> {
                 }
                 self.level -= 1;
                 self.expect(Tok::CloseBrace, "'}'")?;
-                TypeLit::Union { variants, no_nil, shared_nil, align }
+                TypeLit::Union { variants, no_nil, shared_nil, align, params, where_clauses, directives }
             }
             Tok::Enum => {
                 let base = if self.kind() != Tok::OpenBrace && !(self.kind() == Tok::Semicolon && self.cur().newline) { Some(self.type_expr()?) } else { None };
@@ -871,7 +1405,14 @@ impl<'s> Parser<'s> {
     /// Body of `if`/`for`/`switch`: a block, or `do stmt` on the same line.
     fn body(&mut self) -> PResult<Block> {
         if self.kind() == Tok::Do {
-            return self.unsupported(self.cur().span, "'do' bodies");
+            let d = self.advance();
+            if self.kind() == Tok::Semicolon && self.cur().newline {
+                return self.syntax(d.span, "Expected a statement on the same line after 'do'");
+            }
+            let s = self.stmt()?;
+            let span = d.span.to(self.sspan(s));
+            let stmts = self.f.push_list([s]);
+            return Ok(Block { stmts, span });
         }
         self.skip_newline_for_literal();
         self.block()
@@ -899,7 +1440,17 @@ impl<'s> Parser<'s> {
             Tok::Switch => self.switch_stmt(None),
             Tok::Return => {
                 self.advance();
-                let values = if matches!(self.kind(), Tok::Semicolon | Tok::CloseBrace | Tok::Eof) { ExprList::EMPTY } else { self.expr_list()? };
+                // Upstream `parse_return_stmt`: a trailing comma before the end is allowed.
+                let mark = self.s_exprs.len();
+                while !matches!(self.kind(), Tok::Semicolon | Tok::CloseBrace | Tok::Eof) {
+                    let e = self.expr()?;
+                    self.s_exprs.push(e);
+                    if self.kind() != Tok::Comma {
+                        break;
+                    }
+                    self.advance();
+                }
+                let values = self.close_exprs(mark);
                 let span = t.span.to(Span::new(self.prev_end() as usize, self.prev_end() as usize));
                 Ok(self.new_stmt(span, StmtKind::Return(values)))
             }
@@ -926,11 +1477,65 @@ impl<'s> Parser<'s> {
                 self.advance();
                 Ok(self.new_stmt(t.span, StmtKind::Fallthrough))
             }
-            Tok::When => self.unsupported(t.span, "'when' statements"),
-            Tok::Using => self.unsupported(t.span, "'using'"),
-            Tok::Hash => self.unsupported(t.span, "statement directives"),
-            Tok::At => self.unsupported(t.span, "attributes on local declarations"),
-            Tok::Foreign => self.unsupported(t.span, "local foreign blocks"),
+            Tok::When => self.when_stmt(),
+            Tok::Using => {
+                self.advance();
+                if self.kind() == Tok::Ident && self.peek(1).kind == Tok::Colon {
+                    return self.unsupported(t.span, "'using' declarations");
+                }
+                let list = self.expr_list()?;
+                let span = t.span.to(Span::new(self.prev_end() as usize, self.prev_end() as usize));
+                Ok(self.new_stmt(span, StmtKind::Using(list)))
+            }
+            Tok::Hash if self.peek(1).kind == Tok::Ident => {
+                let d = self.text(self.peek(1));
+                match d {
+                    "bounds_check" | "no_bounds_check" => {
+                        let on = d == "bounds_check";
+                        self.advance();
+                        self.advance();
+                        let stmt = self.stmt()?;
+                        let span = t.span.to(self.sspan(stmt));
+                        Ok(self.new_stmt(span, StmtKind::BoundsCheck { on, stmt }))
+                    }
+                    "reverse" => {
+                        self.advance();
+                        self.advance();
+                        let s = self.stmt()?;
+                        match &mut self.f.stmts[s.index()].kind {
+                            StmtKind::ForIn { reverse, .. } => *reverse = true,
+                            _ => return self.syntax(t.span, "#reverse can only be applied to a 'for in' loop"),
+                        }
+                        Ok(s)
+                    }
+                    "unroll" => {
+                        self.advance();
+                        self.advance();
+                        if self.kind() == Tok::OpenParen {
+                            return self.unsupported(self.cur().span, "#unroll with a factor");
+                        }
+                        let s = self.stmt()?;
+                        let span = t.span.to(self.sspan(s));
+                        Ok(self.new_stmt(span, StmtKind::Unroll(s)))
+                    }
+                    "type_assert" | "no_type_assert" => self.unsupported(t.span, &format!("#{d} statements")),
+                    _ => self.simple_stmt(),
+                }
+            }
+            Tok::At => {
+                let attrs = self.attributes()?;
+                let stmt = self.stmt()?;
+                let attrs = self.f.push_list(attrs);
+                let span = t.span.to(self.sspan(stmt));
+                Ok(self.new_stmt(span, StmtKind::Attributed { attrs, stmt }))
+            }
+            Tok::Foreign => {
+                let d = self.foreign_decl()?;
+                self.f.local_decls.push(d);
+                let idx = self.f.local_decls.len() as u32 - 1;
+                let span = t.span.to(Span::new(self.prev_end() as usize, self.prev_end() as usize));
+                Ok(self.new_stmt(span, StmtKind::LocalDecl(idx)))
+            }
             Tok::Ident if self.peek(1).kind == Tok::Colon => {
                 let after = self.peek(2).kind;
                 if matches!(after, Tok::For | Tok::Switch) {
@@ -957,6 +1562,35 @@ impl<'s> Parser<'s> {
             }
             _ => self.simple_stmt(),
         }
+    }
+
+    /// `when cond { ... } [else when ... | else { ... }]` inside a procedure (at `when`).
+    fn when_stmt(&mut self) -> PResult<StmtId> {
+        let kw = self.expect(Tok::When, "'when'")?;
+        let cond = self.header(|p| p.expr())?;
+        let then_ = self.body()?;
+        if self.cur().kind == Tok::Semicolon && self.cur().newline && self.peek(1).kind == Tok::Else {
+            self.skip_newline_for_literal();
+        }
+        let else_ = if self.kind() == Tok::Else {
+            self.advance();
+            if self.kind() == Tok::When {
+                self.depth += 1;
+                if self.depth > MAX_NESTING {
+                    return self.too_deep(self.cur().span);
+                }
+                let r = self.when_stmt();
+                self.depth -= 1;
+                Some(r?)
+            } else {
+                let b = self.body()?;
+                Some(self.new_stmt(b.span, StmtKind::Block(b)))
+            }
+        } else {
+            None
+        };
+        let span = kw.span.to(Span::new(self.prev_end() as usize, self.prev_end() as usize));
+        Ok(self.new_stmt(span, StmtKind::When { cond, then_, else_ }))
     }
 
     fn set_partial(&mut self, s: StmtId) {
@@ -1001,7 +1635,8 @@ impl<'s> Parser<'s> {
             Tok::AndNotEq => Some(Some(BinaryOp::AndNot)),
             Tok::ShlEq => Some(Some(BinaryOp::Shl)),
             Tok::ShrEq => Some(Some(BinaryOp::Shr)),
-            Tok::CmpAndEq | Tok::CmpOrEq => return self.unsupported(t.span, "'&&=' and '||='"),
+            Tok::CmpAndEq => Some(Some(BinaryOp::CmpAnd)),
+            Tok::CmpOrEq => Some(Some(BinaryOp::CmpOr)),
             _ => None,
         };
         if let Some(op) = assign_op {
@@ -1038,9 +1673,6 @@ impl<'s> Parser<'s> {
                 let mut values = ExprList::EMPTY;
                 if matches!(self.kind(), Tok::Eq | Tok::Colon) {
                     self.advance();
-                    if is_const && self.kind() == Tok::Proc {
-                        return self.unsupported(self.cur().span, "nested procedures");
-                    }
                     values = self.expr_list()?;
                 }
                 let kind = if is_const { StmtKind::Const { names, ty, values } } else { StmtKind::Var { names, ty, values } };
@@ -1127,6 +1759,7 @@ impl<'s> Parser<'s> {
         let kw = self.expect(Tok::For, "'for'")?;
         let fin = |p: &Self| kw.span.to(Span::new(p.prev_end() as usize, p.prev_end() as usize));
         if self.kind() == Tok::OpenBrace {
+            self.no_compound = None;
             let body = self.block()?;
             let span = fin(self);
             return Ok(self.new_stmt(span, StmtKind::For { label, init: None, cond: None, post: None, body }));
@@ -1134,7 +1767,12 @@ impl<'s> Parser<'s> {
         // Range loop: `for x in a..<b`, `for in a..<b`.
         let is_range = self.kind() == Tok::In
             || (self.kind() == Tok::Ident && self.peek(1).kind == Tok::In)
-            || (self.kind() == Tok::Ident && self.peek(1).kind == Tok::Comma);
+            || (self.kind() == Tok::Ident && self.peek(1).kind == Tok::Comma && self.peek(2).kind == Tok::Ident && self.peek(3).kind == Tok::In)
+            || (self.kind() == Tok::Ident
+                && self.peek(1).kind == Tok::Comma
+                && self.peek(2).kind == Tok::And
+                && self.peek(3).kind == Tok::Ident
+                && self.peek(4).kind == Tok::In);
         let is_range = is_range || (self.kind() == Tok::And && self.peek(1).kind == Tok::Ident && matches!(self.peek(2).kind, Tok::In | Tok::Comma));
         if is_range {
             let by_ref = if self.kind() == Tok::And {
@@ -1144,8 +1782,13 @@ impl<'s> Parser<'s> {
                 false
             };
             let var = if self.kind() == Tok::Ident { Some(self.ident()?) } else { None };
+            let mut second_ref = false;
             let second = if self.kind() == Tok::Comma {
                 self.advance();
+                if self.kind() == Tok::And {
+                    self.advance();
+                    second_ref = true;
+                }
                 Some(self.ident()?)
             } else {
                 None
@@ -1164,9 +1807,9 @@ impl<'s> Parser<'s> {
                 self.no_compound = None;
                 let body = self.body()?;
                 let span = fin(self);
-                return Ok(self.new_stmt(span, StmtKind::ForIn { label, vals, by_ref, x: lo, body }));
+                return Ok(self.new_stmt(span, StmtKind::ForIn { label, vals, by_ref, second_ref, x: lo, body, reverse: false }));
             }
-            if second.is_some() || by_ref {
+            if second.is_some() || by_ref || second_ref {
                 return self.unsupported(kw.span, "two-variable or by-reference interval loops");
             }
             let (lo, hi, inclusive) = self.range_after(lo)?;
@@ -1374,8 +2017,22 @@ impl<'s> Parser<'s> {
                     x = self.new_expr(span, ExprKind::Ternary { cond, then_: x, else_: b });
                     continue;
                 }
-                Tok::When => return self.unsupported(t.span, "'when' ternary expressions"),
-                Tok::OrElse => return self.unsupported(t.span, "'or_else'"),
+                Tok::When => {
+                    self.advance();
+                    let cond = self.expr()?;
+                    self.expect(Tok::Else, "'else' in 'when' ternary expression")?;
+                    let b = self.expr()?;
+                    let span = self.espan(x).to(self.espan(b));
+                    x = self.new_expr(span, ExprKind::WhenTernary { cond, then_: x, else_: b });
+                    continue;
+                }
+                Tok::OrElse => {
+                    self.advance();
+                    let y = self.binary(prec + 1)?;
+                    let span = self.espan(x).to(self.espan(y));
+                    x = self.new_expr(span, ExprKind::OrElse { x, y });
+                    continue;
+                }
                 _ => {}
             }
             let op = match t.kind {
@@ -1469,7 +2126,12 @@ impl<'s> Parser<'s> {
                 let span = t.span.to(self.espan(x));
                 return Ok(self.new_expr(span, ExprKind::Cast { ty, x }));
             }
-            Tok::AutoCast => return self.unsupported(t.span, "'auto_cast'"),
+            Tok::AutoCast => {
+                self.advance();
+                let x = self.unary()?;
+                let span = t.span.to(self.espan(x));
+                return Ok(self.new_expr(span, ExprKind::AutoCast(x)));
+            }
             _ => {}
         }
         let x = self.primary()?;
@@ -1487,7 +2149,13 @@ impl<'s> Parser<'s> {
         let saved = self.no_compound.take();
         let mark = self.s_exprs.len();
         while self.kind() != Tok::CloseBrace {
-            let e = self.expr()?;
+            let mut e = self.expr()?;
+            if matches!(self.kind(), Tok::RangeHalf | Tok::RangeFull) {
+                let inclusive = self.advance().kind == Tok::RangeFull;
+                let hi = self.expr()?;
+                let span = self.espan(e).to(self.espan(hi));
+                e = self.new_expr(span, ExprKind::RangeKey { lo: e, hi, inclusive });
+            }
             let e = if self.kind() == Tok::Eq {
                 self.advance();
                 let v = self.expr()?;
@@ -1515,38 +2183,44 @@ impl<'s> Parser<'s> {
             match self.kind() {
                 Tok::OpenBrace
                     if self.compound_allowed()
-                        && matches!(self.f.expr(x).kind, ExprKind::Ident(_) | ExprKind::ArrayType { .. } | ExprKind::SliceType(_) | ExprKind::TypeLit(_)) =>
+                        && matches!(
+                            self.f.expr(x).kind,
+                            ExprKind::Ident(_)
+                                | ExprKind::Selector { .. }
+                                | ExprKind::Call { .. }
+                                | ExprKind::ArrayType { .. }
+                                | ExprKind::SliceType(_)
+                                | ExprKind::DynArrayType(_)
+                                | ExprKind::FixedDynArrayType { .. }
+                                | ExprKind::MapType { .. }
+                                | ExprKind::MatrixType { .. }
+                                | ExprKind::MultiPointerType(_)
+                                | ExprKind::TypeDirective { .. }
+                                | ExprKind::TypeLit(_)
+                        ) =>
                 {
                     let span = self.espan(x);
                     x = self.compound(Some(x), span)?;
                 }
                 Tok::OpenParen => {
+                    x = self.call_args(x)?;
+                }
+                Tok::OrReturn => {
+                    let t = self.advance();
+                    let span = self.espan(x).to(t.span);
+                    x = self.new_expr(span, ExprKind::OrReturn(x));
+                }
+                Tok::OrBreak | Tok::OrContinue => {
+                    let t = self.advance();
+                    let label = if self.kind() == Tok::Ident { Some(self.ident()?) } else { None };
+                    let span = self.espan(x).to(t.span);
+                    x = self.new_expr(span, ExprKind::OrBranch { x, is_continue: t.kind == Tok::OrContinue, label });
+                }
+                Tok::ArrowRight => {
                     self.advance();
-                    self.enter_parens();
-                    let mark = self.s_exprs.len();
-                    loop {
-                        if self.kind() == Tok::CloseParen {
-                            break;
-                        }
-                        if self.kind() == Tok::Ellipsis {
-                            return self.unsupported(self.cur().span, "spread arguments");
-                        }
-                        let a = self.expr()?;
-                        if self.kind() == Tok::Eq {
-                            return self.unsupported(self.espan(a), "named arguments");
-                        }
-                        self.s_exprs.push(a);
-                        if self.kind() == Tok::Comma {
-                            self.advance();
-                        } else {
-                            break;
-                        }
-                    }
-                    self.level -= 1;
-                    let close = self.expect(Tok::CloseParen, "')'")?;
-                    let args = self.close_exprs(mark);
-                    let span = self.espan(x).to(close.span);
-                    x = self.new_expr(span, ExprKind::Call { callee: x, args });
+                    let name = self.ident()?;
+                    let span = self.espan(x).to(name.span);
+                    x = self.new_expr(span, ExprKind::ArrowSel { x, name });
                 }
                 Tok::Period => {
                     self.advance();
@@ -1565,7 +2239,11 @@ impl<'s> Parser<'s> {
                             let span = self.espan(x).to(close.span);
                             x = self.new_expr(span, ExprKind::TypeAssert { x, ty });
                         }
-                        Tok::Question => return self.unsupported(self.cur().span, "'.?' type assertions"),
+                        Tok::Question => {
+                            let q = self.advance();
+                            let span = self.espan(x).to(q.span);
+                            x = self.new_expr(span, ExprKind::MaybeUnwrap(x));
+                        }
                         _ => {
                             let t = self.cur();
                             return self.syntax(t.span, format!("Expected a selector, got {}", token_desc(&t, self.src)));
@@ -1585,7 +2263,14 @@ impl<'s> Parser<'s> {
                         x = self.new_expr(span, ExprKind::Slice { x, lo, hi });
                     } else {
                         if self.kind() == Tok::Comma {
-                            return self.unsupported(self.cur().span, "matrix indexing");
+                            self.advance();
+                            let col = self.expr()?;
+                            self.level -= 1;
+                            let close = self.expect(Tok::CloseBracket, "']'")?;
+                            let span = self.espan(x).to(close.span);
+                            let row = lo.expect("row index");
+                            x = self.new_expr(span, ExprKind::MatrixIndex { x, row, col });
+                            continue;
                         }
                         self.level -= 1;
                         let close = self.expect(Tok::CloseBracket, "']'")?;
@@ -1626,6 +2311,7 @@ impl<'s> Parser<'s> {
                     let digits: String = digits.chars().filter(|&c| c != '_').collect();
                     let bits = u64::from_str_radix(&digits, 16).ok();
                     let value = match (digits.len(), bits) {
+                        (4, Some(b)) => Some(f16_bits_to_f64(b as u16)).filter(|f| !f.is_nan() || b & 0x0200 != 0),
                         (8, Some(b)) => Some(f32::from_bits(b as u32)).filter(|f| !f.is_nan() || b & 0x0040_0000 != 0).map(f64::from),
                         (16, Some(b)) => Some(f64::from_bits(b)).filter(|f| !f.is_nan() || b & 0x0008_0000_0000_0000 != 0),
                         _ => None,
@@ -1638,7 +2324,7 @@ impl<'s> Parser<'s> {
                     ExprKind::Float(self.f.add_lit(text.as_bytes()))
                 }
             }
-            Tok::Imag => return self.unsupported(t.span, "imaginary literals"),
+            Tok::Imag => ExprKind::Imag(self.f.add_lit(text.as_bytes())),
             Tok::Rune => ExprKind::Rune(lexer::decode_rune(text).map_err(|e| Diag::new(t.span, Category::Syntax, e))?),
             Tok::Str => {
                 let bytes = lexer::decode_string(text).map_err(|e| Diag::new(t.span, Category::Syntax, e))?;
@@ -1653,20 +2339,52 @@ impl<'s> Parser<'s> {
                 let span = t.span.to(close.span);
                 return Ok(self.new_expr(span, ExprKind::Paren(inner)));
             }
-            Tok::Proc => return self.unsupported(t.span, "procedure literals as values"),
-            Tok::Context => return self.unsupported(t.span, "'context'"),
-            Tok::Hash => return self.unsupported(t.span, "directives"),
+            Tok::Proc if self.peek(1).kind == Tok::OpenBrace => {
+                self.advance();
+                self.advance();
+                self.enter_parens();
+                let mark = self.s_exprs.len();
+                while self.kind() != Tok::CloseBrace {
+                    let mut e = self.expr()?;
+                    if self.kind() == Tok::Where {
+                        self.advance();
+                        let cond = self.expr()?;
+                        let span = self.espan(e).to(self.espan(cond));
+                        e = self.new_expr(span, ExprKind::GroupWhere { x: e, cond });
+                    }
+                    self.s_exprs.push(e);
+                    if self.kind() == Tok::Comma {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                self.level -= 1;
+                let close = self.expect(Tok::CloseBrace, "'}'")?;
+                let procs = self.close_exprs(mark);
+                return Ok(self.new_expr(t.span.to(close.span), ExprKind::ProcGroup(procs)));
+            }
+            Tok::Proc => {
+                let saved = self.no_compound.take();
+                let lit = self.proc_lit();
+                self.no_compound = saved;
+                let lit = lit?;
+                return Ok(self.proc_expr(lit));
+            }
+            Tok::Context => ExprKind::Context,
+            Tok::Hash => return self.hash_operand(),
             Tok::Period => {
                 self.advance();
                 let name = self.ident()?;
                 return Ok(self.new_expr(t.span.to(name.span), ExprKind::ImplicitSel(name)));
             }
-            Tok::OpenBrace if self.compound_allowed() => return self.compound(None, t.span),
+            // Upstream `parse_operand`: `{` in operand position is always a compound literal.
+            Tok::OpenBrace => return self.compound(None, t.span),
             Tok::OpenBracket | Tok::Struct | Tok::Enum | Tok::Union | Tok::BitSet | Tok::Distinct => {
                 return self.type_expr();
             }
             Tok::Map | Tok::BitField | Tok::Matrix | Tok::Typeid | Tok::Dollar => {
-                return self.unsupported(t.span, &format!("'{}'", self.text(t)));
+                return self.type_expr();
             }
             Tok::Uninit => {
                 self.advance();
@@ -1676,6 +2394,19 @@ impl<'s> Parser<'s> {
         };
         self.advance();
         Ok(self.new_expr(t.span, kind))
+    }
+}
+
+/// The value of an IEEE binary16 bit pattern (exact in f64).
+pub fn f16_bits_to_f64(b: u16) -> f64 {
+    let sign = if b & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exp = ((b >> 10) & 0x1f) as i32;
+    let frac = (b & 0x3ff) as f64;
+    match exp {
+        0 => sign * frac * 2f64.powi(-24),
+        31 if frac == 0.0 => sign * f64::INFINITY,
+        31 => f64::NAN,
+        _ => sign * (1.0 + frac / 1024.0) * 2f64.powi(exp - 15),
     }
 }
 
@@ -1713,7 +2444,8 @@ mod tests {
 
     #[test]
     fn unsupported_is_not_syntax() {
-        let e = parse_file("package main\nmain :: proc() { when true {} }\n").unwrap_err();
+        // Valid Odin outside Vili's support: a hexadecimal float literal of unusual width.
+        let e = parse_file("package main\nmain :: proc() { x := 0h1 }\n").unwrap_err();
         assert_eq!(e.cat, Category::Unsupported);
     }
 

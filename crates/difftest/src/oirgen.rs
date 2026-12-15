@@ -1077,7 +1077,7 @@ fn lower(p: &Prog) -> Module {
         .statics
         .iter()
         .enumerate()
-        .map(|(k, (size, align, init))| Static { name: format!("ms{k}"), size: *size, align: *align, init: init.clone(), relocs: vec![] })
+        .map(|(k, (size, align, init))| Static { name: format!("ms{k}"), size: *size, align: *align, init: init.clone(), relocs: vec![], thread_local: false })
         .collect();
     if !p.mem.ps.is_empty() {
         let relocs = p
@@ -1094,7 +1094,7 @@ fn lower(p: &Prog) -> Module {
                 (8 * j as u32, t)
             })
             .collect();
-        m.statics.push(Static { name: "mps".into(), size: 8 * p.mem.ps.len() as u32, align: 8, init: vec![], relocs });
+        m.statics.push(Static { name: "mps".into(), size: 8 * p.mem.ps.len() as u32, align: 8, init: vec![], relocs, thread_local: false });
     }
     let mut tag = 0u64;
     let last = p.funcs.len() - 1;

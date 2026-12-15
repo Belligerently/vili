@@ -174,7 +174,8 @@ fn check_one(src: &str) -> Result<bool, String> {
     let r = catch_unwind(AssertUnwindSafe(|| {
         let Ok(ast) = vili::parser::parse_file(src) else { return Ok(false) };
         let Ok(mut ck) = vili::check::check(&ast) else { return Ok(false) };
-        let m = vili::lower::lower(&ast, &mut ck);
+        // A checked program the lowering refuses is a checker/lowering mismatch.
+        let m = vili::lower::lower(&ast, &mut ck).map_err(|d| format!("lowering refused a checked program: [{}] {}", d.cat.name(), d.msg))?;
         let _ = oir::print::module_str(&m);
         let v = oir::verify::verify(m).map_err(|errs| format!("OIR verification failed: {}", errs[0].msg))?;
         codegen_native::compile(&v, codegen_native::Mode::Fast).map_err(|e| format!("native backend: {e}"))?;

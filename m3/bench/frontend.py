@@ -34,7 +34,8 @@ QUICK = "--quick" in sys.argv
 PROCS = 3 if QUICK else 5
 if "--procs" in sys.argv:
     PROCS = int(sys.argv[sys.argv.index("--procs") + 1])
-OUT = os.path.join(ROOT, "work", "m3bench-quick", LABEL) if QUICK else os.path.join(ROOT, "m3", "results", "frontend", LABEL)
+# RESULTS_ROOT (M4) redirects the results so later milestones never write under m3/results.
+OUT = os.path.join(ROOT, "work", "m3bench-quick", LABEL) if QUICK else os.path.join(os.environ.get("RESULTS_ROOT") or os.path.join(ROOT, "m3", "results", "frontend"), LABEL)
 RAW = os.path.join(OUT, "raw")
 WL = os.path.join(ROOT, "work", "m1bench")
 WORKLOADS = [("hello", "hello.odin", 50), ("S3", "S3_synth_1k.odin", 50), ("S4", "S4_synth_10k.odin", 20), ("S5", "S5_synth_100k.odin", 5)]

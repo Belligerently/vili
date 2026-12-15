@@ -4,8 +4,64 @@
 use super::*;
 
 impl<'a> Checker<'a> {
+    /// The operand an identifier (or a package member `pkg.name`) denotes.
+    pub(super) fn sym_operand(&mut self, e: &Expr, s: SymId, name: &str) -> PResult<Operand> {
+        self.resolve_sym(s)?;
+        self.out.set_ident(e.id, s);
+        match &self.out.syms[s].kind {
+            SymKind::Const { ty, val } => Ok(Operand::value(*ty, Some(val.clone()))),
+            SymKind::ConstExpr { ty, .. } => Ok(Operand::value(*ty, None)),
+            SymKind::Var { ty, mutable, storage, .. } => {
+                if let Storage::Global(g) = storage
+                    && let Some(top) = self.dep_stack.last_mut()
+                {
+                    top.push(Dep::Global(*g));
+                }
+                Ok(Operand { ty: *ty, val: None, kind: OpKind::Value, addr: *mutable })
+            }
+            SymKind::TypeName(t) => Ok(Operand { ty: *t, val: None, kind: OpKind::TypeExpr(*t), addr: false }),
+            SymKind::Proc(pid) => {
+                // A procedure is a value of its procedure type (M4).
+                let pid = *pid;
+                self.reach_proc(pid);
+                if self.out.procs[pid].poly {
+                    // A template has no type until a call instantiates it.
+                    return Ok(Operand { ty: TypeId::INVALID, val: None, kind: OpKind::ProcRef, addr: false });
+                }
+                Ok(Operand::value(self.out.procs[pid].ty, None))
+            }
+            SymKind::ProcGroup(_) => Ok(Operand { ty: TypeId::INVALID, val: None, kind: OpKind::ProcRef, addr: false }),
+            SymKind::Builtin(b) => Ok(Operand { ty: TypeId::INVALID, val: None, kind: OpKind::Builtin(*b), addr: false }),
+            SymKind::Nil => Ok(Operand::value(TypeId::UNTYPED_NIL, None)),
+            SymKind::ForeignLib(_) => err(at(e.span), Category::TypeMismatch, format!("'{name}' is a foreign library, not a value")),
+            SymKind::Package(_) | SymKind::Intrinsics | SymKind::BuiltinPkg => {
+                err(at(e.span), Category::TypeMismatch, format!("'{name}' is a package, not a value"))
+            }
+            SymKind::Unsupported => err(at(e.span), Category::Unsupported, format!("'{name}' is not supported by Vili (M1 subset)")),
+            SymKind::Pending(_) | SymKind::InProgress => err(at(e.span), Category::InvalidOp, format!("Cyclic reference to '{name}'")),
+        }
+    }
+
+    /// If `x` names an imported package, the member `name` of it.
+    pub(super) fn package_selector(&mut self, x: &Expr, name: &Name) -> PResult<Option<SymId>> {
+        let ExprKind::Ident(sym) = x.kind else { return Ok(None) };
+        let Some(s) = self.lookup(sym) else { return Ok(None) };
+        match self.out.syms[s].kind {
+            SymKind::Package(p) => {
+                self.out.set_ident(x.id, s);
+                Ok(Some(self.pkg_member(p, name, x.span)?))
+            }
+            SymKind::Intrinsics => {
+                self.out.set_ident(x.id, s);
+                Ok(Some(self.intrinsic_sym(name)?))
+            }
+            SymKind::BuiltinPkg => err(at(name.span), Category::Unsupported, format!("builtin.{} is not supported by Vili yet", self.nm(name))),
+            _ => Ok(None),
+        }
+    }
+
     pub(super) fn record(&mut self, e: &Expr, op: &Operand) {
-        self.out.types[e.id.index()] = op.ty;
+        self.out.set_ty(e.id, op.ty);
         self.out.set_const(e.id, op.val.clone());
     }
 
@@ -52,7 +108,7 @@ impl<'a> Checker<'a> {
             ExprKind::HexFloat(bits) => Ok(Operand::value(TypeId::UNTYPED_FLOAT, Some(ConstVal::Float(FVal::F64(f64::from_bits(self.file.hex_bits(bits))))))),
             ExprKind::Rune(r) => Ok(Operand::value(TypeId::UNTYPED_RUNE, Some(ConstVal::Int(BigInt::from_i128(r as i128))))),
             ExprKind::Str(s) => Ok(Operand::value(TypeId::UNTYPED_STRING, Some(ConstVal::Str(Rc::from(self.file.lit(s)))))),
-            ExprKind::Paren(inner) => self.expr(self.ex(inner), hint),
+            ExprKind::Paren(inner) | ExprKind::InlineCall { x: inner, .. } => self.expr(self.ex(inner), hint),
             ExprKind::Ident(sym) => {
                 let name = self.sym_str(sym);
                 if name == "_" {
@@ -61,19 +117,29 @@ impl<'a> Checker<'a> {
                 let Some(s) = self.lookup(sym) else {
                     return err(at(e.span), Category::Undeclared, format!("Undeclared name: {name}"));
                 };
-                self.resolve_sym(s)?;
-                self.out.set_ident(e.id, s);
-                match &self.out.syms[s].kind {
-                    SymKind::Const { ty, val } => Ok(Operand::value(*ty, Some(val.clone()))),
-                    SymKind::Var { ty, mutable, .. } => Ok(Operand { ty: *ty, val: None, kind: OpKind::Value, addr: *mutable }),
-                    SymKind::TypeName(t) => Ok(Operand { ty: *t, val: None, kind: OpKind::TypeExpr(*t), addr: false }),
-                    SymKind::Proc(_) | SymKind::ProcGroup(_) => Ok(Operand { ty: TypeId::INVALID, val: None, kind: OpKind::ProcRef, addr: false }),
-                    SymKind::Builtin(b) => Ok(Operand { ty: TypeId::INVALID, val: None, kind: OpKind::Builtin(*b), addr: false }),
-                    SymKind::Nil => Ok(Operand::value(TypeId::UNTYPED_NIL, None)),
-                    SymKind::ForeignLib(_) => err(at(e.span), Category::TypeMismatch, format!("'{name}' is a foreign library, not a value")),
-                    SymKind::Unsupported => err(at(e.span), Category::Unsupported, format!("'{name}' is not supported by Vili (M1 subset)")),
-                    SymKind::Pending(_) | SymKind::InProgress => err(at(e.span), Category::InvalidOp, format!("Cyclic reference to '{name}'")),
-                }
+                self.sym_operand(e, s, name)
+            }
+            ExprKind::Context => {
+                let t = self.context_type(e.span)?;
+                // A procedure without its own `context` (non-"odin") gets one on first use.
+                self.need_context();
+                Ok(Operand::place(t))
+            }
+            ExprKind::WhenTernary { cond, then_, else_ } => {
+                // Only the chosen branch is checked (upstream `check_ternary_when_expr`).
+                let c = self.ex(cond);
+                let co = self.expr(c, Some(TypeId::BOOL))?;
+                let Some(ConstVal::Bool(t)) = co.val.filter(|_| co.ty.is_boolean()) else {
+                    return err(at(c.span), Category::InvalidOp, format!("Non-constant boolean 'when' condition: '{}'", self.text(c)));
+                };
+                let chosen = self.ex(if t { then_ } else { else_ });
+                let o = self.expr(chosen, hint)?;
+                // The node shares the branch's final type and value.
+                Ok(o)
+            }
+            ExprKind::Directive { name, args } => {
+                let args = self.ls(args).to_vec();
+                self.directive_expr(e, &name, &args)
             }
             ExprKind::Unary { op, x } => self.unary(e, op, self.ex(x), hint),
             ExprKind::Binary { op, op_span, l, r } => {
@@ -133,8 +199,17 @@ impl<'a> Checker<'a> {
                 let t = self.resolve_type(self.ex(ty))?;
                 self.conversion(e, t, self.ex(x))
             }
-            ExprKind::Call { callee, args } => self.call(e, self.ex(callee), self.ls(args)),
+            ExprKind::Call { callee, args } => self.call(e, self.ex(callee), self.ls(args), hint),
             _ => self.aggr_expr(e, hint),
+        }
+    }
+
+    /// [`Self::expect_value`] for an operand converted to `target`: a type is a value of
+    /// type `typeid` (upstream `check_is_assignable_to`, `Addressing_Type` to `typeid`).
+    pub(super) fn expect_value_for(&self, e: &Expr, op: &Operand, target: TypeId) -> PResult<()> {
+        match op.kind {
+            OpKind::TypeExpr(_) if target.core() == Core::Typeid => Ok(()),
+            _ => self.expect_value(e, op),
         }
     }
 
@@ -152,11 +227,14 @@ impl<'a> Checker<'a> {
     fn in_expr(&mut self, op: BinaryOp, op_span: Span, l: &Expr, r: &Expr) -> PResult<Operand> {
         let ro = self.expr(r, None)?;
         self.expect_value(r, &ro)?;
+        if ro.ty.core() == Core::Map {
+            return self.map_in(l, r, ro.ty);
+        }
         let Some(crate::types::TypeKind::BitSet { elem, lo, hi, .. }) = self.base_kind(ro.ty) else {
             return err(at(op_span), Category::InvalidOp, format!("Expected a bit_set on the right of '{}', got '{}'", op.symbol(), self.tname(ro.ty)));
         };
         let lo_ = self.expr(l, Some(elem))?;
-        self.expect_value(l, &lo_)?;
+        self.expect_value_for(l, &lo_, elem)?;
         self.convert(l, &lo_, elem, "'in' expression")?;
         if let (Some(ConstVal::Int(x)), Some(ConstVal::Int(m))) = (self.out.const_of(l.id).cloned(), &ro.val) {
             let x = x.to_i128().unwrap_or(i128::MAX);
@@ -208,7 +286,21 @@ impl<'a> Checker<'a> {
     }
 
     /// Typing and folding of a non-logical binary operation with an already-checked lhs.
+    /// A type compared with a `typeid` (or another type): its typeid constant.
+    fn typeid_operand(&mut self, e: &Expr, op: Operand) -> Operand {
+        match op.kind {
+            OpKind::TypeExpr(t) => {
+                self.need_type_info(t);
+                let v = Some(ConstVal::Typeid(t));
+                self.set_final(e, TypeId::TYPEID, v.clone());
+                Operand::value(TypeId::TYPEID, v)
+            }
+            _ => op,
+        }
+    }
+
     pub(super) fn binary_typed(&mut self, op: BinaryOp, op_span: Span, l: &Expr, lo: Operand, r: &Expr, hint: Option<TypeId>) -> PResult<Operand> {
+        let lo = if op.is_comparison() { self.typeid_operand(l, lo) } else { lo };
         self.expect_value(l, &lo)?;
         if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
             return self.shift(op, op_span, l, lo, r, hint);
@@ -217,6 +309,7 @@ impl<'a> Checker<'a> {
         // that need one: implicit selectors (`c == .A`) and untyped compound literals.
         let needs_hint = matches!(strip_paren(self.file, r).kind, ExprKind::ImplicitSel(_) | ExprKind::Compound { ty: None, .. });
         let ro = self.expr(r, if lo.ty.is_untyped() || (op.is_comparison() && !needs_hint) { None } else { Some(lo.ty) })?;
+        let ro = if op.is_comparison() { self.typeid_operand(r, ro) } else { ro };
         self.expect_value(r, &ro)?;
         let t = self.unify(l, &lo, r, &ro, at(op_span))?;
         if t == TypeId::INVALID {
@@ -233,7 +326,8 @@ impl<'a> Checker<'a> {
                 _ if nil_cmp => TypeTable::nillable(t.core()),
                 Core::String | Core::UntypedString | Core::Enum => true,
                 Core::BitSet => true,
-                Core::Pointer | Core::MultiPointer | Core::Rawptr => true,
+                Core::Pointer | Core::MultiPointer | Core::Rawptr | Core::Typeid => true,
+                Core::Struct | Core::Array | Core::Union if !ordered => self.out.tt.comparable(t),
                 _ if ordered => t.is_numeric(),
                 _ => t.is_numeric() || t.is_boolean(),
             };
@@ -271,6 +365,19 @@ impl<'a> Checker<'a> {
                     return Ok(Operand::value(TypeId::BOOL, Some(ConstVal::Bool(v))));
                 }
                 return Ok(Operand::value(TypeId::BOOL, None));
+            }
+            if let (Some(ConstVal::Typeid(a)), Some(ConstVal::Typeid(b))) = (&lv, &rv) {
+                // Types compare by identity; their order is that of their typeid values.
+                let (a, b) = (self.out.tt.typeid_of(*a), self.out.tt.typeid_of(*b));
+                let v = match op {
+                    BinaryOp::Eq => a == b,
+                    BinaryOp::NotEq => a != b,
+                    BinaryOp::Lt => a < b,
+                    BinaryOp::LtEq => a <= b,
+                    BinaryOp::Gt => a > b,
+                    _ => a >= b,
+                };
+                return Ok(Operand::value(res_ty, Some(ConstVal::Bool(v))));
             }
             if let (Some(a), Some(b)) = (&lv, &rv) {
                 return Ok(Operand::value(res_ty, Some(ConstVal::Bool(fold_compare(op, a, b)))));
@@ -348,6 +455,9 @@ impl<'a> Checker<'a> {
                 };
                 return err(at(r.span), Category::DivByZeroConst, msg);
             }
+        }
+        if matches!(op, BinaryOp::Quo | BinaryOp::Mod | BinaryOp::ModMod) && is_wide(t) && (lv.is_none() || rv.is_none()) {
+            return no_wide(op_span, "division");
         }
         if let (Some(a), Some(b)) = (lv, rv) {
             let v = fold_arith(op, &a, &b, t).map_err(|m| Diag::new(at(l.span), Category::Unsupported, m))?;
@@ -429,7 +539,7 @@ impl<'a> Checker<'a> {
     /// Resolve an untyped non-constant expression (rooted in shifts of untyped constants)
     /// to the type `t` required by its context.
     pub(super) fn retype(&mut self, e: &Expr, t: TypeId) -> PResult<()> {
-        let operand = |s: &Self, x: &Expr| Operand::value(s.out.types[x.id.index()], s.out.const_of(x.id).cloned());
+        let operand = |s: &Self, x: &Expr| Operand::value(s.out.ty(x.id), s.out.const_of(x.id).cloned());
         match e.kind {
             ExprKind::Paren(x) => self.retype(self.ex(x), t)?,
             ExprKind::Binary { op: BinaryOp::Shl | BinaryOp::Shr, l, .. } => {
@@ -460,7 +570,7 @@ impl<'a> Checker<'a> {
             }
             _ => return err(at(e.span), Category::Unsupported, "this untyped non-constant expression is not supported by Vili (M1 subset)"),
         }
-        self.out.types[e.id.index()] = t;
+        self.out.set_ty(e.id, t);
         Ok(())
     }
 
@@ -535,14 +645,9 @@ impl<'a> Checker<'a> {
                     return err(at(e.span), Category::InvalidOp, "Operator '~' is only allowed with integers");
                 };
                 let v = o.val.map(|v| match v {
-                    ConstVal::Int(i) => {
-                        // Typed constants fit in 64 bits.
-                        let i = i.to_i128().expect("typed constant");
-                        let mask: i128 = (1i128 << it.bits()) - 1;
-                        let raw = !i & mask;
-                        let sv = if it.signed() && raw >> (it.bits() - 1) & 1 == 1 { raw - (1i128 << it.bits()) } else { raw };
-                        ConstVal::Int(BigInt::from_i128(sv))
-                    }
+                    // The complement within the type: `-x - 1` signed, `max - x` unsigned.
+                    ConstVal::Int(i) if it.signed() => ConstVal::Int(i.neg().sub(&BigInt::from_i128(1))),
+                    ConstVal::Int(i) => ConstVal::Int(it.max().sub(&i)),
                     other => other,
                 });
                 Ok(Operand::value(t, v))
@@ -553,7 +658,7 @@ impl<'a> Checker<'a> {
 
 fn strip_paren<'f>(f: &'f File, e: &'f Expr) -> &'f Expr {
     match e.kind {
-        ExprKind::Paren(x) => strip_paren(f, f.expr(x)),
+        ExprKind::Paren(x) | ExprKind::InlineCall { x, .. } => strip_paren(f, f.expr(x)),
         _ => e,
     }
 }

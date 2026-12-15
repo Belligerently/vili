@@ -1,0 +1,29 @@
+// BENCH_N: 400
+// Maps through base:runtime: insert, lookup, update, delete, iteration, growth and clear.
+main :: proc() {
+	n := bench_n()
+	m := make(map[int]int)
+	defer delete(m)
+	total: i64 = 0
+	for round in 0 ..< n {
+		for i in 0 ..< 2000 {
+			k := (i * 7919 + int(round) * 31) % 5003
+			m[k] += i
+		}
+		for i in 0 ..< 2000 {
+			if v, ok := m[i * 3]; ok {
+				total += i64(v & 0xff)
+			}
+		}
+		for k in 0 ..< 1500 {
+			delete_key(&m, k * 2)
+		}
+		for k, v in m {
+			total += i64((k ~ v) & 7)
+		}
+		if round % 64 == 63 {
+			clear(&m)
+		}
+	}
+	printf("%lld %lld\n", total, i64(len(m)))
+}

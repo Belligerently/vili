@@ -7,7 +7,10 @@ use object::write::{Object, Relocation, SectionId, StandardSection, Symbol, Symb
 use object::{Architecture, BinaryFormat, Endianness, RelocationFlags, SectionFlags, SectionKind, SymbolFlags, SymbolKind, SymbolScope, macho};
 use oir::{AddrOf, Linkage, Module};
 
-use object::macho::{ARM64_RELOC_BRANCH26, ARM64_RELOC_PAGE21, ARM64_RELOC_PAGEOFF12, ARM64_RELOC_UNSIGNED};
+use object::macho::{
+    ARM64_RELOC_BRANCH26, ARM64_RELOC_GOT_LOAD_PAGE21, ARM64_RELOC_GOT_LOAD_PAGEOFF12, ARM64_RELOC_PAGE21, ARM64_RELOC_PAGEOFF12, ARM64_RELOC_TLVP_LOAD_PAGE21,
+    ARM64_RELOC_TLVP_LOAD_PAGEOFF12, ARM64_RELOC_UNSIGNED,
+};
 
 /// Streaming Mach-O writer (M3A): functions are appended as they are compiled, so only one
 /// function's machine code is held outside the object at a time. Symbols, relocations and
@@ -120,7 +123,10 @@ impl<'m> Writer<'m> {
             .collect();
 
         // Statics (M3B): writable, in __data, with absolute pointer relocations whose
-        // addends are stored in place (Mach-O ARM64_RELOC_UNSIGNED).
+        // addends are stored in place (Mach-O ARM64_RELOC_UNSIGNED). Thread-local statics
+        // (M4) hold their initial value in __thread_data; their symbol names the
+        // `__thread_vars` descriptor the object writer adds (bootstrap, key, initializer).
+        let mut static_at: Vec<(SectionId, u64)> = Vec::with_capacity(m.statics.len());
         let static_syms: Vec<SymbolId> = m
             .statics
             .iter()
@@ -129,7 +135,7 @@ impl<'m> Writer<'m> {
                     name: st.name.as_bytes().to_vec(),
                     value: 0,
                     size: 0,
-                    kind: SymbolKind::Data,
+                    kind: if st.thread_local { SymbolKind::Tls } else { SymbolKind::Data },
                     scope: SymbolScope::Compilation,
                     weak: false,
                     section: SymbolSection::Undefined,
@@ -140,7 +146,7 @@ impl<'m> Writer<'m> {
                 for &(off, t) in &st.relocs {
                     let addend: u64 = match t {
                         AddrOf::Data(_, a) | AddrOf::Static(_, a) => a as u64,
-                        AddrOf::Func(_) => 0,
+                        AddrOf::Func(_) | AddrOf::Extern(_) => 0,
                     };
                     bytes[off as usize..off as usize + 8].copy_from_slice(&addend.to_le_bytes());
                 }
@@ -148,20 +154,23 @@ impl<'m> Writer<'m> {
                 if bytes.is_empty() {
                     bytes.push(0);
                 }
-                obj.add_symbol_data(sym, data_sec, &bytes, st.align.max(1) as u64);
+                let sec = if st.thread_local { obj.section_id(StandardSection::Tls) } else { data_sec };
+                let off = obj.add_symbol_data(sym, sec, &bytes, st.align.max(1) as u64);
+                static_at.push((sec, off));
                 sym
             })
             .collect();
         for (k, st) in m.statics.iter().enumerate() {
-            let sec_off = obj.symbol(static_syms[k]).value;
+            let (sec, sec_off) = static_at[k];
             for &(off, t) in &st.relocs {
                 let target = match t {
                     AddrOf::Data(d, _) => data_syms[d.index()],
                     AddrOf::Static(x, _) => static_syms[x.index()],
                     AddrOf::Func(f) => func_syms[f.index()],
+                    AddrOf::Extern(x) => extern_syms[x.index()],
                 };
                 obj.add_relocation(
-                    data_sec,
+                    sec,
                     Relocation {
                         offset: sec_off + off as u64,
                         symbol: target,
@@ -184,6 +193,10 @@ impl<'m> Writer<'m> {
                 RelocKind::Branch26 => (ARM64_RELOC_BRANCH26, true),
                 RelocKind::Page21 => (ARM64_RELOC_PAGE21, true),
                 RelocKind::PageOff12 => (ARM64_RELOC_PAGEOFF12, false),
+                RelocKind::GotPage21 => (ARM64_RELOC_GOT_LOAD_PAGE21, true),
+                RelocKind::GotPageOff12 => (ARM64_RELOC_GOT_LOAD_PAGEOFF12, false),
+                RelocKind::TlvPage21 => (ARM64_RELOC_TLVP_LOAD_PAGE21, true),
+                RelocKind::TlvPageOff12 => (ARM64_RELOC_TLVP_LOAD_PAGEOFF12, false),
             };
             obj.add_relocation(text, Relocation { offset, symbol: sym_of(s), addend: 0, flags: RelocationFlags::MachO { r_type, r_pcrel, r_length: 2 } })
                 .map_err(|e| e.to_string())?;

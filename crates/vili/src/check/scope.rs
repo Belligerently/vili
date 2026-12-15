@@ -9,20 +9,200 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn declare(&mut self, name: &Name, kind: SymKind) -> PResult<SymId> {
+        let in_file = matches!(kind, SymKind::Package(_) | SymKind::Intrinsics | SymKind::BuiltinPkg | SymKind::ForeignLib(_));
+        self.declare_at(name, kind, in_file)
+    }
+
+    /// Declare `name`; at package level, `file_scope` puts it in the current file's scope
+    /// (imports, foreign libraries and `@(private="file")` declarations).
+    pub(super) fn declare_at(&mut self, name: &Name, kind: SymKind, file_scope: bool) -> PResult<SymId> {
         if self.nm(name) == "_" {
             // The blank identifier declares nothing.
             return Ok(self.add_sym(Some(name.sym), name.span, kind));
         }
-        if self.scopes.last().unwrap().contains_key(&name.sym) {
+        let in_file = file_scope && self.scopes.len() == 1;
+        let clash = if self.scopes.len() > 1 {
+            self.scopes.last().unwrap().contains_key(&name.sym)
+        } else {
+            // Package and file scopes of one package share a namespace (upstream).
+            self.pkg_scopes[self.cur_pkg].contains_key(&name.sym) || self.file_scopes[self.cur_file].contains_key(&name.sym)
+        };
+        if clash {
             return err(at(name.span), Category::Redeclared, format!("Redeclaration of '{}' in this scope", self.nm(name)));
         }
         let id = self.add_sym(Some(name.sym), name.span, kind);
-        self.scopes.last_mut().unwrap().insert(name.sym, id);
+        let scope = if self.scopes.len() > 1 {
+            self.scopes.last_mut().unwrap()
+        } else if in_file {
+            &mut self.file_scopes[self.cur_file]
+        } else {
+            &mut self.pkg_scopes[self.cur_pkg]
+        };
+        scope.insert(name.sym, id);
         Ok(id)
     }
 
+    /// Local scopes (innermost first), then the current file's and package's scopes, then
+    /// the universe.
     pub(super) fn lookup(&self, name: Sym) -> Option<SymId> {
-        self.scopes.iter().rev().find_map(|s| s.get(&name).copied())
+        self.scopes[1..]
+            .iter()
+            .rev()
+            .chain([&self.file_scopes[self.cur_file], &self.pkg_scopes[self.cur_pkg], &self.scopes[0]])
+            .find_map(|s| s.get(&name).copied())
+    }
+
+    /// A predeclared enum type (upstream `add_global_enum_type`).
+    fn global_enum(&mut self, name: &str, values: &[(&str, i128)], base: TypeId) -> TypeId {
+        let fields: Vec<(Sym, i128)> = values.iter().map(|&(n, v)| (self.out.tt.names.intern(n), v)).collect();
+        let named = self.out.tt.declare_named(name, Core::Enum, false);
+        let e = self.out.tt.intern(crate::types::TypeKind::Enum(crate::types::EnumType { base, fields: fields.into() }));
+        self.out.tt.set_base(named, e);
+        named
+    }
+
+    fn build_constants(&mut self) -> Vec<(&'static str, SymKind)> {
+        let int = TypeId::int(IntTy::Int);
+        let k = |ty: TypeId, v: i128| SymKind::Const { ty, val: ConstVal::Int(BigInt::from_i128(v)) };
+        let b = |v: bool| SymKind::Const { ty: TypeId::UNTYPED_BOOL, val: ConstVal::Bool(v) };
+        let st = |v: &str| SymKind::Const { ty: TypeId::UNTYPED_STRING, val: ConstVal::Str(Rc::from(v.as_bytes())) };
+        let os = self.global_enum(
+            "Odin_OS_Type",
+            &[
+                ("Unknown", 0),
+                ("Windows", 1),
+                ("Darwin", 2),
+                ("Linux", 3),
+                ("FreeBSD", 4),
+                ("OpenBSD", 5),
+                ("NetBSD", 6),
+                ("WASI", 7),
+                ("JS", 8),
+                ("Orca", 9),
+                ("Freestanding", 10),
+            ],
+            int,
+        );
+        let arch = self.global_enum(
+            "Odin_Arch_Type",
+            &[("Unknown", 0), ("amd64", 1), ("i386", 2), ("arm32", 3), ("arm64", 4), ("wasm32", 5), ("wasm64p32", 6), ("riscv64", 7)],
+            int,
+        );
+        let mode =
+            self.global_enum("Odin_Build_Mode_Type", &[("Executable", 0), ("Dynamic", 1), ("Static", 2), ("Object", 3), ("Assembly", 4), ("LLVM_IR", 5)], int);
+        let endian = self.global_enum("Odin_Endian_Type", &[("Little", 0), ("Big", 1)], int);
+        let sub =
+            self.global_enum("Odin_Platform_Subtarget_Type", &[("Default", 0), ("iPhone", 1), ("iPhoneSimulator", 2), ("Android", 3), ("Playdate", 4)], int);
+        let pos = self.global_enum("Odin_Error_Pos_Style_Type", &[("Default", 0), ("Unix", 1)], int);
+        let opt = self.global_enum("Odin_Optimization_Mode", &[("None", -1), ("Minimal", 0), ("Size", 1), ("Speed", 2), ("Aggressive", 3)], int);
+        let winsub = self.global_enum(
+            "Odin_Windows_Subsystem_Type",
+            &[
+                ("Unknown", 0),
+                ("Boot_Application", 1),
+                ("Console", 2),
+                ("EFI_Application", 3),
+                ("EFI_Boot_Service_Driver", 4),
+                ("EFI_Rom", 5),
+                ("EFI_Runtime_Driver", 6),
+                ("Native", 7),
+                ("Posix", 8),
+                ("Windows", 9),
+                ("Windows_CE", 10),
+            ],
+            int,
+        );
+        // Upstream `ProcCallingConvention` (`_` is the inline-assembly convention).
+        let cc = self.global_enum(
+            "Odin_Calling_Convention",
+            &[
+                ("Invalid", 0),
+                ("Odin", 1),
+                ("Contextless", 2),
+                ("CDecl", 3),
+                ("Std_Call", 4),
+                ("Fast_Call", 5),
+                ("None", 6),
+                ("Naked", 7),
+                ("_", 8),
+                ("Win64", 9),
+                ("SysV", 10),
+                ("PreserveNone", 11),
+                ("PreserveMost", 12),
+                ("PreserveAll", 13),
+                ("Vector_Call", 14),
+            ],
+            TypeId::int(IntTy::U8),
+        );
+        let san = self.global_enum("Odin_Sanitizer_Flag", &[("Address", 0), ("Memory", 1), ("Thread", 2)], int);
+        let san_bits = self.out.tt.intern(crate::types::TypeKind::BitSet { elem: san, lo: 0, hi: 2, underlying: Some(TypeId::int(IntTy::U32)) });
+        let san_flags = self.out.tt.declare_named("Odin_Sanitizer_Flags", Core::BitSet, false);
+        self.out.tt.set_base(san_flags, san_bits);
+        let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as i128);
+        vec![
+            ("ODIN_VENDOR", st("odin")),
+            ("ODIN_VERSION", st("dev-2026-12")),
+            ("ODIN_BUILD_PROJECT_NAME", st("")),
+            ("ODIN_BEDROCK", b(false)),
+            ("ODIN_WINDOWS_SUBSYSTEM", k(winsub, 0)),
+            ("ODIN_WINDOWS_SUBSYSTEM_STRING", st("UNKNOWN")),
+            ("ODIN_OS", k(os, 2)),
+            ("ODIN_DEFAULT_CALLING_CONVENTION", k(cc, 1)),
+            ("ODIN_OS_STRING", st("darwin")),
+            ("ODIN_ARCH", k(arch, 4)),
+            ("ODIN_ARCH_STRING", st("arm64")),
+            ("ODIN_MICROARCH_STRING", st("apple-m1")),
+            ("ODIN_BUILD_MODE", k(mode, 0)),
+            ("ODIN_ENDIAN", k(endian, 0)),
+            ("ODIN_ENDIAN_STRING", st("little")),
+            ("ODIN_PLATFORM_SUBTARGET", k(sub, 0)),
+            ("ODIN_ERROR_POS_STYLE", k(pos, 0)),
+            ("ODIN_MINIMUM_OS_VERSION", k(TypeId::UNTYPED_INT, 110000)),
+            ("ODIN_DEBUG", b(false)),
+            ("ODIN_DISABLE_ASSERT", b(false)),
+            ("ODIN_DEFAULT_TO_NIL_ALLOCATOR", b(false)),
+            ("ODIN_NO_BOUNDS_CHECK", b(false)),
+            ("ODIN_NO_TYPE_ASSERT", b(false)),
+            ("ODIN_DEFAULT_TO_PANIC_ALLOCATOR", b(false)),
+            ("ODIN_NO_CRT", b(false)),
+            ("ODIN_USE_SEPARATE_MODULES", b(true)),
+            ("ODIN_TEST", b(false)),
+            ("ODIN_NO_ENTRY_POINT", b(false)),
+            ("ODIN_FOREIGN_ERROR_PROCEDURES", b(false)),
+            ("ODIN_NO_RTTI", b(false)),
+            ("ODIN_VALGRIND_SUPPORT", b(false)),
+            ("ODIN_COMPILE_TIMESTAMP", k(TypeId::UNTYPED_INT, timestamp)),
+            ("ODIN_VERSION_HASH", st("709b1cf")),
+            // Vili's native backend has no f16 arithmetic: the runtime then uses its
+            // documented `u16` representation (as upstream does for wasm and darwin/amd64).
+            ("__ODIN_LLVM_F16_SUPPORTED", b(false)),
+            ("ODIN_SANITIZER_FLAGS", k(san_flags, 0)),
+            ("ODIN_OPTIMIZATION_MODE", k(opt, -1)),
+        ]
+    }
+
+    /// Make the declarations of file `file` (and its package) the current context;
+    /// returns the previous one for [`Checker::leave`].
+    pub(super) fn enter_file(&mut self, file: usize) -> (usize, usize) {
+        let prev = (self.cur_pkg, self.cur_file);
+        self.cur_file = file;
+        self.cur_pkg = self.file.file_pkg.get(file).map_or(0, |&p| p as usize);
+        prev
+    }
+
+    pub(super) fn leave(&mut self, prev: (usize, usize)) {
+        (self.cur_pkg, self.cur_file) = prev;
+    }
+
+    /// A member `name` of package `pkg` (resolved on demand).
+    /// `at_span` is the selector's position (upstream reports there).
+    pub(super) fn pkg_member(&mut self, pkg: usize, name: &Name, at_span: Span) -> PResult<SymId> {
+        let Some(&s) = self.pkg_scopes[pkg].get(&name.sym) else {
+            let pname = self.nm(&self.file.packages[pkg].name).to_string();
+            return err(at(at_span), Category::Undeclared, format!("'{}' is not declared by '{pname}'", self.nm(name)));
+        };
+        self.resolve_sym(s)?;
+        Ok(s)
     }
 
     /// Predeclared names. Every one gets a symbol (so symbol ids do not depend on the
@@ -39,6 +219,8 @@ impl<'a> Checker<'a> {
             ("u16", TypeId::int(IntTy::U16)),
             ("u32", TypeId::int(IntTy::U32)),
             ("u64", TypeId::int(IntTy::U64)),
+            ("i128", TypeId::int(IntTy::I128)),
+            ("u128", TypeId::int(IntTy::U128)),
             ("int", TypeId::int(IntTy::Int)),
             ("uint", TypeId::int(IntTy::Uint)),
             ("uintptr", TypeId::int(IntTy::Uintptr)),
@@ -49,6 +231,15 @@ impl<'a> Checker<'a> {
             ("cstring", TypeId::CSTRING),
             ("string", TypeId::STRING),
             ("rawptr", TypeId::RAWPTR),
+            ("typeid", TypeId::TYPEID),
+            ("any", TypeId::ANY),
+            ("cstring16", TypeId::CSTRING16),
+            ("string16", TypeId::STRING16),
+            ("f16", TypeId::F16),
+            ("b8", TypeId::B8),
+            ("b16", TypeId::B16),
+            ("b32", TypeId::B32),
+            ("b64", TypeId::B64),
         ];
         let names = &self.file.names;
         let mut bind = |c: &mut Self, n: &str, kind: SymKind| {
@@ -72,11 +263,24 @@ impl<'a> Checker<'a> {
             ("align_of", Builtin::AlignOf),
             ("offset_of", Builtin::OffsetOf),
             ("card", Builtin::Card),
+            ("raw_data", Builtin::RawData),
+            ("min", Builtin::Min),
+            ("max", Builtin::Max),
+            ("abs", Builtin::Abs),
+            ("clamp", Builtin::Clamp),
+            ("type_of", Builtin::TypeOf),
+            ("typeid_of", Builtin::TypeidOf),
+            ("type_info_of", Builtin::TypeInfoOf),
         ] {
             bind(self, n, SymKind::Builtin(b));
         }
         for n in UNSUPPORTED_BUILTINS {
             bind(self, n, SymKind::Unsupported);
+        }
+        // Build constants (upstream `init_universal`), with the values of an
+        // `odin build -o:none` executable for darwin/arm64 (M4).
+        for (n, kind) in self.build_constants() {
+            bind(self, n, kind);
         }
         self.scopes.push(scope);
     }

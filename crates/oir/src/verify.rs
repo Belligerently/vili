@@ -107,9 +107,14 @@ pub fn verify_module(m: &Module) -> Result<(), Vec<VerifyError>> {
                 AddrOf::Data(d, _) => d.index() < m.data.len(),
                 AddrOf::Static(x, _) => x.index() < m.statics.len(),
                 AddrOf::Func(fi) => fi.index() < m.funcs.len(),
+                AddrOf::Extern(x) => x.index() < m.externs.len(),
             };
             if !ok {
                 e(format!("relocation at +{off} to a missing item"));
+            } else if let AddrOf::Static(x, _) = target
+                && m.statics[x.index()].thread_local
+            {
+                e(format!("relocation at +{off} to thread-local static {}", m.statics[x.index()].name));
             }
         }
     }
@@ -296,7 +301,8 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
                 InstKind::Un { op, ty, a } => {
                     let at = use_val!(*a, live);
                     let ok = match op {
-                        UnOp::FNeg => ty.is_float(),
+                        UnOp::FNeg | UnOp::FSqrt => ty.is_float(),
+                        UnOp::Clz | UnOp::Ctz | UnOp::Bswap => ty.is_int(),
                         _ => ty.is_int(),
                     };
                     if !ok || (at.is_some() && at != Some(*ty)) {
@@ -340,6 +346,48 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
                     }
                     Some(*to)
                 }
+                InstKind::FuncAddr(fi) => {
+                    if fi.index() >= m.funcs.len() {
+                        err(Some(bi32), format!("bad function {fi}"));
+                    }
+                    Some(Ty::Ptr)
+                }
+                InstKind::ExternAddr(x) => {
+                    if x.index() >= m.externs.len() {
+                        err(Some(bi32), format!("bad extern {x}"));
+                    }
+                    Some(Ty::Ptr)
+                }
+                InstKind::CallIndirect { callee, sig, args } => match m.sigs.get(sig.index()) {
+                    None => {
+                        err(Some(bi32), format!("bad signature {sig}"));
+                        None
+                    }
+                    Some(cs) => {
+                        if let Some(t) = use_val!(*callee, live)
+                            && t != Ty::Ptr
+                        {
+                            err(Some(bi32), "call.indirect: callee is not a pointer".into());
+                        }
+                        let args = f.get_args(*args).unwrap_or_else(|| {
+                            err(Some(bi32), "call.indirect: argument range out of bounds".into());
+                            &[]
+                        });
+                        if args.len() != cs.params.len() {
+                            err(Some(bi32), "call.indirect: wrong argument count".into());
+                        }
+                        for (a, p) in args.iter().zip(&cs.params) {
+                            if let Some(t) = use_val!(*a, live)
+                                && t != p.ty
+                            {
+                                err(Some(bi32), "call.indirect: argument type mismatch".into());
+                            }
+                        }
+                        pending = cs.rets.iter().rev().map(|r| r.ty).collect();
+                        next_idx = 1;
+                        cs.ret.map(|r| r.ty)
+                    }
+                },
                 InstKind::Call { func, args } => match m.funcs.get(func.index()) {
                     None => {
                         err(Some(bi32), format!("bad function {func}"));
@@ -478,7 +526,7 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
                     }
                     live[r.index()] = bi32 + 1;
                 }
-                (None, Some(_)) if !matches!(inst.kind, InstKind::Call { .. } | InstKind::CallExtern { .. }) => {
+                (None, Some(_)) if !matches!(inst.kind, InstKind::Call { .. } | InstKind::CallExtern { .. } | InstKind::CallIndirect { .. }) => {
                     err(Some(bi32), "instruction result discarded without a value id".into());
                 }
                 (Some(r), None) => err(Some(bi32), format!("{r} defined by an instruction without a result")),

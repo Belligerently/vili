@@ -5,9 +5,10 @@
 //! (`are_types_identical_internal`): pointers, arrays, slices, procedures and bit_sets
 //! compare structurally, and so do anonymous struct, union and enum literals (fields,
 //! names, flags and alignment in order). Declared types (`T :: struct {...}`,
-//! `T :: distinct int`) are nominal: each declaration gets a fresh id, whatever its base.
-//! A non-distinct declaration of a non-record type (`T :: int`, `T :: ^int`) is an alias
-//! and resolves to the aliased id itself.
+//! `T :: distinct int`, and procedure types `Op :: proc(int) -> int`) are nominal: each
+//! declaration gets a fresh id, whatever its base. Any other non-distinct declaration
+//! (`T :: int`, `T :: ^int`, `T :: bit_set[E]`) is an alias and resolves to the aliased id
+//! itself.
 //!
 //! Recursive types are built through named types: the declaration's id is created first
 //! (its core class is known from the declaration's syntax), types referring to it can be
@@ -30,6 +31,16 @@ pub enum CallConv {
 pub struct Field {
     pub name: Sym,
     pub ty: TypeId,
+    /// `using name: T` (M4): the field's own fields are selectable through the struct.
+    pub using: bool,
+    /// The field tag (M4), as written between backquotes.
+    pub tag: Option<Box<str>>,
+}
+
+impl Field {
+    pub fn plain(name: Sym, ty: TypeId) -> Field {
+        Field { name, ty, using: false, tag: None }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -95,6 +106,16 @@ pub enum TypeKind {
         underlying: Option<TypeId>,
     },
     Proc(ProcSig),
+    /// M4.
+    Map {
+        key: TypeId,
+        value: TypeId,
+    },
+    DynArray(TypeId),
+    Simd {
+        len: u64,
+        elem: TypeId,
+    },
 }
 
 impl TypeKind {
@@ -110,6 +131,9 @@ impl TypeKind {
             TypeKind::Enum(_) => Core::Enum,
             TypeKind::BitSet { .. } => Core::BitSet,
             TypeKind::Proc(_) => Core::Proc,
+            TypeKind::Map { .. } => Core::Map,
+            TypeKind::DynArray(_) => Core::DynArray,
+            TypeKind::Simd { .. } => Core::Simd,
         }
     }
 }
@@ -123,6 +147,10 @@ pub struct TypeTable {
     pub(super) layouts: Vec<Option<Layout>>,
     pub(super) offsets: FxHashMap<TypeId, Box<[u64]>>,
     pub(super) in_progress: Vec<TypeId>,
+    /// Canonical entity names of named types (`pkg::Name`; `canon.rs`).
+    pub canon: FxHashMap<TypeId, Box<str>>,
+    /// Parameter names of procedure types, those of the first signature of each shape.
+    pub proc_names: FxHashMap<TypeId, super::canon::ProcNames>,
 }
 
 impl Default for TypeTable {
@@ -146,6 +174,8 @@ impl TypeTable {
             layouts: vec![None; NUM_PREDECLARED],
             offsets: FxHashMap::default(),
             in_progress: Vec::new(),
+            canon: FxHashMap::default(),
+            proc_names: FxHashMap::default(),
         }
     }
 
@@ -243,13 +273,105 @@ impl TypeTable {
                 };
                 elem(from).is_some() && elem(from) == elem(to)
             }
+            // Procedure types with identical signatures, named or not (upstream
+            // `check_distance_between_types`: `is_type_proc(dst)` and identical base types).
+            (Core::Proc, Core::Proc) => self.base(from).is_some() && self.base(from) == self.base(to),
             // nil to anything nillable.
             (Core::UntypedNil, c) => Self::nillable(c),
+            // Through `using` fields (upstream `check_is_assignable_to_using_subtype`):
+            // a struct to the type of one of its `using` fields, a pointer likewise.
+            (Core::Struct, _) => self.using_path(from, to).is_some(),
+            (Core::Pointer, Core::Pointer) => match (self.base(from).map(|b| self.kind(b)), self.base(to).map(|b| self.kind(b))) {
+                (Some(TypeKind::Pointer(a)), Some(TypeKind::Pointer(b))) => self.using_path(*a, *b).is_some(),
+                _ => false,
+            },
             _ => false,
         }
     }
+
+    /// Upstream `is_type_comparable`, for the types Vili supports.
+    pub fn comparable(&self, t: TypeId) -> bool {
+        let b = self.base(t).unwrap_or(t);
+        match self.kind(b) {
+            TypeKind::Predeclared => !matches!(b, TypeId::ANY | TypeId::UNTYPED_NIL),
+            TypeKind::Pointer(_) | TypeKind::MultiPointer(_) | TypeKind::Proc(_) | TypeKind::BitSet { .. } | TypeKind::Simd { .. } | TypeKind::Enum(_) => true,
+            TypeKind::Array { elem, .. } => self.comparable(*elem),
+            TypeKind::Struct(st) if st.raw_union => self.simple_compare(t),
+            TypeKind::Struct(st) => st.fields.iter().all(|f| self.comparable(f.ty)),
+            TypeKind::Union(u) => u.variants.iter().all(|&v| self.comparable(v)),
+            TypeKind::Slice(_) | TypeKind::DynArray(_) | TypeKind::Map { .. } | TypeKind::Named { .. } => false,
+        }
+    }
+
+    /// Upstream `is_type_simple_compare`: comparable bytewise.
+    pub fn simple_compare(&self, t: TypeId) -> bool {
+        let b = self.base(t).unwrap_or(t);
+        match self.kind(b) {
+            TypeKind::Predeclared => matches!(b.core(), Core::Int(_) | Core::Bool | Core::B8 | Core::B16 | Core::B32 | Core::B64 | Core::Rawptr | Core::Typeid),
+            TypeKind::Pointer(_) | TypeKind::MultiPointer(_) | TypeKind::Proc(_) | TypeKind::BitSet { .. } | TypeKind::Enum(_) => true,
+            TypeKind::Array { elem, .. } | TypeKind::Simd { elem, .. } => self.simple_compare(*elem),
+            TypeKind::Struct(st) => st.fields.iter().all(|f| self.simple_compare(f.ty)),
+            TypeKind::Union(u) => u.variants.iter().all(|&v| self.simple_compare(v)) && u.variants.len() == 1,
+            TypeKind::Slice(_) | TypeKind::DynArray(_) | TypeKind::Map { .. } | TypeKind::Named { .. } => false,
+        }
+    }
+
+    /// The `using` field indices leading from struct `src` to a (nested) `using` field of
+    /// type `dst`, searched in field order, depth first (upstream
+    /// `check_is_assignable_to_using_subtype`).
+    pub fn using_path(&self, src: TypeId, dst: TypeId) -> Option<Vec<usize>> {
+        let Some(TypeKind::Struct(s)) = self.base(src).map(|b| self.kind(b)) else { return None };
+        for (i, f) in s.fields.iter().enumerate() {
+            if !f.using {
+                continue;
+            }
+            if f.ty == dst {
+                return Some(vec![i]);
+            }
+            if let Some(mut rest) = self.using_path(f.ty, dst) {
+                rest.insert(0, i);
+                return Some(rest);
+            }
+        }
+        None
+    }
+
+    /// The byte offset of the `using` field `using_path(src, dst)` leads to.
+    pub fn using_offset(&mut self, src: TypeId, dst: TypeId) -> Option<u64> {
+        let path = self.using_path(src, dst)?;
+        let mut t = src;
+        let mut off = 0;
+        for i in path {
+            off += self.field_offsets(t).ok()?[i];
+            let Some(TypeKind::Struct(s)) = self.base(t).map(|b| self.kind(b)) else { return None };
+            t = s.fields[i].ty;
+        }
+        Some(off)
+    }
     pub fn nillable(c: Core) -> bool {
-        matches!(c, Core::Pointer | Core::MultiPointer | Core::Rawptr | Core::Cstring | Core::Slice | Core::Proc | Core::Union)
+        // Upstream `type_has_nil` (M4: enums, bit_sets, dynamic arrays, maps, `any`,
+        // `typeid` and `cstring16` too).
+        matches!(
+            c,
+            Core::Pointer
+                | Core::MultiPointer
+                | Core::Rawptr
+                | Core::Cstring
+                | Core::Cstring16
+                | Core::Slice
+                | Core::Proc
+                | Core::Union
+                | Core::Enum
+                | Core::BitSet
+                | Core::DynArray
+                | Core::Map
+                | Core::Any
+                | Core::Typeid
+        )
+    }
+    /// `^u8` or `[^]u8` (upstream `is_type_u8_ptr` / `is_type_u8_multi_ptr`).
+    fn u8_pointer(&self, t: TypeId) -> bool {
+        matches!(self.base(t).map(|b| self.kind(b)), Some(TypeKind::Pointer(e) | TypeKind::MultiPointer(e)) if e.core() == Core::Int(IntTy::U8))
     }
     /// Explicit conversion `T(x)` / `cast(T)x` of a typed value (upstream `check_is_castable_to`,
     /// for the types Vili supports).
@@ -268,7 +390,9 @@ impl TypeTable {
             (Core::Int(IntTy::Uintptr), _) if pointer(t) => true,
             (_, Core::Int(IntTy::Uintptr)) if pointer(f) => true,
             (Core::Cstring, Core::Rawptr) | (Core::Rawptr, Core::Cstring) => true,
-            (Core::Cstring, Core::MultiPointer) | (Core::MultiPointer, Core::Cstring) => true,
+            // `cstring` <-> `^u8` / `[^]u8` (upstream `check_is_castable_to`).
+            (Core::Cstring, Core::Pointer | Core::MultiPointer) => self.u8_pointer(to),
+            (Core::Pointer | Core::MultiPointer, Core::Cstring) => self.u8_pointer(from),
             _ => false,
         }
     }
@@ -327,6 +451,20 @@ impl TypeTable {
             TypeKind::Slice(e) => {
                 s.push_str("[]");
                 self.write_name(*e, s);
+            }
+            TypeKind::DynArray(e) => {
+                s.push_str("[dynamic]");
+                self.write_name(*e, s);
+            }
+            TypeKind::Map { key, value } => {
+                s.push_str("map[");
+                self.write_name(*key, s);
+                s.push(']');
+                self.write_name(*value, s);
+            }
+            TypeKind::Simd { len, elem } => {
+                let _ = write!(s, "#simd[{len}]");
+                self.write_name(*elem, s);
             }
             TypeKind::Struct(st) => {
                 s.push_str("struct");
@@ -424,7 +562,7 @@ mod tests {
     use super::*;
 
     fn st(tt: &mut TypeTable, fields: &[(&str, TypeId)]) -> StructType {
-        StructType { fields: fields.iter().map(|&(n, ty)| Field { name: tt.names.intern(n), ty }).collect(), ..Default::default() }
+        StructType { fields: fields.iter().map(|&(n, ty)| Field::plain(tt.names.intern(n), ty)).collect(), ..Default::default() }
     }
 
     #[test]

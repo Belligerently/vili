@@ -46,7 +46,12 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Index { x, i } => self.index(e, self.ex(x), self.ex(i)),
             ExprKind::Slice { x, lo, hi } => self.slice_expr(e, self.ex(x), lo.map(|l| self.ex(l)), hi.map(|h| self.ex(h))),
-            ExprKind::Selector { x, name } => self.selector(e, self.ex(x), name),
+            ExprKind::Selector { x, name } => {
+                if let Some(s) = self.package_selector(self.ex(x), &name)? {
+                    return self.sym_operand(e, s, self.nm(&name));
+                }
+                self.selector(e, self.ex(x), name)
+            }
             ExprKind::ImplicitSel(name) => {
                 let Some(t) = hint.filter(|h| h.core() == Core::Enum) else {
                     return err(at(e.span), Category::TypeMismatch, format!("Cannot determine type for implicit selector expression '.{}'", self.nm(&name)));
@@ -59,6 +64,20 @@ impl<'a> Checker<'a> {
                 let xe = self.ex(x);
                 let o = self.expr(xe, None)?;
                 self.expect_value(xe, &o)?;
+                // With the runtime, a failed single-value assertion reports through
+                // `runtime.type_assertion_check2_*` at the asserted expression.
+                self.record_check_loc(e.id.0, e.span.lo);
+                // Upstream adds the handler at every type assertion. Vili adds both variants:
+                // the lowering picks one per procedure once it knows whether it has a context.
+                if self.prog.runtime.is_some() {
+                    self.runtime_proc("type_assertion_check2_with_context", e.span)?;
+                    self.runtime_proc("type_assertion_check2_contextless", e.span)?;
+                }
+                if o.ty.core() == Core::Any {
+                    let t = self.resolve_type(self.ex(ty))?;
+                    self.need_type_info(t);
+                    return Ok(Operand::value(t, None));
+                }
                 if o.ty.core() != Core::Union {
                     return err(at(xe.span), Category::InvalidOp, format!("Type assertions are only allowed on unions, got '{}'", self.tname(o.ty)));
                 }
@@ -71,6 +90,8 @@ impl<'a> Checker<'a> {
                         format!("Cannot type assert '{}' to '{}' as it is not a variant of that union", self.text(xe), self.tname(t)),
                     );
                 }
+                self.need_type_info(o.ty);
+                self.need_type_info(t);
                 Ok(Operand::value(t, None))
             }
             ExprKind::Uninit => err(at(e.span), Category::InvalidOp, "'---' is only allowed as the value of a variable declaration"),
@@ -102,11 +123,46 @@ impl<'a> Checker<'a> {
             }
             ExprKind::DistinctType(_) => err(at(e.span), Category::InvalidOp, "'distinct' is only allowed in a type declaration"),
             ExprKind::ProcGroup(_) => err(at(e.span), Category::InvalidOp, "a procedure group is only allowed as a constant declaration"),
-            _ => unreachable!("not an aggregate expression"),
+            ExprKind::TypeidType(None) => Ok(Operand { ty: TypeId::TYPEID, val: None, kind: OpKind::TypeExpr(TypeId::TYPEID), addr: false }),
+            // `$N` / `$T` in an instance: its binding (a constant or a type).
+            // Anything else (an ordinary variable) is refused as upstream does.
+            ExprKind::PolyType { name, .. } => match self.lookup(name.sym) {
+                Some(s) if matches!(self.out.syms[s].kind, SymKind::Const { .. } | SymKind::TypeName(_)) => self.sym_operand(e, s, self.nm(&name)),
+                Some(_) => err(at(e.span), Category::TypeMismatch, format!("'{}' is not a type", self.text(e))),
+                None => err(at(e.span), Category::Unsupported, format!("'{}' is not supported by Vili (M1 subset)", self.text(e))),
+            },
+            ExprKind::Proc(i) => {
+                let lit = &self.file.procs[i as usize];
+                if lit.body.is_none() {
+                    let t = self.resolve_type(e)?;
+                    return Ok(Operand { ty: t, val: None, kind: OpKind::TypeExpr(t), addr: false });
+                }
+                let pid = self.proc_literal(None, i, lit, false)?;
+                self.out.proc_lits.insert(self.out.key(e.id.0), pid);
+                Ok(Operand::value(self.out.procs[pid].ty, None))
+            }
+            ExprKind::DynArrayType(_) | ExprKind::MapType { .. } | ExprKind::TypeDirective { .. } => {
+                let t = self.resolve_type(e)?;
+                Ok(Operand { ty: t, val: None, kind: OpKind::TypeExpr(t), addr: false })
+            }
+            ExprKind::OrReturn(x) => self.or_return(e, x, hint),
+            ExprKind::OrElse { x, y } => self.or_else(e, x, y, hint),
+            ExprKind::OrBranch { x, is_continue, label } => self.or_branch(e, x, is_continue, label),
+            _ => err(at(e.span), Category::Unsupported, format!("'{}' is not supported by Vili (M1 subset)", self.text(e))),
         }
     }
 
     /// An index operand: any integer type; untyped constants become `int`.
+    fn index_operand_signed(&mut self, i: &Expr) -> PResult<()> {
+        let o = self.expr(i, Some(TypeId::int(IntTy::Int)))?;
+        self.expect_value(i, &o)?;
+        let t = if o.ty.is_untyped() { TypeId::int(IntTy::Int) } else { o.ty };
+        if !t.is_integer() {
+            return err(at(i.span), Category::TypeMismatch, format!("Index '{}' must be an integer", self.text(i)));
+        }
+        self.convert(i, &o, t, "index")
+    }
+
     fn index_operand(&mut self, i: &Expr) -> PResult<Option<i128>> {
         let o = self.expr(i, Some(TypeId::int(IntTy::Int)))?;
         self.expect_value(i, &o)?;
@@ -128,11 +184,13 @@ impl<'a> Checker<'a> {
     }
 
     fn index(&mut self, e: &Expr, x: &Expr, i: &Expr) -> PResult<Operand> {
+        // Upstream reports a failed bounds check at the index operand (`ast_token`).
+        self.record_check_loc(i.id.0, i.span.lo);
         let o = self.expr(x, None)?;
         self.expect_value(x, &o)?;
-        let _ = e;
+        // Upstream indexes through a pointer (`type_deref`).
         let (t, via_ptr) = match self.base_kind(o.ty) {
-            Some(TypeKind::Pointer(inner)) if inner.core() == Core::Array => (inner, true),
+            Some(TypeKind::Pointer(inner)) if matches!(inner.core(), Core::Array | Core::Map | Core::Slice | Core::DynArray) => (inner, true),
             _ => (o.ty, false),
         };
         if o.ty == TypeId::UNTYPED_STRING || t.core() == Core::String {
@@ -162,19 +220,29 @@ impl<'a> Checker<'a> {
                 }
                 Ok(Operand { ty: elem, val: None, kind: OpKind::Value, addr: o.addr || via_ptr })
             }
-            Some(TypeKind::Slice(elem)) | Some(TypeKind::MultiPointer(elem)) => {
+            Some(TypeKind::MultiPointer(elem)) => {
+                // Multi-pointers have no bounds: a negative constant index is allowed.
+                self.index_operand_signed(i)?;
+                Ok(Operand::place(elem))
+            }
+            // A dynamic array indexes its `data[0:len]` like a slice (M4).
+            Some(TypeKind::Slice(elem) | TypeKind::DynArray(elem)) => {
                 self.index_operand(i)?;
                 Ok(Operand::place(elem))
             }
+            Some(TypeKind::Map { .. }) => self.map_index(e, t, x, i),
             _ => err(at(x.span), Category::InvalidOp, format!("Cannot index '{}' of type '{}'", self.text(x), self.tname(o.ty))),
         }
     }
 
     fn slice_expr(&mut self, e: &Expr, x: &Expr, lo: Option<&Expr>, hi: Option<&Expr>) -> PResult<Operand> {
+        // Upstream reports a failed slice check at the `[` (`se->open`).
+        let open = self.open_bracket_after(x.span.hi);
+        self.record_check_loc(e.id.0, open);
         let o = self.expr(x, None)?;
         self.expect_value(x, &o)?;
         let (t, via_ptr) = match self.base_kind(o.ty) {
-            Some(TypeKind::Pointer(inner)) if inner.core() == Core::Array => (inner, true),
+            Some(TypeKind::Pointer(inner)) if matches!(inner.core(), Core::Array | Core::Slice | Core::DynArray) => (inner, true),
             _ => (o.ty, false),
         };
         let mut bounds = [None, None];
@@ -215,7 +283,8 @@ impl<'a> Checker<'a> {
                 }
                 Ok(Operand::value(self.out.tt.slice(elem), None))
             }
-            Some(TypeKind::Slice(elem)) => Ok(Operand::value(self.out.tt.slice(elem), None)),
+            // Slicing a dynamic array gives a slice of its elements `0..<len` (M4).
+            Some(TypeKind::Slice(elem) | TypeKind::DynArray(elem)) => Ok(Operand::value(self.out.tt.slice(elem), None)),
             Some(TypeKind::MultiPointer(elem)) => {
                 if hi.is_some() {
                     Ok(Operand::value(self.out.tt.slice(elem), None))
@@ -247,18 +316,73 @@ impl<'a> Checker<'a> {
             _ => self.expect_value(x, &o)?,
         }
         let (st, deref) = match self.base_kind(o.ty) {
-            Some(TypeKind::Pointer(inner)) if inner.core() == Core::Struct => (inner, true),
+            Some(TypeKind::Pointer(inner)) if matches!(inner.core(), Core::Struct | Core::DynArray | Core::Map | Core::Any) => (inner, true),
             _ => (o.ty, false),
         };
         let fname = self.nm(&name).to_string();
+        if st.core() == Core::Any && matches!(fname.as_str(), "data" | "id") {
+            // `Raw_Any{data: rawptr, id: typeid}`.
+            let (off, ty) = if fname == "data" { (0, TypeId::RAWPTR) } else { (8, TypeId::TYPEID) };
+            self.out.selections.insert(self.out.key(e.id.0), Selection::Builtin { off, deref });
+            return Ok(Operand { ty, val: None, kind: OpKind::Value, addr: o.addr || deref });
+        }
+        if fname == "allocator" && matches!(st.core(), Core::DynArray | Core::Map) {
+            // `Raw_Dynamic_Array{data, len, cap, allocator}`, `Raw_Map{data, len, allocator}`.
+            let off = if st.core() == Core::DynArray { 24 } else { 16 };
+            let at_ = self.runtime_sym("Allocator", name.span)?;
+            let SymKind::TypeName(aty) = self.out.syms[at_].kind else { unreachable!("runtime.Allocator is a type") };
+            self.out.selections.insert(self.out.key(e.id.0), Selection::Builtin { off, deref });
+            return Ok(Operand { ty: aty, val: None, kind: OpKind::Value, addr: o.addr || deref });
+        }
         match self.struct_field(st, &fname) {
             Some((index, fty)) => {
-                self.out.selections.insert(e.id.0, Selection::Field { index, deref });
+                self.out.selections.insert(self.out.key(e.id.0), Selection::Field { index, deref });
                 Ok(Operand { ty: fty, val: None, kind: OpKind::Value, addr: o.addr || deref })
             }
-            // Upstream reports at the start of the selector expression.
-            None => err(at(e.span), Category::Undeclared, format!("'{}' of type '{}' has no field '{fname}'", self.text(x), self.tname(o.ty))),
+            None => {
+                if let Some((off, fty)) = self.using_field(st, &fname, e.span)? {
+                    // A field of a `using` field: its offset within `st`.
+                    self.out.selections.insert(self.out.key(e.id.0), Selection::Builtin { off: off as u32, deref });
+                    return Ok(Operand { ty: fty, val: None, kind: OpKind::Value, addr: o.addr || deref });
+                }
+                // Upstream reports at the start of the selector expression.
+                err(at(e.span), Category::Undeclared, format!("'{}' of type '{}' has no field '{fname}'", self.text(x), self.tname(o.ty)))
+            }
         }
+    }
+
+    /// `name` found through the `using` fields of struct `st` (breadth first, as upstream
+    /// `lookup_field_with_selection`): its byte offset within `st` and its type.
+    pub(super) fn using_field(&mut self, st: TypeId, name: &str, span: Span) -> PResult<Option<(u64, TypeId)>> {
+        let mut level: Vec<(TypeId, u64)> = vec![(st, 0)];
+        while !level.is_empty() {
+            let mut next = Vec::new();
+            let mut found = None;
+            for &(t, base) in &level {
+                let Some(TypeKind::Struct(s)) = self.base_kind(t) else { continue };
+                self.layout_of(t, span)?;
+                let offs = self.out.tt.field_offsets(t).map_err(|_| Diag::new(at(span), Category::InvalidOp, "Type is not complete here"))?;
+                for (i, f) in s.fields.iter().enumerate() {
+                    if !f.using {
+                        continue;
+                    }
+                    let fbase = base + offs[i];
+                    if let Some((j, fty)) = self.struct_field(f.ty, name) {
+                        self.layout_of(f.ty, span)?;
+                        let inner = self.out.tt.field_offsets(f.ty).map_err(|_| Diag::new(at(span), Category::InvalidOp, "Type is not complete here"))?;
+                        if found.is_none() {
+                            found = Some((fbase + inner[j as usize], fty));
+                        }
+                    }
+                    next.push((f.ty, fbase));
+                }
+            }
+            if found.is_some() {
+                return Ok(found);
+            }
+            level = next;
+        }
+        Ok(None)
     }
 
     /// Compound literals: structs, fixed arrays (`[?]T` infers the length), slices and
@@ -276,7 +400,7 @@ impl<'a> Checker<'a> {
                         return err(at(te.span), Category::Unsupported, "'[?]' literals with indexed elements are not supported by Vili");
                     }
                     let t = self.out.tt.array(elems.len() as u64, et);
-                    self.out.types[te.id.index()] = t;
+                    self.out.set_ty(te.id, t);
                     t
                 }
                 _ => self.resolve_type(te)?,
@@ -307,10 +431,10 @@ impl<'a> Checker<'a> {
                             return err(at(fe.span), Category::Redeclared, format!("Duplicate field '{fname}' in structure literal"));
                         }
                         seen.push(idx);
-                        self.out.field_elems.insert(el.0, idx);
+                        self.out.field_elems.insert(self.out.key(el.0), idx);
                         let ve = self.ex(value);
                         let vo = self.expr(ve, Some(fty))?;
-                        self.expect_value(ve, &vo)?;
+                        self.expect_value_for(ve, &vo, fty)?;
                         self.convert(ve, &vo, fty, "structure literal")?;
                     }
                 } else {
@@ -327,16 +451,16 @@ impl<'a> Checker<'a> {
                     }
                     for (k, &el) in elems.iter().enumerate() {
                         let fty = st.fields[k].ty;
-                        self.out.field_elems.insert(el.0, k as u32);
+                        self.out.field_elems.insert(self.out.key(el.0), k as u32);
                         let ve = self.ex(el);
                         let vo = self.expr(ve, Some(fty))?;
-                        self.expect_value(ve, &vo)?;
+                        self.expect_value_for(ve, &vo, fty)?;
                         self.convert(ve, &vo, fty, "structure literal")?;
                     }
                 }
                 Ok(Operand::value(t, None))
             }
-            Some(TypeKind::Array { len, elem }) => {
+            Some(TypeKind::Array { len, elem } | TypeKind::Simd { len, elem }) => {
                 if named.first().copied().unwrap_or(false) {
                     let mut seen: Vec<i128> = Vec::new();
                     for &el in elems {
@@ -352,10 +476,10 @@ impl<'a> Checker<'a> {
                             return err(at(fe.span), Category::Redeclared, format!("Duplicate index {idx} in array literal"));
                         }
                         seen.push(idx);
-                        self.out.field_elems.insert(el.0, idx as u32);
+                        self.out.field_elems.insert(self.out.key(el.0), idx as u32);
                         let ve = self.ex(value);
                         let vo = self.expr(ve, Some(elem))?;
-                        self.expect_value(ve, &vo)?;
+                        self.expect_value_for(ve, &vo, elem)?;
                         self.convert(ve, &vo, elem, "array literal")?;
                     }
                 } else {
@@ -369,7 +493,7 @@ impl<'a> Checker<'a> {
                     for &el in elems {
                         let ve = self.ex(el);
                         let vo = self.expr(ve, Some(elem))?;
-                        self.expect_value(ve, &vo)?;
+                        self.expect_value_for(ve, &vo, elem)?;
                         self.convert(ve, &vo, elem, "array literal")?;
                     }
                 }
@@ -382,7 +506,7 @@ impl<'a> Checker<'a> {
                 for &el in elems {
                     let ve = self.ex(el);
                     let vo = self.expr(ve, Some(elem))?;
-                    self.expect_value(ve, &vo)?;
+                    self.expect_value_for(ve, &vo, elem)?;
                     self.convert(ve, &vo, elem, "slice literal")?;
                 }
                 Ok(Operand::value(t, None))
@@ -395,7 +519,7 @@ impl<'a> Checker<'a> {
                 for &el in elems {
                     let ve = self.ex(el);
                     let vo = self.expr(ve, Some(elem))?;
-                    self.expect_value(ve, &vo)?;
+                    self.expect_value_for(ve, &vo, elem)?;
                     self.convert(ve, &vo, elem, "bit_set literal")?;
                     match self.out.const_of(ve.id) {
                         Some(ConstVal::Int(v)) => {
@@ -410,6 +534,9 @@ impl<'a> Checker<'a> {
                 }
                 Ok(Operand::value(t, mask.map(|m| ConstVal::Int(BigInt::from_i128(m as i128)))))
             }
+            // Upstream: an empty literal of any other type is its zero value (`T{}` in
+            // generic code with `T = int`).
+            _ if elems.is_empty() => Ok(Operand::value(t, None)),
             _ => err(at(e.span), Category::TypeMismatch, format!("Invalid type '{}' for a compound literal", self.tname(t))),
         }
     }

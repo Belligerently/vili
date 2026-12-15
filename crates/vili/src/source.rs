@@ -21,6 +21,7 @@ impl Span {
     }
 }
 
+#[derive(Clone, Debug, Default)]
 pub struct SourceFile {
     /// The file, or for a package the directory.
     pub path: String,
@@ -64,6 +65,18 @@ impl SourceFile {
         self.parts.iter().map(|p| p.0).collect()
     }
 
+    /// The file containing `offset` (index into the files, its path) and the byte offset
+    /// within that file (M4: `-export-semantics` comparison).
+    pub fn file_offset(&self, offset: u32) -> (usize, &str, u32) {
+        let k = self.parts.partition_point(|p| p.0 <= offset).max(1) - 1;
+        (k, &self.parts[k].1, offset - self.parts[k].0)
+    }
+
+    /// The paths of the files, in order.
+    pub fn file_paths(&self) -> impl Iterator<Item = &str> {
+        self.parts.iter().map(|p| p.1.as_str())
+    }
+
     /// The file containing `offset` and the 1-based line and column within it.
     pub fn locate(&self, offset: u32) -> (&str, u32, u32) {
         let k = self.parts.partition_point(|p| p.0 <= offset).max(1) - 1;
@@ -99,6 +112,8 @@ pub enum Category {
     Branch,
     Unsupported,
     Io,
+    /// A broken compiler invariant, reported instead of a crash (M4: fallible lowering).
+    Internal,
 }
 
 impl Category {
@@ -117,6 +132,7 @@ impl Category {
             Category::DivByZeroConst => "div-by-zero-const",
             Category::Branch => "branch",
             Category::Unsupported => "unsupported",
+            Category::Internal => "internal-error",
             Category::Io => "io",
         }
     }

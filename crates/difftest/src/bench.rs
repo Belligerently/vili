@@ -729,7 +729,7 @@ fn modules(env: &Env, kind: &str, size: usize, seed: u64) -> Result<Vec<Module>,
         let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let Ok(ast) = vili::parser::parse_file(&src) else { return Ok(None) };
         let Ok(mut ck) = vili::check::check(&ast) else { return Ok(None) };
-        Ok(Some(vili::lower::lower(&ast, &mut ck)))
+        Ok(Some(vili::lower::lower(&ast, &mut ck).map_err(|d| format!("{}: lowering: {}", path.display(), d.msg))?))
     };
     if let Some(path) = kind.strip_prefix("odin:") {
         return Ok(vec![lower(std::path::Path::new(path))?.ok_or_else(|| format!("{path}: rejected by the vili frontend"))?]);

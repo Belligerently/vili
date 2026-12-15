@@ -102,6 +102,13 @@ pub fn func_ptr(f: FuncId) -> Bits {
     (FUNC_OBJ << 32) | f.0 as u64
 }
 
+/// Foreign function addresses: the function-object field with the top offset bit set.
+const EXTERN_BIT: u64 = 1 << 31;
+
+pub fn extern_ptr(x: ExternId) -> Bits {
+    (FUNC_OBJ << 32) | EXTERN_BIT | x.0 as u64
+}
+
 /// A live stack slot object. `init[i]` is 1 once byte `i` has been written.
 struct SlotObj {
     id: u32,
@@ -144,6 +151,7 @@ impl<'m> Heap<'m> {
                         AddrOf::Data(d, a) => data_ptr(d, a),
                         AddrOf::Static(x, a) => enc(ndata + x.0, a as i64),
                         AddrOf::Func(f) => func_ptr(f),
+                        AddrOf::Extern(x) => extern_ptr(x),
                     };
                     b[off as usize..off as usize + 8].copy_from_slice(&v.to_le_bytes());
                 }
@@ -305,6 +313,23 @@ impl<'m> Heap<'m> {
         }
         self.write("mem.zero", dst, &vec![0; n], None)
     }
+
+    /// C `memmove` (overlap allowed; M4).
+    pub fn move_bytes(&mut self, dst: Bits, src: Bits, n: usize) -> Result<(), Stop> {
+        if n == 0 {
+            return Ok(());
+        }
+        let (b, init) = self.read("memmove source", src, n)?;
+        self.write("memmove destination", dst, &b, Some(&init))
+    }
+
+    /// C `memset` (M4).
+    pub fn fill(&mut self, dst: Bits, byte: u8, n: usize) -> Result<(), Stop> {
+        if n == 0 {
+            return Ok(());
+        }
+        self.write("memset", dst, &vec![byte; n], None)
+    }
 }
 
 pub fn mask(ty: Ty) -> u64 {
@@ -405,6 +430,26 @@ pub fn eval_un(op: UnOp, ty: Ty, a: Bits) -> Bits {
                 a ^ 0x8000_0000
             } else {
                 a ^ 0x8000_0000_0000_0000
+            }
+        }
+        UnOp::Clz => {
+            let bits = ty.bits();
+            let x = a & mask(ty);
+            (x.leading_zeros() - (64 - bits)) as u64
+        }
+        UnOp::Ctz => {
+            let x = a & mask(ty);
+            if x == 0 { ty.bits() as u64 } else { x.trailing_zeros() as u64 }
+        }
+        UnOp::Bswap => {
+            let bits = ty.bits();
+            (a & mask(ty)).swap_bytes() >> (64 - bits)
+        }
+        UnOp::FSqrt => {
+            if ty == Ty::F32 {
+                (f32::from_bits(a as u32).sqrt()).to_bits() as u64
+            } else {
+                f64::from_bits(a).sqrt().to_bits()
             }
         }
     }
@@ -514,6 +559,22 @@ impl<'m, H: Host> Interpreter<'m, H> {
         }
     }
 
+    /// The C memory functions, which act on interpreter memory (M4: the runtime's
+    /// `mem_copy`/`mem_zero` lower to them). `None` for any other function.
+    fn libc_memory(&mut self, name: &str, a: &[(Ty, Bits)]) -> Result<Option<Bits>, Stop> {
+        match name {
+            "memmove" | "memcpy" => {
+                self.heap.move_bytes(a[0].1, a[1].1, a[2].1 as usize)?;
+                Ok(Some(a[0].1))
+            }
+            "memset" => {
+                self.heap.fill(a[0].1, a[1].1 as u8, a[2].1 as usize)?;
+                Ok(Some(a[0].1))
+            }
+            _ => Ok(None),
+        }
+    }
+
     pub fn call(&mut self, fid: FuncId, args: &[Bits]) -> Result<Option<Bits>, Stop> {
         if self.depth >= MAX_DEPTH {
             return Err(Stop::Error(format!("call depth exceeds the interpreter's limit of {MAX_DEPTH}")));
@@ -573,16 +634,45 @@ impl<'m, H: Host> Interpreter<'m, H> {
                     InstKind::CallExtern { ext, args, fixed } => {
                         let e = &m.externs[ext.index()];
                         let a: Vec<(Ty, Bits)> = f.args(*args).iter().map(|v| (f.value_types[v.index()], vals[v.index()])).collect();
-                        let mem = Memory { heap: &self.heap };
                         if !e.sig.rets.is_empty() {
                             return Err(Stop::Error(format!(
                                 "the interpreter cannot call `{}`: foreign functions with several results are not modelled",
                                 e.name
                             )));
                         }
-                        let r = self.host.call_extern(&e.name, &a, *fixed as usize, &mem)?;
+                        let r = match self.libc_memory(&e.name, &a)? {
+                            Some(r) => Some(r),
+                            None => {
+                                let mem = Memory { heap: &self.heap };
+                                self.host.call_extern(&e.name, &a, *fixed as usize, &mem)?
+                            }
+                        };
                         // Narrow C results are only defined in their low bits.
                         r.map(|bits| bits & e.sig.ret.map(|p| mask(p.ty)).unwrap_or(u64::MAX))
+                    }
+                    InstKind::FuncAddr(fi) => Some(func_ptr(*fi)),
+                    InstKind::ExternAddr(x) => Some(extern_ptr(*x)),
+                    InstKind::CallIndirect { callee, args, sig } => {
+                        let p = vals[callee.index()];
+                        if p >> 32 != FUNC_OBJ {
+                            return Err(Stop::Error(format!("indirect call through a non-function address {p:#x}")));
+                        }
+                        if p & EXTERN_BIT != 0 {
+                            let x = ExternId((p & 0x7fff_ffff) as u32);
+                            let e = &m.externs[x.index()];
+                            let a: Vec<(Ty, Bits)> = f.args(*args).iter().map(|v| (f.value_types[v.index()], vals[v.index()])).collect();
+                            let r = match self.libc_memory(&e.name, &a)? {
+                                Some(r) => Some(r),
+                                None => {
+                                    let mem = Memory { heap: &self.heap };
+                                    self.host.call_extern(&e.name, &a, a.len(), &mem)?
+                                }
+                            };
+                            r.map(|bits| bits & m.sigs[sig.index()].ret.map(|p| mask(p.ty)).unwrap_or(u64::MAX))
+                        } else {
+                            let a: Vec<Bits> = f.args(*args).iter().map(|v| vals[v.index()]).collect();
+                            self.call(FuncId((p & 0xffff_ffff) as u32), &a)?
+                        }
                     }
                     InstKind::CallResult { idx } => Some(self.extra[*idx as usize - 1]),
                     InstKind::SlotAddr(sl) => Some(enc(slot_base + sl.0, 0)),
@@ -674,7 +764,7 @@ mod tests {
         let r = main.call_func(FuncId(0), &[d], Some(Ty::I64)).unwrap();
         let r = main.ins(InstKind::Cast { op: CastOp::Trunc, from: Ty::I64, to: Ty::I32, a: r }, Ty::I32);
         main.terminate(Term::Ret(Some(r)));
-        let m = Module { name: "rec".into(), funcs: vec![f, main.finish()], externs: vec![], globals: vec![], data: vec![], statics: vec![] };
+        let m = Module { name: "rec".into(), funcs: vec![f, main.finish()], externs: vec![], globals: vec![], data: vec![], statics: vec![], sigs: vec![] };
         crate::verify::verify(m).unwrap()
     }
 

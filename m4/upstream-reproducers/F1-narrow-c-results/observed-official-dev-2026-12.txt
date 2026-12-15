@@ -1,0 +1,6 @@
+add_u8(200, 100)     = 300 (expected 44)
+add_u16(60000, 10000) = 70000 (expected 4464)
+neg_i8(-128)          = 128 (expected -128)
+define dllexport i8 @add_u8(i8 zeroext %0, i8 zeroext %1) {
+define dllexport i16 @add_u16(i16 zeroext %0, i16 zeroext %1) {
+define dllexport i8 @neg_i8(i8 signext %0) {

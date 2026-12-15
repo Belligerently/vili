@@ -1,79 +1,117 @@
 //! Declaration collection (order-independent package scope), on-demand resolution of
 //! package-level declarations with cycle detection, constants and procedure signatures.
 
+use super::attrs::Attrs;
 use super::*;
+use crate::types::TypeKind;
 
 impl<'a> Checker<'a> {
     pub(super) fn run(&mut self) -> PResult<()> {
         self.universe();
-        self.scopes.push(Scope::default());
         if self.nm(&self.file.package) != "main" {
             return err(at(self.file.package.span), Category::Unsupported, "only 'package main' is supported by Vili (M1 subset)");
         }
         self.out.tt.names.intern("_");
-        // Pass 1: declare every package-level name (order independent, as in Odin).
-        let mut foreign_procs: Vec<(usize, usize)> = Vec::new();
-        // `foreign import` names are file-scoped (upstream: the file's scope), so a package
-        // of several files may import the same name in each file: (file, name, symbol).
-        let mut file_libs: Vec<(usize, crate::intern::Sym, SymId)> = Vec::new();
-        let file_of = |off: u32| self.file.file_starts.partition_point(|&s| s <= off).max(1) - 1;
-        for (di, d) in self.file.decls.iter().enumerate() {
-            match d {
-                Decl::Const { name, .. } => {
-                    self.declare(name, SymKind::Pending(di))?;
-                }
-                Decl::Proc { name, .. } => {
-                    self.declare(name, SymKind::Pending(di))?;
-                }
-                Decl::Var { names, .. } => {
-                    for nm in self.ls(*names) {
-                        self.declare(nm, SymKind::Pending(di))?;
-                    }
-                }
-                Decl::ForeignImport { name, path, path_span } => {
-                    let ok = path == "system:System" || path == "system:c" || path.ends_with(".o") || path.ends_with(".a");
-                    if !ok {
-                        return err(at(*path_span), Category::Unsupported, format!("foreign import path {path:?} is not supported by Vili (M1 subset)"));
-                    }
-                    let fi = file_of(name.span.lo);
-                    if file_libs.iter().any(|&(f, n, _)| f == fi && n == name.sym) {
-                        return err(at(name.span), Category::Redeclared, format!("Redeclaration of '{}' in this scope", self.nm(name)));
-                    }
-                    self.out.foreign_libs.push(path.clone());
-                    let lib = self.out.foreign_libs.len() - 1;
-                    let id = self.add_sym(Some(name.sym), name.span, SymKind::ForeignLib(lib));
-                    file_libs.push((fi, name.sym, id));
-                }
-                Decl::ForeignBlock { procs, .. } => {
-                    for (pi, (name, _)) in procs.iter().enumerate() {
-                        self.declare(name, SymKind::Pending(usize::MAX))?;
-                        foreign_procs.push((di, pi));
-                    }
-                }
+        // Pass 1: declare every package-level name (order independent, as in Odin), package
+        // by package; file-scope `when` blocks are decided once the plain declarations of
+        // every package are known (their conditions may name package constants).
+        let mut foreign_procs: Vec<(usize, Vec<usize>)> = Vec::new();
+        let mut whens: Vec<(usize, Vec<usize>)> = Vec::new();
+        for &di in &self.file.top {
+            self.collect_decl(di as usize, &mut foreign_procs, &mut whens)?;
+        }
+        let mut k = 0;
+        while k < whens.len() {
+            let (di, path) = whens[k].clone();
+            k += 1;
+            let prev = self.enter_file(self.file.decl_file[di] as usize);
+            let r = self.collect_when(di, &path, &mut foreign_procs, &mut whens);
+            self.leave(prev);
+            r?;
+        }
+        // Foreign items are resolved on demand (like library declarations).
+        for (di, path) in foreign_procs {
+            let (ForeignItem::Proc { name, .. } | ForeignItem::Var { name, .. }) = self.foreign_item(di, &path) else { unreachable!() };
+            let fi = self.file.decl_file[di] as usize;
+            let sym = self.file_scopes[fi].get(&name.sym).or_else(|| self.pkg_scopes[self.file.file_pkg[fi] as usize].get(&name.sym)).copied();
+            if let Some(sym) = sym {
+                self.foreign_syms.insert(sym, (di, path));
             }
         }
-        // Foreign procedures: check the library name and signatures.
-        for (di, pi) in foreign_procs {
-            let Decl::ForeignBlock { lib, procs } = &self.file.decls[di] else { unreachable!() };
-            let fi = file_of(lib.span.lo);
-            let local = file_libs.iter().any(|&(f, n, _)| f == fi && n == lib.sym);
-            match self.lookup(lib.sym).map(|s| &self.out.syms[s].kind) {
-                _ if local => {}
-                Some(_) => return err(at(lib.span), Category::TypeMismatch, format!("'{}' is not a foreign library", self.nm(lib))),
-                None => return err(at(lib.span), Category::Undeclared, format!("Undeclared name: {}", self.nm(lib))),
+        // Pass 2: resolve the package-level declarations of every non-library package
+        // (library packages are resolved on demand).
+        for pkg in 0..self.pkg_scopes.len() {
+            if self.prog.library.get(pkg).copied().unwrap_or(false) {
+                // Library packages: only the roots (`@(init)`, `@(fini)`, `@(require)`,
+                // `@(export)`) are resolved now; the rest when the program reaches them.
+                let mut syms: Vec<SymId> = self.pkg_scopes[pkg].values().copied().collect();
+                syms.sort();
+                for s in syms {
+                    if self.is_root_decl(s)? {
+                        self.resolve_sym(s)?;
+                    }
+                }
+                continue;
             }
-            let (name, lit) = &procs[pi];
-            let pid = self.proc_signature(name, lit, &[], None, true)?;
-            let sym = self.lookup(name.sym).unwrap();
-            self.out.syms[sym].kind = SymKind::Proc(pid);
+            let mut syms: Vec<SymId> = self.pkg_scopes[pkg].values().copied().collect();
+            syms.sort();
+            for s in syms {
+                self.resolve_sym(s)?;
+            }
         }
-        // Pass 2: resolve all remaining package-level declarations.
-        let pkg: Vec<SymId> = self.scopes[1].values().copied().collect();
-        let mut pkg_sorted = pkg;
-        pkg_sorted.sort();
-        for s in pkg_sorted {
-            self.resolve_sym(s)?;
+        // File-scope `#assert`s of every package (upstream checks them all).
+        for di in std::mem::take(&mut self.file_asserts) {
+            let Decl::Directive(e) = &self.file.decls[di] else { unreachable!() };
+            let prev = self.enter_file(self.file.decl_file[di] as usize);
+            let r = self.expr(self.ex(*e), None);
+            self.leave(prev);
+            r?;
         }
+        // The runtime procedures failed bounds and slice checks call (upstream
+        // `lb_emit_bounds_check_handler_call`; both variants, chosen per procedure). Upstream
+        // forces these into every program (`FORCE_ADD_RUNTIME_ENTITIES`); the type assertion
+        // handlers are added only by a type assertion (`check_type_assertion`).
+        if self.prog.runtime.is_some() {
+            for name in [
+                "bounds_check_error_with_context",
+                "bounds_check_error_contextless",
+                "slice_expr_error_hi_with_context",
+                "slice_expr_error_hi_contextless",
+                "slice_expr_error_lo_hi_with_context",
+                "slice_expr_error_lo_hi_contextless",
+                "multi_pointer_slice_expr_error_with_context",
+                "multi_pointer_slice_expr_error_contextless",
+                // Also always kept by upstream (`FORCE_ADD_RUNTIME_ENTITIES(true, ...)` and
+                // `(!no_rtti, ...)`). Not kept: `matrix_bounds_check_error_*`, since Vili has no
+                // matrix types.
+                "memset",
+                "memory_equal",
+                "memory_compare",
+                "memory_compare_zero",
+                "__type_info_of",
+            ] {
+                self.runtime_proc(name, Span::default())?;
+            }
+        }
+        // Pass 3: procedure bodies, in declaration order; then every library procedure
+        // they reach (transitively).
+        for pid in 0..self.out.procs.len() {
+            if self.out.procs[pid].decl.is_some() && !self.prog.library.get(self.out.procs[pid].pkg).copied().unwrap_or(false) {
+                self.check_proc_body(pid)?;
+            }
+        }
+        // Type information can reach more runtime procedures (map hashers), whose bodies
+        // can need more type information: until both settle.
+        loop {
+            while let Some(pid) = self.work.pop() {
+                self.check_proc_body(pid)?;
+            }
+            self.finish_type_info()?;
+            if self.work.is_empty() {
+                break;
+            }
+        }
+        self.global_init_order()?;
         // Every type is complete: check layouts, then lower each signature to the machine ABI.
         self.check_layouts()?;
         for pid in 0..self.out.procs.len() {
@@ -83,18 +121,12 @@ impl<'a> Checker<'a> {
                 self.layout_of(t, span)?;
             }
             let mode = if cc == Cc::C { crate::abi::Mode::C } else { crate::abi::Mode::Odin };
-            let l = crate::abi::lower_sig(&mut self.out.tt, &params, &results, mode);
+            let l = crate::abi::lower_sig_ctx(&mut self.out.tt, &params, &results, mode, cc == Cc::Odin);
             self.out.procs[pid].abi = Some(l);
-        }
-        // Pass 3: procedure bodies, in declaration order.
-        for pid in 0..self.out.procs.len() {
-            if let Some(di) = self.out.procs[pid].decl {
-                self.check_body(pid, di)?;
-            }
         }
         self.check_value_sizes()?;
         let main_name = self.file.names.lookup("main");
-        match main_name.and_then(|m| self.scopes[1].get(&m)).map(|s| &self.out.syms[*s].kind) {
+        match main_name.and_then(|m| self.pkg_scopes[0].get(&m)).map(|s| &self.out.syms[*s].kind) {
             Some(SymKind::Proc(p)) => {
                 let p = &self.out.procs[*p];
                 if !p.params.is_empty() || !p.results.is_empty() || p.cc != Cc::Odin || p.c_vararg {
@@ -103,10 +135,323 @@ impl<'a> Checker<'a> {
             }
             _ => return err(Span::new(0, 1), Category::Undeclared, "Undefined entry point procedure 'main'"),
         }
-        let main_sym = self.scopes[1][&main_name.unwrap()];
+        let main_sym = self.pkg_scopes[0][&main_name.unwrap()];
         let SymKind::Proc(mp) = self.out.syms[main_sym].kind else { unreachable!() };
         self.out.main_proc = mp;
         Ok(())
+    }
+
+    /// Whether symbol `s` is a pending declaration with a root attribute (a `require`
+    /// or `export` value is evaluated: the runtime writes `require=RUNTIME_REQUIRE`).
+    fn is_root_decl(&mut self, s: SymId) -> PResult<bool> {
+        let SymKind::Pending(di) = self.out.syms[s].kind else { return Ok(false) };
+        let attrs = match self.file.decls.get(di) {
+            Some(Decl::Proc { attrs, .. } | Decl::Var { attrs, .. }) => attrs,
+            _ => return Ok(false),
+        };
+        for a in attrs {
+            match self.nm(&a.name) {
+                "init" | "fini" => return Ok(true),
+                "require" | "export" => {
+                    let Some(v) = a.value else { return Ok(true) };
+                    let prev = self.enter_file(self.file.decl_file[di] as usize);
+                    let o = self.expr(self.ex(v), None);
+                    self.leave(prev);
+                    if matches!(o?.val, Some(ConstVal::Bool(true))) {
+                        return Ok(true);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+
+    /// Check a procedure's body once (in its package and file).
+    fn check_proc_body(&mut self, pid: usize) -> PResult<()> {
+        let Some(di) = self.out.procs[pid].decl else { return Ok(()) };
+        if self.out.procs[pid].body_checked || self.out.procs[pid].poly {
+            return Ok(());
+        }
+        self.out.procs[pid].body_checked = true;
+        let prev = self.enter_file(self.file.decl_file[di] as usize);
+        let saved = self.scopes.split_off(1);
+        if let Some(sc) = self.out.procs[pid].instance.clone() {
+            self.scopes.push((*sc).clone());
+        }
+        let saved_inst = self.out.inst.replace(self.out.procs[pid].inst);
+        let r = self.check_body(pid, di);
+        self.out.inst.set(saved_inst);
+        self.scopes.truncate(1);
+        self.scopes.extend(saved);
+        self.leave(prev);
+        r
+    }
+
+    /// Package order (upstream `check_import_entities`): a package after the packages it
+    /// imports; among those ready, fewer imports first, then by directory.
+    fn package_order(&self) -> Vec<usize> {
+        let n = self.pkg_scopes.len();
+        let mut deps: Vec<FxHashSet<usize>> = vec![FxHashSet::default(); n];
+        for (&di, t) in &self.prog.imports {
+            if let crate::loader::ImportTarget::Package(t) = t {
+                let from = self.file.file_pkg[self.file.decl_file[di as usize] as usize] as usize;
+                if from != *t {
+                    deps[from].insert(*t);
+                }
+            }
+        }
+        let dir = |p: usize| self.prog.pkg_dirs.get(p).cloned().unwrap_or_default();
+        let mut left: Vec<usize> = deps.iter().map(|d| d.len()).collect();
+        let mut done = vec![false; n];
+        let mut rank = vec![0; n];
+        for r in 0..n {
+            let next = (0..n).filter(|&p| !done[p]).min_by(|&a, &b| left[a].cmp(&left[b]).then_with(|| dir(a).cmp(&dir(b)))).unwrap();
+            done[next] = true;
+            rank[next] = r;
+            for p in 0..n {
+                if deps[p].contains(&next) {
+                    left[p] = left[p].saturating_sub(1);
+                }
+            }
+        }
+        rank
+    }
+
+    /// The order package-level globals are initialized in (upstream
+    /// `calculate_global_init_order`): a global after the globals its initializer
+    /// reaches (through procedures, transitively); otherwise by source order.
+    fn global_init_order(&mut self) -> PResult<()> {
+        let nodes: Vec<usize> = (0..self.out.globals.len()).filter(|&g| self.out.globals[g].decl_off.is_some()).collect();
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let rank = self.package_order();
+        let key = |c: &Self, g: usize| {
+            let off = c.out.globals[g].decl_off.unwrap();
+            let pkg = c.file.file_pkg[c.file.file_of(off)] as usize;
+            (rank.get(pkg).copied().unwrap_or(0), off)
+        };
+        // Edges: the globals each global's initializer reaches.
+        let mut succ: FxHashMap<usize, FxHashSet<usize>> = FxHashMap::default();
+        for &g in &nodes {
+            let mut out = FxHashSet::default();
+            let mut seen = FxHashSet::default();
+            let mut stack: Vec<Dep> = self.out.globals[g].deps.clone();
+            while let Some(d) = stack.pop() {
+                match d {
+                    Dep::Global(h) => {
+                        if h != g && self.out.globals[h].decl_off.is_some() {
+                            out.insert(h);
+                        }
+                    }
+                    Dep::Proc(p) => {
+                        if seen.insert(p) {
+                            stack.extend(self.out.procs[p].deps.iter().copied());
+                        }
+                    }
+                }
+            }
+            succ.insert(g, out);
+        }
+        let mut left: FxHashMap<usize, usize> = nodes.iter().map(|&g| (g, succ[&g].len())).collect();
+        let mut order = Vec::with_capacity(nodes.len());
+        let mut done: FxHashSet<usize> = FxHashSet::default();
+        while order.len() < nodes.len() {
+            let ready = nodes.iter().copied().filter(|g| !done.contains(g) && left[g] == 0).min_by_key(|&g| key(self, g));
+            let Some(g) = ready else {
+                // A cycle (upstream reports it, naming the path).
+                let g = nodes.iter().copied().filter(|g| !done.contains(g)).min_by_key(|&g| key(self, g)).unwrap();
+                let off = self.out.globals[g].decl_off.unwrap();
+                return err(Span::new(off as usize, off as usize), Category::InvalidOp, format!("Cyclic initialization of '{}'", self.out.globals[g].name));
+            };
+            done.insert(g);
+            order.push(g);
+            for &p in &nodes {
+                if succ[&p].contains(&g) {
+                    *left.get_mut(&p).unwrap() -= 1;
+                }
+            }
+        }
+        self.out.global_init_order = order;
+        Ok(())
+    }
+
+    /// Record that checked code refers to procedure `pid`: a library procedure's body is
+    /// then checked too.
+    pub(super) fn reach_proc(&mut self, pid: usize) {
+        if let Some(top) = self.dep_stack.last_mut() {
+            top.push(Dep::Proc(pid));
+        }
+        let p = &self.out.procs[pid];
+        if p.decl.is_some() && !p.body_checked && self.prog.library.get(p.pkg).copied().unwrap_or(false) && !self.work.contains(&pid) {
+            self.work.push(pid);
+        }
+    }
+
+    /// A file-scope `when` condition: a constant boolean.
+    pub(super) fn when_condition(&mut self, cond: &'a Expr) -> PResult<bool> {
+        let op = self.expr(cond, Some(TypeId::BOOL))?;
+        match op.val {
+            Some(ConstVal::Bool(b)) if op.ty.is_boolean() => Ok(b),
+            _ => err(at(cond.span), Category::InvalidOp, format!("Non-constant boolean 'when' condition: '{}'", self.text(cond))),
+        }
+    }
+
+    /// Declare the names of one file-scope declaration (pass 1).
+    fn collect_decl(&mut self, di: usize, foreign_procs: &mut Vec<(usize, Vec<usize>)>, whens: &mut Vec<(usize, Vec<usize>)>) -> PResult<()> {
+        let prev = self.enter_file(self.file.decl_file[di] as usize);
+        let r = self.collect_decl_in(di, foreign_procs, whens);
+        self.leave(prev);
+        r
+    }
+
+    fn collect_decl_in(&mut self, di: usize, foreign_procs: &mut Vec<(usize, Vec<usize>)>, whens: &mut Vec<(usize, Vec<usize>)>) -> PResult<()> {
+        let d = &self.file.decls[di];
+        match d {
+            Decl::Const { name, attrs, .. } | Decl::Proc { name, attrs, .. } => {
+                let id = self.declare_at(name, SymKind::Pending(di), self.is_file_private(attrs))?;
+                if self.has_builtin_attr(attrs) {
+                    // `@(builtin)` (runtime): visible in every package, like a predeclared name.
+                    self.scopes[0].insert(name.sym, id);
+                }
+            }
+            Decl::Var { names, attrs, .. } => {
+                let fp = self.is_file_private(attrs);
+                for nm in self.ls(*names) {
+                    self.declare_at(nm, SymKind::Pending(di), fp)?;
+                }
+            }
+            Decl::ForeignImport { name, paths, attrs } => {
+                let a = self.attrs(attrs)?;
+                let _ = a;
+                let mut libs = Vec::new();
+                for (path, path_span) in paths {
+                    let ok = path.starts_with("system:") || path.ends_with(".o") || path.ends_with(".a") || path.ends_with(".dylib");
+                    if !ok {
+                        return err(at(*path_span), Category::Unsupported, format!("foreign import path {path:?} is not supported by Vili yet"));
+                    }
+                    self.out.foreign_libs.push(path.clone());
+                    libs.push(self.out.foreign_libs.len() - 1);
+                }
+                if let Some(name) = name {
+                    self.declare(name, SymKind::ForeignLib(libs.first().copied().unwrap_or(0)))?;
+                }
+            }
+            Decl::ForeignBlock { items, .. } => {
+                for (pi, item) in items.iter().enumerate() {
+                    self.collect_foreign_item(di, vec![pi], item, foreign_procs, whens)?;
+                }
+            }
+            Decl::Import { name, path, path_span, attrs, .. } => {
+                if let Some(a) = attrs.first() {
+                    return err(at(a.name.span), Category::Unsupported, format!("attribute '{}' on imports is not supported by Vili yet", self.nm(&a.name)));
+                }
+                let kind = match self.prog.imports.get(&(di as u32)) {
+                    Some(crate::loader::ImportTarget::Package(p)) => SymKind::Package(*p),
+                    Some(crate::loader::ImportTarget::Intrinsics) => SymKind::Intrinsics,
+                    Some(crate::loader::ImportTarget::Builtin) => SymKind::BuiltinPkg,
+                    None => return err(at(*path_span), Category::Unsupported, format!("import {path:?} was not loaded")),
+                };
+                // Upstream: the import name is the alias, else the imported package's name.
+                let name = match (name, &kind) {
+                    (Some(n), _) => *n,
+                    (None, SymKind::Package(p)) => Name { sym: self.file.packages[*p].name.sym, span: *path_span },
+                    (None, _) => {
+                        let last = path.rsplit([':', '/']).next().unwrap_or(path);
+                        match self.file.names.lookup(last) {
+                            Some(sym) => Name { sym, span: *path_span },
+                            // The name never occurs in the source, so nothing can refer to it.
+                            None => return Ok(()),
+                        }
+                    }
+                };
+                if self.nm(&name) == "_" {
+                    return Ok(());
+                }
+                // A package importing itself (the runtime does, inside a `when`) binds the name too.
+                if self.file_scopes[self.cur_file].contains_key(&name.sym) {
+                    return err(at(name.span), Category::Redeclared, format!("Redeclaration of '{}' in this scope", self.nm(&name)));
+                }
+                let id = self.add_sym(Some(name.sym), name.span, kind);
+                self.file_scopes[self.cur_file].insert(name.sym, id);
+            }
+            Decl::When { .. } => whens.push((di, Vec::new())),
+            Decl::Directive(_) => self.file_asserts.push(di),
+        }
+        Ok(())
+    }
+
+    /// Decide one `when` (a file-scope declaration, or one inside a foreign block when
+    /// `path` is not empty) and collect the chosen branch.
+    fn collect_when(&mut self, di: usize, path: &[usize], foreign_procs: &mut Vec<(usize, Vec<usize>)>, whens: &mut Vec<(usize, Vec<usize>)>) -> PResult<()> {
+        if path.is_empty() {
+            let Decl::When { cond, then_, else_, .. } = &self.file.decls[di] else { unreachable!() };
+            let branch = if self.when_condition(self.ex(*cond))? { then_ } else { else_ };
+            for &d in branch {
+                self.collect_decl(d as usize, foreign_procs, whens)?;
+            }
+            return Ok(());
+        }
+        let ForeignItem::When { cond, then_, else_, .. } = self.foreign_item(di, path) else { unreachable!() };
+        let (b, items) = if self.when_condition(self.ex(*cond))? { (0, then_) } else { (1, else_) };
+        for (i, item) in items.iter().enumerate() {
+            let mut p = path.to_vec();
+            p.extend([b, i]);
+            self.collect_foreign_item(di, p, item, foreign_procs, whens)?;
+        }
+        Ok(())
+    }
+
+    fn collect_foreign_item(
+        &mut self,
+        di: usize,
+        path: Vec<usize>,
+        item: &'a ForeignItem,
+        foreign_procs: &mut Vec<(usize, Vec<usize>)>,
+        whens: &mut Vec<(usize, Vec<usize>)>,
+    ) -> PResult<()> {
+        match item {
+            ForeignItem::Proc { name, attrs, .. } | ForeignItem::Var { name, attrs, .. } => {
+                self.declare_at(name, SymKind::Pending(FOREIGN), self.is_file_private(attrs))?;
+                foreign_procs.push((di, path));
+            }
+            ForeignItem::When { .. } => whens.push((di, path)),
+        }
+        Ok(())
+    }
+
+    /// The foreign-block item at `path` (item index, then branch and index per `when`).
+    fn foreign_item(&self, di: usize, path: &[usize]) -> &'a ForeignItem {
+        let Decl::ForeignBlock { items, .. } = &self.file.decls[di] else { unreachable!() };
+        let mut item = &items[path[0]];
+        let mut k = 1;
+        while k < path.len() {
+            let ForeignItem::When { then_, else_, .. } = item else { unreachable!() };
+            item = if path[k] == 0 { &then_[path[k + 1]] } else { &else_[path[k + 1]] };
+            k += 2;
+        }
+        item
+    }
+
+    fn foreign_proc(&mut self, di: usize, path: &[usize]) -> PResult<SymKind> {
+        let Decl::ForeignBlock { lib, attrs: battrs, .. } = &self.file.decls[di] else { unreachable!() };
+        if let Some(lib) = lib {
+            match self.lookup(lib.sym).map(|s| &self.out.syms[s].kind) {
+                Some(SymKind::ForeignLib(_)) => {}
+                Some(_) => return err(at(lib.span), Category::TypeMismatch, format!("'{}' is not a foreign library", self.nm(lib))),
+                None => return err(at(lib.span), Category::Undeclared, format!("Undeclared name: {}", self.nm(lib))),
+            }
+        }
+        let block = self.attrs(battrs)?;
+        match self.foreign_item(di, path) {
+            ForeignItem::Proc { name, lit, attrs } => {
+                let pid = self.proc_signature_with(name, lit, attrs, None, Some(&block))?;
+                Ok(SymKind::Proc(pid))
+            }
+            ForeignItem::Var { name, .. } => err(at(name.span), Category::Unsupported, "foreign variables are not supported by Vili yet"),
+            ForeignItem::When { .. } => unreachable!(),
+        }
     }
 
     /// Every type lowering lays out (variables and expression values) must have a layout
@@ -130,6 +475,12 @@ impl<'a> Checker<'a> {
                 self.layout_of(ty, span)?;
             }
         }
+        let inst: Vec<TypeId> = self.out.inst_types().collect();
+        for ty in inst {
+            if let Err(LayoutError::TooLarge(_)) = self.out.tt.layout(ty) {
+                self.layout_of(ty, Span::new(0, 0))?;
+            }
+        }
         Ok(())
     }
 
@@ -145,21 +496,37 @@ impl<'a> Checker<'a> {
             _ => return Ok(()),
         };
         self.out.syms[s].kind = SymKind::InProgress;
-        // Package-level declarations are resolved in the package scope only.
-        let saved = self.scopes.split_off(2);
+        // Package-level declarations are resolved in their package and file scope only.
+        let saved = self.scopes.split_off(1);
         let saved_breaks = std::mem::take(&mut self.breakables);
         let saved_proc = self.cur_proc.take();
-        let r = self.resolve_decl(s, di);
+        let saved_defer = std::mem::take(&mut self.defer_depth);
+        let foreign = if di == FOREIGN { self.foreign_syms.get(&s).cloned() } else { None };
+        let fdi = foreign.as_ref().map_or(di, |f| f.0);
+        let prev = self.enter_file(self.file.decl_file[fdi] as usize);
+        let saved_inst = self.out.inst.replace(0);
+        let saved_lits = std::mem::take(&mut self.deferred_lits);
+        let saved_deps = std::mem::take(&mut self.dep_stack);
+        let r = match foreign {
+            Some((fdi, path)) => self.foreign_proc(fdi, &path).map(|k| self.out.syms[s].kind = k),
+            None => self.resolve_decl(s, di),
+        };
+        self.out.inst.set(saved_inst);
+        self.deferred_lits = saved_lits;
+        self.dep_stack = saved_deps;
+        self.leave(prev);
         self.scopes.extend(saved);
         self.breakables = saved_breaks;
         self.cur_proc = saved_proc;
+        self.defer_depth = saved_defer;
         r
     }
 
     pub(super) fn resolve_decl(&mut self, s: SymId, di: usize) -> PResult<()> {
         let file = self.file;
         match &file.decls[di] {
-            Decl::Const { name, ty, value } => {
+            Decl::Const { name, ty, value, attrs } => {
+                self.attrs(attrs)?;
                 if ty.is_none() && self.named_type_decl(s, name, self.ex(*value))? {
                     return Ok(());
                 }
@@ -168,17 +535,38 @@ impl<'a> Checker<'a> {
                     self.out.syms[s].kind = kind;
                     return Ok(());
                 }
+                if ty.is_none()
+                    && let Some(kind) = self.proc_const(name, self.ex(*value))?
+                {
+                    self.out.syms[s].kind = kind;
+                    return Ok(());
+                }
                 let kind = self.const_decl(ty.map(|t| self.ex(t)), self.ex(*value))?;
                 self.out.syms[s].kind = kind;
             }
             Decl::Proc { name, attrs, lit } => {
+                if lit.body.is_none() {
+                    return err(at(lit.span), Category::Syntax, "Procedures declared with '---' must be inside a foreign block");
+                }
                 let pid = self.proc_signature(name, lit, attrs, Some(di), false)?;
                 self.out.syms[s].kind = SymKind::Proc(pid);
             }
-            Decl::Var { names, ty, values, span } => {
+            Decl::Var { names, ty, values, span, attrs } => {
+                let a = self.attrs(attrs)?;
                 let (names, values) = (self.ls(*names), self.ls(*values));
+                if let Some(tl) = a.thread_local_at {
+                    if !values.is_empty() {
+                        return err(at(tl), Category::InvalidOp, "A thread local variable declaration cannot have initialization values");
+                    }
+                    if a.export {
+                        return err(at(tl), Category::InvalidOp, "An exported variable cannot be thread local");
+                    }
+                }
                 // All names of one declaration are resolved together.
-                let syms: Vec<SymId> = names.iter().map(|n| self.scopes[1].get(&n.sym).copied().unwrap_or(s)).collect();
+                let syms: Vec<SymId> = names
+                    .iter()
+                    .map(|n| self.file_scopes[self.cur_file].get(&n.sym).or_else(|| self.pkg_scopes[self.cur_pkg].get(&n.sym)).copied().unwrap_or(s))
+                    .collect();
                 for &os in &syms {
                     self.out.syms[os].kind = SymKind::InProgress;
                 }
@@ -193,6 +581,9 @@ impl<'a> Checker<'a> {
                     return err(at(*span), Category::Syntax, "Expected a type or a value in the declaration");
                 }
                 for (i, nm) in names.iter().enumerate() {
+                    let mut init_expr = None;
+                    let mut dyn_init = None;
+                    self.dep_stack.push(Vec::new());
                     let (gty, init) = if let Some(&v) = values.get(i) {
                         let v = self.ex(v);
                         let op = self.expr(v, declared)?;
@@ -204,7 +595,15 @@ impl<'a> Checker<'a> {
                         let cv = self.out.const_of(v.id).cloned();
                         let is_nil = matches!(self.sym_kind_of(v), Some(SymKind::Nil));
                         if cv.is_none() && !is_nil {
-                            return err(at(v.span), Category::Unsupported, "global variable initializers that are not constant are not supported by Vili yet");
+                            if self.static_foldable(v, t) {
+                                init_expr = Some((v.id, self.out.inst.get()));
+                            } else {
+                                // Run at startup, in the global initialization order.
+                                if matches!(op.kind, OpKind::Tuple(_)) {
+                                    return err(at(v.span), Category::ArgCount, format!("Assignment count mismatch '1' = '{}'", self.text(v)));
+                                }
+                                dyn_init = Some((v.id, self.out.inst.get()));
+                            }
                         }
                         (t, cv)
                     } else {
@@ -212,7 +611,20 @@ impl<'a> Checker<'a> {
                     };
                     self.check_storable(gty, nm.span)?;
                     let name = self.nm(nm).to_string();
-                    self.out.globals.push(GlobalInfo { link_name: format!("main.{name}"), name, ty: gty, init });
+                    let pkg_name = self.nm(&self.file.packages.get(self.cur_pkg).map_or(self.file.package, |p| p.name)).to_string();
+                    let link_name = a.link_name.clone().unwrap_or_else(|| if a.export { name.clone() } else { format!("{pkg_name}.{name}") });
+                    let deps = self.dep_stack.pop().unwrap_or_default();
+                    self.out.globals.push(GlobalInfo {
+                        link_name,
+                        name,
+                        ty: gty,
+                        init,
+                        init_expr,
+                        thread_local: a.thread_local,
+                        dyn_init,
+                        deps,
+                        decl_off: Some(nm.span.lo),
+                    });
                     let gi = self.out.globals.len() - 1;
                     self.out.syms[syms[i]].kind = SymKind::Var { ty: gty, storage: Storage::Global(gi), mutable: true, is_param: false };
                 }
@@ -237,9 +649,20 @@ impl<'a> Checker<'a> {
             OpKind::NoValue | OpKind::Tuple(_) => return err(at(value.span), Category::TypeMismatch, "Expected a constant value"),
             OpKind::Value => {}
         }
-        let Some(_) = op.val else {
+        if op.val.is_none() {
+            // A constant compound literal, or an alias of one.
+            let t = match declared {
+                Some(t) => {
+                    self.convert(value, &op, t, "constant declaration")?;
+                    t
+                }
+                None => op.ty,
+            };
+            if let Some(k) = self.const_compound(value, t) {
+                return Ok(k);
+            }
             return err(at(value.span), Category::TypeMismatch, "Expected a constant value for this constant declaration");
-        };
+        }
         let t = match declared {
             Some(t) => {
                 self.convert(value, &op, t, "constant declaration")?;
@@ -251,11 +674,88 @@ impl<'a> Checker<'a> {
         Ok(SymKind::Const { ty: t, val })
     }
 
+    /// `value` as a constant compound literal of type `t`, if it is one.
+    fn const_compound(&self, value: &Expr, t: TypeId) -> Option<SymKind> {
+        let v = strip_parens(self.file, value);
+        if let ExprKind::Ident(_) | ExprKind::Selector { .. } = v.kind
+            && let Some(s) = self.out.ident(v.id)
+            && let SymKind::ConstExpr { expr, inst, .. } = self.out.syms[s].kind
+        {
+            return Some(SymKind::ConstExpr { ty: t, expr, inst });
+        }
+        if !self.is_const_compound(v) {
+            return None;
+        }
+        Some(SymKind::ConstExpr { ty: t, expr: v.id, inst: self.out.inst.get() })
+    }
+
+    /// Can the initializer `e` of a variable of type `t` be emitted as static data
+    /// (see `lower::statics`)? Constants of scalar, string and cstring types, `nil`,
+    /// procedure addresses, and struct and array compound literals of those.
+    pub(super) fn static_foldable(&self, e: &Expr, t: TypeId) -> bool {
+        let e = strip_parens(self.file, e);
+        if let Some(v) = self.out.const_of(e.id) {
+            return match v {
+                ConstVal::Str(_) => matches!(t.core(), Core::String | Core::Cstring),
+                _ => !crate::abi::is_aggregate(t) && !matches!(t.core(), Core::Union | Core::Any | Core::Typeid),
+            };
+        }
+        match e.kind {
+            ExprKind::Ident(_) | ExprKind::Selector { .. } => match self.out.ident(e.id).map(|s| &self.out.syms[s].kind) {
+                Some(SymKind::Nil) => TypeTable::nillable(t.core()) && !matches!(t.core(), Core::Union | Core::Any),
+                Some(SymKind::ConstExpr { ty, .. }) => *ty == t,
+                Some(SymKind::Proc(p)) => t.core() == Core::Proc && !self.out.procs[*p].poly,
+                _ => false,
+            },
+            ExprKind::Compound { elems, .. } => {
+                let value = |el: ExprId| match self.ex(el).kind {
+                    ExprKind::FieldValue { value, .. } => self.ex(value),
+                    _ => self.ex(el),
+                };
+                match self.base_kind(t) {
+                    Some(TypeKind::Struct(st)) => self
+                        .ls(elems)
+                        .iter()
+                        .all(|&el| self.out.field_elems.get(&self.out.key(el.0)).is_some_and(|&i| self.static_foldable(value(el), st.fields[i as usize].ty))),
+                    Some(TypeKind::Array { elem, .. } | TypeKind::Simd { elem, .. }) => self.ls(elems).iter().all(|&el| {
+                        let ranged = matches!(self.ex(el).kind, ExprKind::FieldValue { field, .. } if matches!(self.ex(field).kind, ExprKind::RangeKey { .. }));
+                        !ranged && self.static_foldable(value(el), elem)
+                    }),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Is `e` a compound literal whose elements are all constants?
+    fn is_const_compound(&self, e: &Expr) -> bool {
+        let ExprKind::Compound { elems, .. } = e.kind else { return false };
+        self.ls(elems).iter().all(|&el| {
+            let mut x = self.ex(el);
+            if let ExprKind::FieldValue { value, .. } = x.kind {
+                x = self.ex(value);
+            }
+            let x = strip_parens(self.file, x);
+            self.out.const_of(x.id).is_some()
+                || self.is_const_compound(x)
+                || matches!(x.kind, ExprKind::Ident(_) | ExprKind::Selector { .. })
+                    && self.out.ident(x.id).is_some_and(|s| matches!(self.out.syms[s].kind, SymKind::ConstExpr { .. } | SymKind::Nil))
+        })
+    }
+
     /// `proc{a, b, ...}`: every member must be a procedure.
     pub(super) fn proc_group(&mut self, procs: &'a [ExprId]) -> PResult<SymKind> {
         let mut pids = Vec::new();
         for &p in procs {
-            let pe = self.ex(p);
+            let mut pe = self.ex(p);
+            if let ExprKind::GroupWhere { x, cond } = pe.kind {
+                // `p where cond`: a member only when the constant condition holds.
+                if !self.when_condition(self.ex(cond))? {
+                    continue;
+                }
+                pe = self.ex(x);
+            }
             let ExprKind::Ident(sym) = pe.kind else {
                 return err(at(pe.span), Category::TypeMismatch, "Expected a procedure in a procedure group");
             };
@@ -282,86 +782,59 @@ impl<'a> Checker<'a> {
         self.out.ident(strip_parens(self.file, e).id).map(|s| &self.out.syms[s].kind)
     }
 
-    pub(super) fn check_storable(&self, t: TypeId, span: Span) -> PResult<()> {
-        if t == TypeId::CSTRING {
-            return err(at(span), Category::Unsupported, "cstring variables are not supported by Vili (M1 subset)");
-        }
+    /// Whether a value of type `t` may be stored in a variable or parameter. Every type
+    /// Vili can lay out can be (M4: `cstring` variables and results are supported).
+    pub(super) fn check_storable(&self, _t: TypeId, _span: Span) -> PResult<()> {
         Ok(())
     }
 
     pub(super) fn proc_signature(&mut self, name: &Name, lit: &ProcLit, attrs: &[Attribute], decl: Option<usize>, foreign: bool) -> PResult<usize> {
-        let cc = match &lit.cc {
+        let block = foreign.then(Attrs::default);
+        self.proc_signature_with(name, lit, attrs, decl, block.as_ref())
+    }
+
+    /// The calling convention named by a procedure type (`default` when it names none).
+    pub(super) fn calling_convention(&self, cc: &Option<(String, Span)>, default: Cc) -> PResult<Cc> {
+        match cc {
+            None => Ok(default),
+            Some((s, sp)) => cc_named(s).ok_or_else(|| Diag::new(*sp, Category::Unsupported, format!("calling convention {s:?} is not supported by Vili yet"))),
+        }
+    }
+
+    /// A procedure signature; `block` holds the attributes of the enclosing foreign block.
+    pub(super) fn proc_signature_with(
+        &mut self,
+        name: &Name,
+        lit: &ProcLit,
+        attrs: &[Attribute],
+        decl: Option<usize>,
+        block: Option<&Attrs>,
+    ) -> PResult<usize> {
+        let foreign = block.is_some();
+        let default = match block.and_then(|b| b.default_cc.as_deref()) {
+            Some(n) => {
+                cc_named(n).ok_or_else(|| Diag::new(lit.span, Category::Unsupported, format!("calling convention {n:?} is not supported by Vili yet")))?
+            }
+            None if foreign => Cc::C,
             None => Cc::Odin,
-            Some((s, _)) if s == "odin" => Cc::Odin,
-            Some((s, _)) if s == "c" || s == "cdecl" => Cc::C,
-            Some((s, sp)) => return err(at(*sp), Category::Unsupported, format!("calling convention {s:?} is not supported by Vili (M1 subset)")),
         };
-        if foreign && cc != Cc::C {
-            return err(at(lit.span), Category::Unsupported, "foreign procedures must use the \"c\" calling convention in Vili (M1 subset)");
+        let cc = self.calling_convention(&lit.cc, default)?;
+        let a = self.attrs(attrs)?;
+        // `linkage="strong"` (the runtime's C `main`) makes the symbol visible to the linker.
+        let export = a.export || a.linkage.as_deref() == Some("strong");
+        let link_name = a.link_name.clone().or_else(|| {
+            let prefix = a.link_prefix.as_deref().or(block.and_then(|b| b.link_prefix.as_deref()));
+            let suffix = a.link_suffix.as_deref().or(block.and_then(|b| b.link_suffix.as_deref()));
+            (prefix.is_some() || suffix.is_some()).then(|| format!("{}{}{}", prefix.unwrap_or(""), self.nm(name), suffix.unwrap_or("")))
+        });
+        if !self.instantiating && !foreign && self.lit_is_poly(lit) {
+            return Ok(self.poly_template(name, lit, decl, cc));
         }
-        let mut export = false;
-        let mut link_name = None;
-        for a in attrs {
-            match self.nm(&a.name) {
-                "export" if a.value.is_none() => export = true,
-                "link_name" => match a.value.map(|v| self.ex(v).kind) {
-                    Some(ExprKind::Str(s)) => link_name = Some(String::from_utf8_lossy(self.file.lit(s)).into_owned()),
-                    _ => return err(at(a.name.span), Category::Syntax, "link_name expects a string"),
-                },
-                other => return err(at(a.name.span), Category::Unsupported, format!("attribute '{other}' is not supported by Vili (M1 subset)")),
-            }
-        }
-        if export && cc != Cc::C {
-            return err(at(name.span), Category::Unsupported, "exported procedures must use the \"c\" calling convention in Vili (M1 subset)");
-        }
-        let mut params = Vec::new();
-        let mut names = Vec::new();
-        let mut c_vararg = false;
-        for p in &lit.params {
-            let pty = self.ex(p.ty);
-            if p.c_vararg {
-                if !matches!(pty.kind, ExprKind::Ident(n) if self.sym_str(n) == "any") || cc != Cc::C {
-                    return err(at(pty.span), Category::Unsupported, "#c_vararg is only supported as '..any' on \"c\" procedures");
-                }
-                c_vararg = true;
-                continue;
-            }
-            let t = self.resolve_type(pty)?;
-            self.check_storable(t, pty.span).or_else(|e| if foreign { Ok(()) } else { Err(e) })?;
-            params.push(t);
-            names.push(self.nm(&p.name).to_string());
-        }
-        let mut results = Vec::new();
-        let mut result_names = Vec::new();
-        for (rn, r) in &lit.results {
-            let r = self.ex(*r);
-            let t = self.resolve_type(r)?;
-            if t == TypeId::CSTRING && !foreign {
-                return err(at(r.span), Category::Unsupported, "cstring results are not supported by Vili (M1 subset)");
-            }
-            results.push(t);
-            if let Some(n) = rn {
-                result_names.push(*n);
-            }
-        }
-        if foreign && results.len() > 1 {
-            return err(at(lit.span), Category::Unsupported, "foreign procedures with several results are not supported by Vili");
-        }
-        let mut seen: Vec<Sym> = Vec::new();
-        for n in params_names_and(&lit.params, &result_names) {
-            if self.nm(&n) != "_" && seen.contains(&n.sym) {
-                return err(at(n.span), Category::Redeclared, format!("Redeclaration of '{}' in this scope", self.nm(&n)));
-            }
-            seen.push(n.sym);
-        }
-        if lit.diverging && !foreign {
-            return err(at(lit.span), Category::Unsupported, "diverging ('-> !') Odin procedures are not supported by Vili (M1 subset)");
-        }
-        if c_vararg && cc != Cc::C {
-            return err(at(lit.span), Category::Unsupported, "#c_vararg on non-\"c\" procedures");
-        }
+        let sig = self.signature(lit, cc, foreign)?;
+        let SigInfo { params, names, results, result_names, c_vararg, defaults, variadic, ty } = sig;
         let pname = self.nm(name);
-        let link = if foreign || export { link_name.unwrap_or_else(|| pname.to_string()) } else { link_name.unwrap_or_else(|| format!("main.{pname}")) };
+        let pkg_name = self.nm(&self.file.packages.get(self.cur_pkg).map_or(self.file.package, |p| p.name));
+        let link = if foreign || export { link_name.unwrap_or_else(|| pname.to_string()) } else { link_name.unwrap_or_else(|| format!("{pkg_name}.{pname}")) };
         self.out.procs.push(ProcInfo {
             name: pname.to_string(),
             link_name: link,
@@ -378,12 +851,231 @@ impl<'a> Checker<'a> {
             foreign,
             export,
             decl,
+            lit: None,
+            defaults,
+            variadic,
+            ty,
+            poly: false,
+            instance: None,
+            inst: self.out.inst.get(),
+            gen_ctx: false,
+            optional_second: lit.tags.iter().any(|t| matches!(self.nm(t), "optional_ok" | "optional_allocator_error")),
+            deps: Vec::new(),
             span: name.span,
+            pkg: self.cur_pkg,
+            body_checked: false,
+            disabled: a.disabled,
         });
-        Ok(self.out.procs.len() - 1)
+        let pid = self.out.procs.len() - 1;
+        if a.init {
+            self.out.init_procs.push(pid);
+        }
+        if a.fini {
+            self.out.fini_procs.push(pid);
+        }
+        // Roots of the program (upstream `generate_minimum_dependency_set_internal`).
+        if a.init || a.fini || a.require || export {
+            self.reach_proc(pid);
+        }
+        Ok(pid)
+    }
+
+    /// The types of a procedure signature (shared by declarations, literals and
+    /// procedure types).
+    pub(super) fn signature(&mut self, lit: &ProcLit, cc: Cc, foreign: bool) -> PResult<SigInfo> {
+        let mut params = Vec::new();
+        let mut names = Vec::new();
+        let mut defaults = Vec::new();
+        let mut c_vararg = false;
+        let mut variadic = None;
+        if !lit.where_clauses.is_empty() {
+            return err(at(lit.span), Category::Unsupported, "'where' clauses are not supported by Vili yet");
+        }
+        for p in &lit.params {
+            if p.has(pflag::POLY_CONST) {
+                continue; // bound at compile time (polymorphic instance)
+            }
+            // `#no_broadcast` forbids broadcasting a scalar argument to an array parameter;
+            // Vili never broadcasts arguments, so it holds without further checks.
+            let allowed = pflag::C_VARARG | pflag::VARIADIC | pflag::UNNAMED | pflag::ANY_INT | pflag::NO_ALIAS | pflag::CONST | pflag::NO_BROADCAST;
+            if p.flags & !allowed != 0 {
+                return err(
+                    at(p.name.span),
+                    Category::Unsupported,
+                    "this parameter form (polymorphic, 'using' or a parameter directive) is not supported by Vili yet",
+                );
+            }
+            if p.c_vararg {
+                let pty = p.ty.map(|t| self.ex(t));
+                if !pty.is_some_and(|pty| matches!(pty.kind, ExprKind::Ident(n) if self.sym_str(n) == "any")) || cc != Cc::C {
+                    return err(at(p.name.span), Category::Unsupported, "#c_vararg is only supported as '..any' on \"c\" procedures");
+                }
+                c_vararg = true;
+                continue;
+            }
+            let t = match (p.ty, p.default) {
+                (Some(pty), _) => self.resolve_type(self.ex(pty))?,
+                (None, Some(d)) => {
+                    // `name := default`: the parameter takes the default's type.
+                    let d = self.ex(d);
+                    let o = self.default_param_operand(d)?;
+                    if o.ty.is_untyped() { self.default_type_of(d, &o)? } else { o.ty }
+                }
+                (None, None) => return err(at(p.name.span), Category::Syntax, "Expected a type for the parameter"),
+            };
+            let t = if p.has(pflag::VARIADIC) {
+                variadic = Some(params.len());
+                self.out.tt.slice(t)
+            } else {
+                t
+            };
+            if !foreign {
+                self.check_storable(t, p.name.span)?;
+            }
+            params.push(t);
+            names.push(self.nm(&p.name).to_string());
+            defaults.push(p.default);
+        }
+        let mut results = Vec::new();
+        let mut result_names = Vec::new();
+        for (rn, r) in &lit.results {
+            let r = self.ex(*r);
+            let t = self.resolve_type(r)?;
+            results.push(t);
+            if let Some(n) = rn {
+                result_names.push(*n);
+            }
+        }
+        if foreign && results.len() > 1 && cc == Cc::C {
+            return err(at(lit.span), Category::Unsupported, "foreign procedures with several results are not supported by Vili");
+        }
+        let mut seen: Vec<Sym> = Vec::new();
+        for n in params_names_and(&lit.params, &result_names) {
+            if self.nm(&n) != "_" && seen.contains(&n.sym) {
+                return err(at(n.span), Category::Redeclared, format!("Redeclaration of '{}' in this scope", self.nm(&n)));
+            }
+            seen.push(n.sym);
+        }
+        if c_vararg && cc != Cc::C {
+            return err(at(lit.span), Category::Unsupported, "#c_vararg on non-\"c\" procedures");
+        }
+        let tcc = match cc {
+            Cc::C => crate::types::table::CallConv::C,
+            Cc::Contextless => crate::types::table::CallConv::Contextless,
+            Cc::Odin => crate::types::table::CallConv::Odin,
+        };
+        let ty = self.out.tt.intern(TypeKind::Proc(crate::types::ProcSig {
+            params: params.clone().into(),
+            results: results.clone().into(),
+            cc: tcc,
+            variadic: c_vararg,
+        }));
+        if !self.out.tt.proc_names.contains_key(&ty) {
+            let c_vararg_name = lit.params.iter().find(|p| p.c_vararg).map(|p| self.nm(&p.name).into());
+            let rnames: Box<[Box<str>]> = lit.results.iter().map(|(n, _)| n.as_ref().map_or("", |n| self.nm(n)).into()).collect();
+            let names = crate::types::canon::ProcNames {
+                params: names.iter().map(|n| n.as_str().into()).collect(),
+                results: rnames,
+                variadic,
+                c_vararg: c_vararg_name,
+            };
+            self.out.tt.proc_names.insert(ty, names);
+        }
+        if cc == Cc::C && params.iter().chain(&results).any(|t| t.core() == Core::Simd) {
+            // Upstream passes vectors in SIMD registers; Vili keeps them in memory.
+            return err(at(lit.span), Category::Unsupported, "#simd parameters and results of \"c\" procedures are not supported by Vili yet");
+        }
+        Ok(SigInfo { params, names, results, result_names, c_vararg, defaults, variadic, ty })
+    }
+
+    /// A polymorphic template: no signature until instantiated.
+    fn poly_template(&mut self, name: &Name, lit: &ProcLit, decl: Option<usize>, cc: Cc) -> usize {
+        let pkg_name = self.nm(&self.file.packages.get(self.cur_pkg).map_or(self.file.package, |p| p.name)).to_string();
+        let pname = self.nm(name).to_string();
+        self.out.procs.push(ProcInfo {
+            name: pname.clone(),
+            link_name: format!("{pkg_name}.{pname}"),
+            cc,
+            params: Vec::new(),
+            param_names: Vec::new(),
+            param_syms: Vec::new(),
+            results: Vec::new(),
+            result_names: Vec::new(),
+            result_syms: Vec::new(),
+            abi: None,
+            diverging: lit.diverging,
+            c_vararg: false,
+            foreign: false,
+            export: false,
+            decl,
+            lit: None,
+            defaults: Vec::new(),
+            variadic: None,
+            ty: TypeId::INVALID,
+            poly: true,
+            instance: None,
+            inst: 0,
+            gen_ctx: false,
+            optional_second: false,
+            deps: Vec::new(),
+            span: name.span,
+            pkg: self.cur_pkg,
+            body_checked: false,
+            disabled: false,
+        });
+        self.out.procs.len() - 1
+    }
+
+    /// The value of a default parameter expression (`#caller_location` and friends are
+    /// evaluated at each call).
+    pub(super) fn default_param_operand(&mut self, d: &Expr) -> PResult<Operand> {
+        if let ExprKind::Directive { name, .. } = d.kind {
+            match self.nm(&name) {
+                "caller_location" => {
+                    let t = self.runtime_type("Source_Code_Location", d.span)?;
+                    return Ok(Operand::value(t, None));
+                }
+                "caller_expression" => return Ok(Operand::value(TypeId::STRING, None)),
+                _ => {}
+            }
+        }
+        // `#caller_expression(param)` parses as a call of the directive.
+        if let ExprKind::Call { callee, .. } = d.kind
+            && let ExprKind::Directive { name, .. } = self.ex(callee).kind
+            && self.nm(&name) == "caller_expression"
+        {
+            return Ok(Operand::value(TypeId::STRING, None));
+        }
+        self.expr(d, None)
     }
 
     // ------------------------------------------------------------- statements
+}
+
+/// A checked procedure signature.
+pub(super) struct SigInfo {
+    pub params: Vec<TypeId>,
+    pub names: Vec<String>,
+    pub results: Vec<TypeId>,
+    pub result_names: Vec<Name>,
+    pub c_vararg: bool,
+    pub defaults: Vec<Option<ExprId>>,
+    pub variadic: Option<usize>,
+    pub ty: TypeId,
+}
+
+/// `SymKind::Pending` marker of a foreign-block item (see `Checker::foreign_syms`).
+pub(super) const FOREIGN: usize = usize::MAX;
+
+/// The calling convention with this name (upstream `string_to_calling_convention`, the
+/// conventions meaningful on darwin/arm64).
+fn cc_named(s: &str) -> Option<Cc> {
+    match s {
+        "odin" => Some(Cc::Odin),
+        "contextless" => Some(Cc::Contextless),
+        "c" | "cdecl" | "system" => Some(Cc::C),
+        _ => None,
+    }
 }
 
 /// Parameter names followed by result names (for redeclaration checks).

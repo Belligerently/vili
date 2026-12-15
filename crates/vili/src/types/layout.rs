@@ -88,7 +88,15 @@ impl TypeTable {
                 Core::F32 => basic(4),
                 Core::F64 => basic(8),
                 Core::Cstring | Core::Rawptr => Layout { size: PTR_SIZE, align: PTR_SIZE },
-                Core::String => Layout { size: 2 * INT_SIZE, align: INT_SIZE },
+                Core::String | Core::String16 => Layout { size: 2 * INT_SIZE, align: INT_SIZE },
+                Core::Cstring16 => Layout { size: PTR_SIZE, align: PTR_SIZE },
+                Core::Typeid => basic(8),
+                Core::Any => Layout { size: 16, align: 8 },
+                Core::F16 => basic(2),
+                Core::B8 => basic(1),
+                Core::B16 => basic(2),
+                Core::B32 => basic(4),
+                Core::B64 => basic(8),
                 _ => return Err(LayoutError::NoLayout(t)),
             });
         }
@@ -105,6 +113,15 @@ impl TypeTable {
             }
             TypeKind::Pointer(_) | TypeKind::MultiPointer(_) | TypeKind::Proc(_) => Layout { size: PTR_SIZE, align: PTR_SIZE },
             TypeKind::Slice(_) => Layout { size: 2 * INT_SIZE, align: INT_SIZE },
+            // Upstream: `Raw_Dynamic_Array` (data, len, cap, allocator) and `Raw_Map`
+            // (data, len, allocator).
+            TypeKind::DynArray(_) => Layout { size: 3 * INT_SIZE + 2 * PTR_SIZE, align: PTR_SIZE },
+            TypeKind::Map { .. } => Layout { size: 4 * PTR_SIZE, align: PTR_SIZE },
+            TypeKind::Simd { len, elem } => {
+                let e = self.layout(elem)?;
+                let size = e.size * len;
+                Layout { size, align: size.next_power_of_two().clamp(1, MAX_ALIGN) }
+            }
             TypeKind::Array { len, elem } => {
                 let e = self.layout(elem)?;
                 // In u128: the count may be up to 2^60 (element sizes are at most MAX_SIZE).
@@ -254,7 +271,7 @@ mod tests {
 
     fn strukt(tt: &mut TypeTable, fields: &[TypeId], f: impl FnOnce(&mut StructType)) -> TypeId {
         let mut s = StructType {
-            fields: fields.iter().enumerate().map(|(i, &ty)| Field { name: tt.names.intern(&format!("f{i}")), ty }).collect(),
+            fields: fields.iter().enumerate().map(|(i, &ty)| Field::plain(tt.names.intern(&format!("f{i}")), ty)).collect(),
             ..Default::default()
         };
         f(&mut s);

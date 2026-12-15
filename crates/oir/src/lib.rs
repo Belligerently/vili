@@ -90,6 +90,7 @@ id_type!(GlobalId, "g");
 id_type!(DataId, "d");
 id_type!(SlotId, "s");
 id_type!(StaticId, "st");
+id_type!(SigId, "sig");
 
 /// Calling convention. `Odin` functions take an implicit trailing `context` pointer
 /// parameter which is explicit in OIR (always the last parameter, type `Ptr`).
@@ -224,6 +225,14 @@ pub enum UnOp {
     /// Bitwise complement.
     Not,
     FNeg,
+    /// Leading zero bits within the type's width (M4).
+    Clz,
+    /// Trailing zero bits within the type's width (the width for zero).
+    Ctz,
+    /// Byte order reversal within the type's width.
+    Bswap,
+    /// Square root (IEEE, round to nearest).
+    FSqrt,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -335,6 +344,17 @@ pub enum InstKind {
     /// one `CallResult` per further result, in order (verified).
     CallResult {
         idx: u32,
+    },
+    /// Address of a function of this module (M4: procedure values).
+    FuncAddr(FuncId),
+    /// Address of a foreign function (M4).
+    ExternAddr(ExternId),
+    /// Call through a function address (`callee`, a `Ptr`) with signature `sig` (M4). Not
+    /// C variadic. Multiple results as for `Call`.
+    CallIndirect {
+        callee: ValueId,
+        sig: SigId,
+        args: Args,
     },
     // ---- memory (M3B; semantics in docs/OIR-MEMORY.md)
     /// Address of the current activation's stack slot.
@@ -548,6 +568,10 @@ pub struct Static {
     pub init: Vec<u8>,
     /// `(offset, target)`: the 8 bytes at `offset` hold the target's address (+ addend).
     pub relocs: Vec<(u32, AddrOf)>,
+    /// One instance per thread (M4: Mach-O thread-local variables): `StaticAddr` gives the
+    /// current thread's instance. It has no link-time address, so no relocation may
+    /// target it.
+    pub thread_local: bool,
 }
 
 /// The target of a static relocation.
@@ -556,6 +580,8 @@ pub enum AddrOf {
     Data(DataId, u32),
     Static(StaticId, u32),
     Func(FuncId),
+    /// A foreign function's address (M4).
+    Extern(ExternId),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -567,6 +593,8 @@ pub struct Module {
     pub data: Vec<Data>,
     /// Writable statics (M3B).
     pub statics: Vec<Static>,
+    /// Signatures of indirect calls (M4).
+    pub sigs: Vec<Sig>,
 }
 
 impl Module {
@@ -688,6 +716,11 @@ impl FuncBuilder {
     }
 
     /// Call a foreign function; `args[fixed..]` are variadic arguments.
+    pub fn call_indirect(&mut self, callee: ValueId, sig: SigId, args: &[ValueId], ret: Option<Ty>) -> Option<ValueId> {
+        let args = self.func.push_args(args);
+        self.push(InstKind::CallIndirect { callee, sig, args }, ret)
+    }
+
     pub fn call_extern(&mut self, ext: ExternId, args: &[ValueId], fixed: usize, ret: Option<Ty>) -> Option<ValueId> {
         let args = self.func.push_args(args);
         self.push(InstKind::CallExtern { ext, args, fixed: fixed as u32 }, ret)
