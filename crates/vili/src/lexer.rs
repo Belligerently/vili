@@ -128,48 +128,103 @@ pub struct Token {
     pub newline: bool,
 }
 
+/// Keyword lookup, dispatched on the first byte (M3A: a single `match` over all keyword
+/// strings compared most identifiers against every keyword).
 fn keyword(s: &str) -> Option<Tok> {
-    Some(match s {
-        "package" => Tok::Package,
-        "import" => Tok::Import,
-        "foreign" => Tok::Foreign,
-        "proc" => Tok::Proc,
-        "return" => Tok::Return,
-        "if" => Tok::If,
-        "else" => Tok::Else,
-        "for" => Tok::For,
-        "in" => Tok::In,
-        "not_in" => Tok::NotIn,
-        "switch" => Tok::Switch,
-        "case" => Tok::Case,
-        "fallthrough" => Tok::Fallthrough,
-        "break" => Tok::Break,
-        "continue" => Tok::Continue,
-        "defer" => Tok::Defer,
-        "when" => Tok::When,
-        "struct" => Tok::Struct,
-        "enum" => Tok::Enum,
-        "union" => Tok::Union,
-        "map" => Tok::Map,
-        "bit_set" => Tok::BitSet,
-        "bit_field" => Tok::BitField,
-        "distinct" => Tok::Distinct,
-        "using" => Tok::Using,
-        "context" => Tok::Context,
-        "cast" => Tok::Cast,
-        "transmute" => Tok::Transmute,
-        "auto_cast" => Tok::AutoCast,
-        "or_else" => Tok::OrElse,
-        "or_return" => Tok::OrReturn,
-        "or_break" => Tok::OrBreak,
-        "or_continue" => Tok::OrContinue,
-        "where" => Tok::Where,
-        "dynamic" => Tok::Dynamic,
-        "matrix" => Tok::Matrix,
-        "typeid" => Tok::Typeid,
-        "do" => Tok::Do,
+    let b = s.as_bytes();
+    if b.len() < 2 || b.len() > 11 {
+        return None;
+    }
+    let k = match b[0] {
+        b'a' => match s {
+            "auto_cast" => Tok::AutoCast,
+            _ => return None,
+        },
+        b'b' => match s {
+            "break" => Tok::Break,
+            "bit_set" => Tok::BitSet,
+            "bit_field" => Tok::BitField,
+            _ => return None,
+        },
+        b'c' => match s {
+            "case" => Tok::Case,
+            "cast" => Tok::Cast,
+            "continue" => Tok::Continue,
+            "context" => Tok::Context,
+            _ => return None,
+        },
+        b'd' => match s {
+            "do" => Tok::Do,
+            "defer" => Tok::Defer,
+            "distinct" => Tok::Distinct,
+            "dynamic" => Tok::Dynamic,
+            _ => return None,
+        },
+        b'e' => match s {
+            "else" => Tok::Else,
+            "enum" => Tok::Enum,
+            _ => return None,
+        },
+        b'f' => match s {
+            "for" => Tok::For,
+            "foreign" => Tok::Foreign,
+            "fallthrough" => Tok::Fallthrough,
+            _ => return None,
+        },
+        b'i' => match s {
+            "if" => Tok::If,
+            "in" => Tok::In,
+            "import" => Tok::Import,
+            _ => return None,
+        },
+        b'm' => match s {
+            "map" => Tok::Map,
+            "matrix" => Tok::Matrix,
+            _ => return None,
+        },
+        b'n' => match s {
+            "not_in" => Tok::NotIn,
+            _ => return None,
+        },
+        b'o' => match s {
+            "or_else" => Tok::OrElse,
+            "or_return" => Tok::OrReturn,
+            "or_break" => Tok::OrBreak,
+            "or_continue" => Tok::OrContinue,
+            _ => return None,
+        },
+        b'p' => match s {
+            "proc" => Tok::Proc,
+            "package" => Tok::Package,
+            _ => return None,
+        },
+        b'r' => match s {
+            "return" => Tok::Return,
+            _ => return None,
+        },
+        b's' => match s {
+            "switch" => Tok::Switch,
+            "struct" => Tok::Struct,
+            _ => return None,
+        },
+        b't' => match s {
+            "transmute" => Tok::Transmute,
+            "typeid" => Tok::Typeid,
+            _ => return None,
+        },
+        b'u' => match s {
+            "union" => Tok::Union,
+            "using" => Tok::Using,
+            _ => return None,
+        },
+        b'w' => match s {
+            "when" => Tok::When,
+            "where" => Tok::Where,
+            _ => return None,
+        },
         _ => return None,
-    })
+    };
+    Some(k)
 }
 
 fn inserts_semicolon(k: Tok) -> bool {
@@ -393,78 +448,116 @@ impl Lexer<'_> {
         }
     }
 
+    /// Longest-match operator scan, dispatched on the first byte (M3A: replaces a linear
+    /// scan of the operator table, which `tests::operator_table_oracle` keeps as the oracle).
     fn operator(&mut self) -> PResult<Tok> {
         let start = self.pos;
-        let s = &self.src[self.pos..];
-        // Longest match first.
-        const OPS: &[(&str, Tok)] = &[
-            ("%%=", Tok::ModModEq),
-            ("&~=", Tok::AndNotEq),
-            ("<<=", Tok::ShlEq),
-            (">>=", Tok::ShrEq),
-            ("&&=", Tok::CmpAndEq),
-            ("||=", Tok::CmpOrEq),
-            ("---", Tok::Uninit),
-            ("..=", Tok::RangeFull),
-            ("..<", Tok::RangeHalf),
-            ("%%", Tok::ModMod),
-            ("&~", Tok::AndNot),
-            ("<<", Tok::Shl),
-            (">>", Tok::Shr),
-            ("&&", Tok::CmpAnd),
-            ("||", Tok::CmpOr),
-            ("+=", Tok::AddEq),
-            ("-=", Tok::SubEq),
-            ("*=", Tok::MulEq),
-            ("/=", Tok::QuoEq),
-            ("%=", Tok::ModEq),
-            ("&=", Tok::AndEq),
-            ("|=", Tok::OrEq),
-            ("~=", Tok::XorEq),
-            ("->", Tok::ArrowRight),
-            ("++", Tok::Increment),
-            ("--", Tok::Decrement),
-            ("==", Tok::CmpEq),
-            ("!=", Tok::NotEq),
-            ("<=", Tok::LtEq),
-            (">=", Tok::GtEq),
-            ("..", Tok::Ellipsis),
-            ("=", Tok::Eq),
-            ("!", Tok::Not),
-            ("#", Tok::Hash),
-            ("@", Tok::At),
-            ("$", Tok::Dollar),
-            ("?", Tok::Question),
-            ("^", Tok::Caret),
-            ("+", Tok::Add),
-            ("-", Tok::Sub),
-            ("*", Tok::Mul),
-            ("/", Tok::Quo),
-            ("%", Tok::Mod),
-            ("&", Tok::And),
-            ("|", Tok::Or),
-            ("~", Tok::Xor),
-            ("<", Tok::Lt),
-            (">", Tok::Gt),
-            ("(", Tok::OpenParen),
-            (")", Tok::CloseParen),
-            ("[", Tok::OpenBracket),
-            ("]", Tok::CloseBracket),
-            ("{", Tok::OpenBrace),
-            ("}", Tok::CloseBrace),
-            (":", Tok::Colon),
-            (";", Tok::Semicolon),
-            (".", Tok::Period),
-            (",", Tok::Comma),
-            ("\\", Tok::Backslash),
-        ];
-        for (text, tok) in OPS {
-            if s.starts_with(text.as_bytes()) {
-                self.pos += text.len();
-                return Ok(*tok);
+        let (b1, b2) = (self.peek(1), self.peek(2));
+        let (tok, len) = match self.src[start] {
+            b'%' => match (b1, b2) {
+                (b'%', b'=') => (Tok::ModModEq, 3),
+                (b'%', _) => (Tok::ModMod, 2),
+                (b'=', _) => (Tok::ModEq, 2),
+                _ => (Tok::Mod, 1),
+            },
+            b'&' => match (b1, b2) {
+                (b'~', b'=') => (Tok::AndNotEq, 3),
+                (b'&', b'=') => (Tok::CmpAndEq, 3),
+                (b'~', _) => (Tok::AndNot, 2),
+                (b'&', _) => (Tok::CmpAnd, 2),
+                (b'=', _) => (Tok::AndEq, 2),
+                _ => (Tok::And, 1),
+            },
+            b'<' => match (b1, b2) {
+                (b'<', b'=') => (Tok::ShlEq, 3),
+                (b'<', _) => (Tok::Shl, 2),
+                (b'=', _) => (Tok::LtEq, 2),
+                _ => (Tok::Lt, 1),
+            },
+            b'>' => match (b1, b2) {
+                (b'>', b'=') => (Tok::ShrEq, 3),
+                (b'>', _) => (Tok::Shr, 2),
+                (b'=', _) => (Tok::GtEq, 2),
+                _ => (Tok::Gt, 1),
+            },
+            b'|' => match (b1, b2) {
+                (b'|', b'=') => (Tok::CmpOrEq, 3),
+                (b'|', _) => (Tok::CmpOr, 2),
+                (b'=', _) => (Tok::OrEq, 2),
+                _ => (Tok::Or, 1),
+            },
+            b'-' => match (b1, b2) {
+                (b'-', b'-') => (Tok::Uninit, 3),
+                (b'=', _) => (Tok::SubEq, 2),
+                (b'>', _) => (Tok::ArrowRight, 2),
+                (b'-', _) => (Tok::Decrement, 2),
+                _ => (Tok::Sub, 1),
+            },
+            b'.' => match (b1, b2) {
+                (b'.', b'=') => (Tok::RangeFull, 3),
+                (b'.', b'<') => (Tok::RangeHalf, 3),
+                (b'.', _) => (Tok::Ellipsis, 2),
+                _ => (Tok::Period, 1),
+            },
+            b'+' => match b1 {
+                b'=' => (Tok::AddEq, 2),
+                b'+' => (Tok::Increment, 2),
+                _ => (Tok::Add, 1),
+            },
+            b'*' => {
+                if b1 == b'=' {
+                    (Tok::MulEq, 2)
+                } else {
+                    (Tok::Mul, 1)
+                }
             }
-        }
-        Err(self.err(start, format!("unexpected character {:?}", self.src[start] as char)))
+            b'/' => {
+                if b1 == b'=' {
+                    (Tok::QuoEq, 2)
+                } else {
+                    (Tok::Quo, 1)
+                }
+            }
+            b'~' => {
+                if b1 == b'=' {
+                    (Tok::XorEq, 2)
+                } else {
+                    (Tok::Xor, 1)
+                }
+            }
+            b'=' => {
+                if b1 == b'=' {
+                    (Tok::CmpEq, 2)
+                } else {
+                    (Tok::Eq, 1)
+                }
+            }
+            b'!' => {
+                if b1 == b'=' {
+                    (Tok::NotEq, 2)
+                } else {
+                    (Tok::Not, 1)
+                }
+            }
+            b'#' => (Tok::Hash, 1),
+            b'@' => (Tok::At, 1),
+            b'$' => (Tok::Dollar, 1),
+            b'?' => (Tok::Question, 1),
+            b'^' => (Tok::Caret, 1),
+            b'(' => (Tok::OpenParen, 1),
+            b')' => (Tok::CloseParen, 1),
+            b'[' => (Tok::OpenBracket, 1),
+            b']' => (Tok::CloseBracket, 1),
+            b'{' => (Tok::OpenBrace, 1),
+            b'}' => (Tok::CloseBrace, 1),
+            b':' => (Tok::Colon, 1),
+            b';' => (Tok::Semicolon, 1),
+            b',' => (Tok::Comma, 1),
+            b'\\' => (Tok::Backslash, 1),
+            _ => return Err(self.err(start, format!("unexpected character {:?}", self.src[start] as char))),
+        };
+        self.pos += len;
+        Ok(tok)
     }
 }
 
@@ -544,6 +637,17 @@ pub fn decode_rune(text: &str) -> Result<u32, String> {
 
 /// Parse an integer literal (any base, `_` separators), arbitrary precision.
 pub fn parse_int(text: &str) -> Result<crate::bignum::BigInt, String> {
+    // Fast path (M3A): a plain decimal literal that fits in u64 needs no temporary
+    // strings or bignum arithmetic. Same value as the general path (`tests::int_fast_path`).
+    let b = text.as_bytes();
+    if !b.is_empty() && b.len() <= 19 && b.iter().all(u8::is_ascii_digit) && !(b.len() >= 2 && b[0] == b'0' && b[1].is_ascii_alphabetic()) {
+        let v = b.iter().fold(0u64, |v, &c| v * 10 + (c - b'0') as u64);
+        return Ok(crate::bignum::BigInt::from_u128(v as u128));
+    }
+    parse_int_general(text)
+}
+
+fn parse_int_general(text: &str) -> Result<crate::bignum::BigInt, String> {
     let clean: String = text.chars().filter(|&c| c != '_').collect();
     let (digits, radix) = match clean.get(..2) {
         Some("0x") => (&clean[2..], 16),
@@ -570,6 +674,177 @@ mod tests {
 
     fn kinds(s: &str) -> Vec<Tok> {
         tokenize(s).unwrap().into_iter().map(|t| t.kind).collect()
+    }
+
+    /// The pre-M3A operator table (longest match first), kept as the oracle.
+    const OPS: &[(&str, Tok)] = &[
+        ("%%=", Tok::ModModEq),
+        ("&~=", Tok::AndNotEq),
+        ("<<=", Tok::ShlEq),
+        (">>=", Tok::ShrEq),
+        ("&&=", Tok::CmpAndEq),
+        ("||=", Tok::CmpOrEq),
+        ("---", Tok::Uninit),
+        ("..=", Tok::RangeFull),
+        ("..<", Tok::RangeHalf),
+        ("%%", Tok::ModMod),
+        ("&~", Tok::AndNot),
+        ("<<", Tok::Shl),
+        (">>", Tok::Shr),
+        ("&&", Tok::CmpAnd),
+        ("||", Tok::CmpOr),
+        ("+=", Tok::AddEq),
+        ("-=", Tok::SubEq),
+        ("*=", Tok::MulEq),
+        ("/=", Tok::QuoEq),
+        ("%=", Tok::ModEq),
+        ("&=", Tok::AndEq),
+        ("|=", Tok::OrEq),
+        ("~=", Tok::XorEq),
+        ("->", Tok::ArrowRight),
+        ("++", Tok::Increment),
+        ("--", Tok::Decrement),
+        ("==", Tok::CmpEq),
+        ("!=", Tok::NotEq),
+        ("<=", Tok::LtEq),
+        (">=", Tok::GtEq),
+        ("..", Tok::Ellipsis),
+        ("=", Tok::Eq),
+        ("!", Tok::Not),
+        ("#", Tok::Hash),
+        ("@", Tok::At),
+        ("$", Tok::Dollar),
+        ("?", Tok::Question),
+        ("^", Tok::Caret),
+        ("+", Tok::Add),
+        ("-", Tok::Sub),
+        ("*", Tok::Mul),
+        ("/", Tok::Quo),
+        ("%", Tok::Mod),
+        ("&", Tok::And),
+        ("|", Tok::Or),
+        ("~", Tok::Xor),
+        ("<", Tok::Lt),
+        (">", Tok::Gt),
+        ("(", Tok::OpenParen),
+        (")", Tok::CloseParen),
+        ("[", Tok::OpenBracket),
+        ("]", Tok::CloseBracket),
+        ("{", Tok::OpenBrace),
+        ("}", Tok::CloseBrace),
+        (":", Tok::Colon),
+        (";", Tok::Semicolon),
+        (".", Tok::Period),
+        (",", Tok::Comma),
+        ("\\", Tok::Backslash),
+    ];
+
+    /// The pre-M3A keyword list, kept as the oracle for `keyword`.
+    const KEYWORDS: &[(&str, Tok)] = &[
+        ("package", Tok::Package),
+        ("import", Tok::Import),
+        ("foreign", Tok::Foreign),
+        ("proc", Tok::Proc),
+        ("return", Tok::Return),
+        ("if", Tok::If),
+        ("else", Tok::Else),
+        ("for", Tok::For),
+        ("in", Tok::In),
+        ("not_in", Tok::NotIn),
+        ("switch", Tok::Switch),
+        ("case", Tok::Case),
+        ("fallthrough", Tok::Fallthrough),
+        ("break", Tok::Break),
+        ("continue", Tok::Continue),
+        ("defer", Tok::Defer),
+        ("when", Tok::When),
+        ("struct", Tok::Struct),
+        ("enum", Tok::Enum),
+        ("union", Tok::Union),
+        ("map", Tok::Map),
+        ("bit_set", Tok::BitSet),
+        ("bit_field", Tok::BitField),
+        ("distinct", Tok::Distinct),
+        ("using", Tok::Using),
+        ("context", Tok::Context),
+        ("cast", Tok::Cast),
+        ("transmute", Tok::Transmute),
+        ("auto_cast", Tok::AutoCast),
+        ("or_else", Tok::OrElse),
+        ("or_return", Tok::OrReturn),
+        ("or_break", Tok::OrBreak),
+        ("or_continue", Tok::OrContinue),
+        ("where", Tok::Where),
+        ("dynamic", Tok::Dynamic),
+        ("matrix", Tok::Matrix),
+        ("typeid", Tok::Typeid),
+        ("do", Tok::Do),
+    ];
+
+    #[test]
+    fn keyword_oracle() {
+        let oracle = |s: &str| KEYWORDS.iter().find(|(w, _)| *w == s).map(|(_, k)| *k);
+        let mut probes: Vec<String> = vec!["".into(), "x".into(), "int".into(), "f32".into(), "Proc".into(), "IF".into(), "or".into(), "auto".into()];
+        for (w, _) in KEYWORDS {
+            // The keyword, every prefix and one-byte extensions on both sides.
+            for n in 0..=w.len() {
+                probes.push(w[..n].to_string());
+            }
+            for c in ["_", "a", "s", "0"] {
+                probes.push(format!("{w}{c}"));
+                probes.push(format!("{c}{w}"));
+            }
+        }
+        for p in &probes {
+            assert_eq!(keyword(p), oracle(p), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn operator_table_oracle() {
+        // Every string of up to three bytes over the operator alphabet (plus a letter and
+        // end of input): the dispatching scanner must pick the same token and length as
+        // the table's longest match.
+        let alphabet: Vec<u8> = b"%&<>|-.+*/~=!#@$?^()[]{}:;,\\x".to_vec();
+        let mut inputs: Vec<Vec<u8>> = Vec::new();
+        for &a in &alphabet {
+            inputs.push(vec![a]);
+            for &b in &alphabet {
+                inputs.push(vec![a, b]);
+                for &c in &alphabet {
+                    inputs.push(vec![a, b, c]);
+                }
+            }
+        }
+        for s in inputs {
+            if s[0] == b'x' {
+                continue;
+            }
+            let want = OPS.iter().find(|(t, _)| s.starts_with(t.as_bytes())).map(|(t, k)| (*k, t.len()));
+            let mut lx = Lexer { src: &s, pos: 0, insert_semi: false };
+            let got = lx.operator().ok().map(|k| (k, lx.pos));
+            assert_eq!(got, want, "{:?}", String::from_utf8_lossy(&s));
+        }
+    }
+
+    #[test]
+    fn int_fast_path() {
+        let mut cases: Vec<String> =
+            ["0", "7", "00", "007", "10", "999999999", "1000000000", "18446744073709551615", "9999999999999999999", "1234567890123456789"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..2000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let digits = (x % 19 + 1) as usize;
+            cases.push((x % 10u64.pow(digits as u32 - 1).max(1) * if digits > 1 { 10 } else { 1 } + x % 10).to_string());
+        }
+        for c in &cases {
+            assert_eq!(parse_int(c), parse_int_general(c), "{c}");
+        }
     }
 
     #[test]

@@ -1,0 +1,148 @@
+   Compiling vili v0.0.1 (<repo>/crates/vili)
+   Compiling difftest v0.0.1 (<repo>/crates/difftest)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.27s
+     Running unittests src/lib.rs (target/clippy/debug/build/codegen_cranelift/04ef34db10ca5678/out/codegen_cranelift-04ef34db10ca5678)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/clippy/debug/build/codegen_native/de2f7ce10fbb061c/out/codegen_native-de2f7ce10fbb061c)
+
+running 6 tests
+test func::tests::relocation_targets_are_checked ... ok
+test enc::tests::fp_imm8_round_trip ... ok
+test enc::tests::branch_range_boundaries ... ok
+test enc::tests::known_encodings ... ok
+test enc::tests::invalid_operands_are_errors ... ok
+test enc::tests::bitmask_round_trip ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/limits.rs (target/clippy/debug/build/codegen_native/2a8599dc40f9431a/out/limits-2a8599dc40f9431a)
+
+running 3 tests
+test conditional_branch_range ... ok
+test large_frames_compile ... ok
+test frame_limit_is_an_error ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.13s
+
+     Running tests/object.rs (target/clippy/debug/build/codegen_native/2f7dc519ec51f52a/out/object-2f7dc519ec51f52a)
+
+running 1 test
+test deterministic_macho_objects_in_both_modes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/regalloc.rs (target/clippy/debug/build/codegen_native/168a741a2e32f1a7/out/regalloc-168a741a2e32f1a7)
+
+running 1 test
+test eviction_under_pressure ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/clippy/debug/build/difftest/2f6f72edb361a91c/out/difftest-2f6f72edb361a91c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/clippy/debug/build/oir/1f546c69fc38e295/out/oir-1f546c69fc38e295)
+
+running 4 tests
+test interp::tests::float_to_int_matches_observed_reference ... ok
+test interp::tests::division_semantics ... ok
+test interp::tests::shift_semantics ... ok
+test interp::tests::deepest_recursion_fits_the_stack ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/builder.rs (target/clippy/debug/build/oir/86a495272f862ab7/out/builder-86a495272f862ab7)
+
+running 1 test
+test interleaved_blocks_keep_their_instructions ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/verify_negative.rs (target/clippy/debug/build/oir/6ff188023ce28963/out/verify_negative-6ff188023ce28963)
+
+running 2 tests
+test base_module_is_valid ... ok
+test every_broken_invariant_is_rejected ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/clippy/debug/build/vili/1c9b02ad5273300f/out/vili-1c9b02ad5273300f)
+
+running 30 tests
+test abi::tests::classification ... ok
+test bignum::tests::arithmetic ... ok
+test bignum::tests::exact_f32_rounding ... ok
+test bignum::tests::exact_decimal_rounding ... ok
+test abi::tests::fillers_and_results ... ok
+test intern::tests::interning_is_dense_and_stable ... ok
+test lexer::tests::literals ... ok
+test lexer::tests::ranges_are_not_floats ... ok
+test lexer::tests::semicolon_insertion ... ok
+test lexer::tests::keyword_oracle ... ok
+test parser::tests::precedence ... ok
+test parser::tests::parses_basic_program ... ok
+test parser::tests::m3b_syntax ... ok
+test parser::tests::unsupported_is_not_syntax ... ok
+test source::tests::package_positions_name_the_file ... ok
+test types::layout::tests::arrays_unions_bitsets ... ok
+test types::layout::tests::recursion ... ok
+test types::layout::tests::scalars ... ok
+test types::layout::tests::size_limit ... ok
+test types::layout::tests::structs ... ok
+test types::table::tests::assignability_and_conversion ... ok
+test types::table::tests::named_types_are_nominal_and_may_recurse ... ok
+test types::table::tests::structural_types_are_interned ... ok
+test types::tests::predeclared_ids ... ok
+test parser::tests::truncated_input_is_an_error_not_a_panic ... ok
+test lexer::tests::int_fast_path ... ok
+test lexer::tests::operator_table_oracle ... ok
+test bignum::tests::decimal_printing_round_trips ... ok
+test bignum::tests::bitwise_matches_i128 ... ok
+test bignum::tests::knuth_division_matches_bit_serial_oracle ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+
+     Running unittests src/main.rs (target/clippy/debug/build/vili/9c7b239b93d72393/out/vili-9c7b239b93d72393)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/limits.rs (target/clippy/debug/build/vili/a0bee3f037304a8f/out/limits-a0bee3f037304a8f)
+
+running 1 test
+test frontend_worst_cases_fit_the_stack ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+   Doc-tests codegen_cranelift
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests codegen_native
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests oir
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests vili
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

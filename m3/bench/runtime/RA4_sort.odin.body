@@ -1,0 +1,53 @@
+// BENCH_N: 3000
+// Insertion sort of an array of structs (aggregate copies, swaps through pointers),
+// procedure groups and multiple results.
+Item :: struct {
+	key:  i64,
+	tag:  u16,
+	name: [6]u8,
+}
+
+less_item :: proc(a, b: Item) -> bool { return a.key < b.key || (a.key == b.key && a.tag < b.tag) }
+less_int :: proc(a, b: i64) -> bool { return a < b }
+less :: proc{less_item, less_int}
+
+sort_items :: proc(xs: []Item) -> (swaps: int) {
+	for i in 1 ..< len(xs) {
+		x := xs[i]
+		j := i
+		for j > 0 && less(x, xs[j - 1]) {
+			xs[j] = xs[j - 1]
+			j -= 1
+			swaps += 1
+		}
+		xs[j] = x
+	}
+	return
+}
+
+min_max :: proc(xs: []Item) -> (lo, hi: i64) {
+	lo, hi = xs[0].key, xs[0].key
+	for x in xs {
+		if less(x.key, lo) { lo = x.key }
+		if less(hi, x.key) { hi = x.key }
+	}
+	return
+}
+
+main :: proc() {
+	n := bench_n()
+	items: [256]Item
+	seed: u64 = 12345
+	total_swaps := 0
+	check: i64 = 0
+	for r in 0 ..< n {
+		for i in 0 ..< len(items) {
+			seed = seed * 6364136223846793005 + 1442695040888963407
+			items[i] = Item{key = i64(seed >> 50), tag = u16(i), name = {u8(i), 1, 2, 3, 4, u8(r)}}
+		}
+		total_swaps += sort_items(items[:])
+		lo, hi := min_max(items[:])
+		check += hi - lo + i64(items[17].tag) + i64(items[200].name[0])
+	}
+	printf("%lld %lld\n", i64(total_swaps), check)
+}

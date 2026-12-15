@@ -12,13 +12,25 @@
 //! the module stays valid: a failing module is minimized by repeated single-statement
 //! deletion (and call-argument simplification) until no deletion still fails, then written
 //! to `work/difftest/oir/<seed>/` as OIR text plus the C helper.
+//!
+//! `difftest oirmem N [SEED]` (M3B) adds memory: stack slots in every function, statics
+//! (partly initialized, some large enough for the copy loops), read-only data, a pointer
+//! table slot and a static of pointer relocations (with addends) that are dereferenced,
+//! loads and stores of every scalar type at constant, negative and variable (range-limited
+//! `urem`) offsets, copies (disjoint or identical ranges) and zeroing of 1..400 bytes, and
+//! bounds/slice checks on in-range values. Every access is valid by construction, so the
+//! interpreter's invalid-access detection doubles as a generator check. Functions may also
+//! return several results (`Sig::rets`, `Term::RetN`, read with `CallResult`) or write an
+//! indirect result buffer (`Sig::sret`, a zeroed slot of the caller whose every word is
+//! checked after the call). The plain `oir`
+//! mode draws exactly the random numbers it drew before M3B, so its seeds still reproduce.
 
 use crate::Env;
 use crate::progen::Rng;
 use oir::interp::{Bits, Host, Memory, Stop};
 use oir::{
-    AbiParam, BinOp, CallConv, CastOp, Data, DataId, Ext, Extern, ExternId, FloatCC, FuncBuilder, FuncId, Global, GlobalId, InstKind, IntCC, Linkage, LocalId,
-    Module, Sig, Term, Ty, UnOp,
+    AbiParam, AddrOf, BinOp, CallConv, CastOp, Data, DataId, Ext, Extern, ExternId, FloatCC, FuncBuilder, FuncId, Global, GlobalId, InstKind, IntCC, Linkage,
+    LocalId, Module, Sig, SlotId, Static, StaticId, Term, Ty, UnOp, ValueId,
 };
 use std::fmt::Write as _;
 use std::path::Path;
@@ -56,6 +68,30 @@ enum E {
     Fcmp(FloatCC, Ty, Box<E>, Box<E>),
     Cast(CastOp, Ty, Ty, Box<E>),
     Call(u32, Vec<E>),
+    /// Load of a type at an address plus a constant offset (mem mode).
+    Load(Ty, Box<A>, i32),
+}
+
+/// An address expression (mem mode). Which object it points into, and at which offsets,
+/// is decided when it is generated, so every access is in bounds.
+#[derive(Clone, Debug)]
+enum A {
+    Slot(u32),
+    Static(u32),
+    Data(u32),
+    /// The address of slot `s`, loaded from the function's pointer table.
+    Via(u32),
+    /// Entry `j` of the pointer static (a relocation with an addend).
+    ViaPs(u32),
+    /// `ptr.add base, idx*scale, off`.
+    Add(Box<A>, Option<Box<E>>, u32, i32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Obj {
+    Slot(u32),
+    Static(u32),
+    Data(u32),
 }
 
 #[derive(Clone, Debug)]
@@ -68,6 +104,26 @@ enum S {
     Loop(u32, u32, Vec<S>, Option<E>),
     Va(Vec<E>),
     CallVoid(u32, Vec<E>),
+    Store(Ty, A, i32, E),
+    Copy(A, A, u32),
+    Zero(A, u32),
+    Bounds(E, E),
+    Slice(E, E, E),
+    /// Call of a function with several results; every result is checked (M3B).
+    CallMulti(u32, Vec<E>),
+    /// Call of an `sret` function with the address of the caller's slot as the result
+    /// buffer (the arguments exclude it); every word of the buffer is checked (M3B).
+    CallSret(u32, Vec<E>, u32),
+    /// In an `sret` function: store an `I64` at an offset of the result buffer (M3B).
+    SretStore(i32, E),
+}
+
+/// How a slot is initialized at function entry (mem mode).
+#[derive(Clone, Copy, Debug)]
+enum Init {
+    Zero,
+    /// Copied from the start of a static at least as large.
+    FromStatic(u32),
 }
 
 #[derive(Clone, Debug)]
@@ -76,6 +132,22 @@ struct F {
     locals: Vec<Ty>,
     body: Vec<S>,
     ret: Option<E>,
+    /// Stack slots (size, align, init); with any slots there is also a pointer table slot.
+    slots: Vec<(u32, u32, Init)>,
+    /// Further results (`Sig::rets`), returned with `Term::RetN` (mem mode).
+    rets: Vec<E>,
+    /// Size of the `sret` result buffer (`params[0]`), 0 without one (mem mode).
+    sret: u32,
+}
+
+/// Module memory (mem mode).
+#[derive(Clone, Debug, Default)]
+struct MemSpec {
+    /// Writable statics: (size, align, init bytes).
+    statics: Vec<(u32, u32, Vec<u8>)>,
+    data: Vec<Vec<u8>>,
+    /// Pointer static entries: target object and addend.
+    ps: Vec<(Obj, u32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -83,6 +155,7 @@ struct Prog {
     globals: Vec<(Ty, u64)>,
     funcs: Vec<F>,
     main: Vec<S>,
+    mem: MemSpec,
 }
 
 fn ty_of(p: &Prog, f: &F, e: &E) -> Ty {
@@ -93,6 +166,7 @@ fn ty_of(p: &Prog, f: &F, e: &E) -> Ty {
         E::Icmp(..) | E::Fcmp(..) => Ty::I8,
         E::Cast(_, _, to, _) => *to,
         E::Call(j, _) => p.funcs[*j as usize].sig.ret.expect("value call").ty,
+        E::Load(t, ..) => *t,
     }
 }
 
@@ -102,6 +176,7 @@ struct G<'a> {
     globals: Vec<(Ty, u64)>,
     /// estimated dynamic cost (OIR instructions) of each finished function
     cost: Vec<u64>,
+    mem: Option<MemSpec>,
 }
 
 fn int_const(rng: &mut Rng, t: Ty) -> u64 {
@@ -148,6 +223,13 @@ impl G<'_> {
     /// A random expression of type `t`.
     fn expr(&mut self, f: &F, t: Ty, depth: u32, budget: &mut u64) -> E {
         let leaf = depth == 0 || self.rng.chance(25);
+        if self.mem.is_some() && self.rng.chance(if leaf { 30 } else { 10 }) {
+            let w = t.bytes();
+            if let Some(o) = self.pick_obj(f, w, false) {
+                let (a, off) = self.addr(f, o, w, depth.saturating_sub(1), budget);
+                return E::Load(t, Box::new(a), off);
+            }
+        }
         if leaf {
             let locals: Vec<u32> = (0..f.locals.len() as u32).filter(|&l| f.locals[l as usize] == t).collect();
             let globals: Vec<u32> = (0..self.globals.len() as u32).filter(|&g| self.globals[g as usize].0 == t).collect();
@@ -161,8 +243,11 @@ impl G<'_> {
         let d = depth - 1;
         // Calls to earlier functions returning `t`, within the cost budget.
         if self.rng.chance(12) {
-            let cands: Vec<u32> =
-                (0..self.funcs.len() as u32).filter(|&j| self.funcs[j as usize].sig.ret.map(|r| r.ty) == Some(t) && self.cost[j as usize] < *budget).collect();
+            let cands: Vec<u32> = (0..self.funcs.len() as u32)
+                .filter(|&j| {
+                    self.funcs[j as usize].sig.ret.map(|r| r.ty) == Some(t) && self.funcs[j as usize].sig.rets.is_empty() && self.cost[j as usize] < *budget
+                })
+                .collect();
             if !cands.is_empty() {
                 let j = *self.rng.pick(&cands);
                 *budget -= self.cost[j as usize];
@@ -273,7 +358,8 @@ impl G<'_> {
     }
 
     fn args(&mut self, f: &F, j: u32, depth: u32, budget: &mut u64) -> Vec<E> {
-        let params: Vec<Ty> = self.funcs[j as usize].sig.params.iter().map(|p| p.ty).collect();
+        let skip = self.funcs[j as usize].sig.sret as usize; // the caller supplies the buffer
+        let params: Vec<Ty> = self.funcs[j as usize].sig.params[skip..].iter().map(|p| p.ty).collect();
         let odin = self.funcs[j as usize].sig.cc == CallConv::Odin;
         params.iter().enumerate().map(|(k, &t)| if odin && k + 1 == params.len() { E::I(Ty::Ptr, 0) } else { self.expr(f, t, depth.min(2), budget) }).collect()
     }
@@ -295,9 +381,20 @@ impl G<'_> {
     fn stmts(&mut self, f: &mut F, n: usize, depth: u32, counters: &[u32], mult: u64, budget: &mut u64) -> Vec<S> {
         let mut out = Vec::new();
         let ctx = if f.sig.cc == CallConv::Odin { Some(f.sig.params.len() as u32 - 1) } else { None };
+        let sret_ptr = if f.sig.sret { Some(0) } else { None };
         for _ in 0..n {
-            let writable: Vec<u32> = (0..f.locals.len() as u32).filter(|l| !counters.contains(l) && Some(*l) != ctx).collect();
-            let s = match self.rng.below(20) {
+            let writable: Vec<u32> = (0..f.locals.len() as u32).filter(|l| !counters.contains(l) && Some(*l) != ctx && Some(*l) != sret_ptr).collect();
+            let roll = if self.mem.is_some() { self.rng.below(27) } else { self.rng.below(20) };
+            if roll >= 20 {
+                let mut b = *budget / mult.max(1);
+                let s = self.mem_stmt(f, roll, &mut b);
+                *budget = b * mult.max(1);
+                if let Some(s) = s {
+                    out.push(s);
+                }
+                continue;
+            }
+            let s = match roll {
                 0..=7 if !writable.is_empty() => {
                     let l = *self.rng.pick(&writable);
                     let t = f.locals[l as usize];
@@ -361,8 +458,11 @@ impl G<'_> {
                     S::Va(args)
                 }
                 15 => {
-                    let cands: Vec<u32> =
-                        (0..self.funcs.len() as u32).filter(|&j| self.funcs[j as usize].sig.ret.is_none() && self.cost[j as usize] * mult < *budget).collect();
+                    let cands: Vec<u32> = (0..self.funcs.len() as u32)
+                        .filter(|&j| {
+                            (self.funcs[j as usize].sig.ret.is_none() || !self.funcs[j as usize].sig.rets.is_empty()) && self.cost[j as usize] * mult < *budget
+                        })
+                        .collect();
                     if cands.is_empty() {
                         continue;
                     }
@@ -370,7 +470,7 @@ impl G<'_> {
                     *budget = budget.saturating_sub(self.cost[j as usize] * mult);
                     let mut b = *budget / mult.max(1);
                     let args = self.args(f, j, 2, &mut b);
-                    S::CallVoid(j, args)
+                    self.call_stmt(f, j, args)
                 }
                 _ => continue,
             };
@@ -380,7 +480,203 @@ impl G<'_> {
     }
 }
 
-fn gen_prog(seed: u64) -> Prog {
+impl G<'_> {
+    /// The statement calling function `j` with `args`: a checked value call, a void call,
+    /// a multi-result call or an `sret` call into a new zeroed slot of `f`.
+    fn call_stmt(&mut self, f: &mut F, j: u32, args: Vec<E>) -> S {
+        let sig = &self.funcs[j as usize].sig;
+        if sig.sret {
+            let size = self.funcs[j as usize].sret;
+            f.slots.push((size, 8, Init::Zero));
+            S::CallSret(j, args, f.slots.len() as u32 - 1)
+        } else if !sig.rets.is_empty() {
+            S::CallMulti(j, args)
+        } else if sig.ret.is_some() {
+            S::Check(E::Call(j, args))
+        } else {
+            S::CallVoid(j, args)
+        }
+    }
+
+    fn obj_size(&self, f: &F, o: Obj) -> u32 {
+        let m = self.mem.as_ref().expect("mem mode");
+        match o {
+            Obj::Slot(s) => f.slots[s as usize].0,
+            Obj::Static(k) => m.statics[k as usize].0,
+            Obj::Data(d) => m.data[d as usize].len() as u32,
+        }
+    }
+
+    /// A random object of at least `need` bytes (writable ones only if `write`).
+    fn pick_obj(&mut self, f: &F, need: u32, write: bool) -> Option<Obj> {
+        let m = self.mem.as_ref()?;
+        let mut c: Vec<Obj> = (0..f.slots.len() as u32).filter(|&s| f.slots[s as usize].0 >= need).map(Obj::Slot).collect();
+        c.extend((0..m.statics.len() as u32).filter(|&k| m.statics[k as usize].0 >= need).map(Obj::Static));
+        if !write {
+            c.extend((0..m.data.len() as u32).filter(|&d| m.data[d as usize].len() as u32 >= need).map(Obj::Data));
+        }
+        if c.is_empty() { None } else { Some(*self.rng.pick(&c)) }
+    }
+
+    /// The start of `o` as an address expression, and the offset that expression has.
+    fn base(&mut self, f: &F, o: Obj) -> (A, i64) {
+        let ps: Vec<u32> = self.mem.as_ref().map_or(vec![], |m| (0..m.ps.len() as u32).filter(|&j| m.ps[j as usize].0 == o).collect());
+        if !ps.is_empty() && self.rng.chance(35) {
+            let j = *self.rng.pick(&ps);
+            let add = self.mem.as_ref().expect("mem").ps[j as usize].1;
+            return (A::ViaPs(j), add as i64);
+        }
+        match o {
+            Obj::Slot(s) if !f.slots.is_empty() && self.rng.chance(30) => (A::Via(s), 0),
+            Obj::Slot(s) => (A::Slot(s), 0),
+            Obj::Static(k) => (A::Static(k), 0),
+            Obj::Data(d) => (A::Data(d), 0),
+        }
+    }
+
+    /// An address into `o` and a constant offset such that every value the address can
+    /// take, plus the offset, leaves `need` bytes inside `o`.
+    fn addr(&mut self, f: &F, o: Obj, need: u32, depth: u32, budget: &mut u64) -> (A, i32) {
+        let size = self.obj_size(f, o) as i64;
+        let room = size - need as i64;
+        let (base, b) = self.base(f, o);
+        match self.rng.below(10) {
+            0..=3 => {
+                let scale = *self.rng.pick(&[1u32, 2, 4, 8, 3, 16, 24]);
+                let off0 = self.rng.below(room as u64 + 1) as i64;
+                let n = (room - off0) / scale as i64 + 1;
+                let idx = if self.rng.chance(25) {
+                    E::I(Ty::I64, self.rng.below(n as u64))
+                } else {
+                    let t = *self.rng.pick(&INT_TYS);
+                    let e = self.expr(f, t, depth.min(2), budget);
+                    let e = if t == Ty::I64 { e } else { E::Cast(CastOp::Zext, t, Ty::I64, Box::new(e)) };
+                    E::Bin(BinOp::URem, Ty::I64, Box::new(e), Box::new(E::I(Ty::I64, n as u64)))
+                };
+                (A::Add(Box::new(base), Some(Box::new(idx)), scale, (off0 - b) as i32), 0)
+            }
+            4 | 5 => {
+                let at = self.rng.below(room as u64 + 1) as i64;
+                let k = self.rng.below(size as u64 + 1) as i64;
+                (A::Add(Box::new(base), None, 1, (k - b) as i32), (at - k) as i32)
+            }
+            _ => {
+                let at = self.rng.below(room as u64 + 1) as i64;
+                (base, (at - b) as i32)
+            }
+        }
+    }
+
+    /// `addr` folded into a single address (for copies and zeroing, which have no offset).
+    fn addr0(&mut self, f: &F, o: Obj, need: u32, budget: &mut u64) -> A {
+        let (a, off) = self.addr(f, o, need, 2, budget);
+        if off == 0 { a } else { A::Add(Box::new(a), None, 1, off) }
+    }
+
+    fn mem_stmt(&mut self, f: &F, roll: u64, budget: &mut u64) -> Option<S> {
+        match roll {
+            20..=22 => {
+                let t = self.pick_ty();
+                let o = self.pick_obj(f, t.bytes(), true)?;
+                let (a, off) = self.addr(f, o, t.bytes(), 2, budget);
+                let v = self.expr(f, t, 3, budget);
+                Some(S::Store(t, a, off, v))
+            }
+            23 => {
+                let dst = self.pick_obj(f, 1, true)?;
+                let same = self.rng.chance(15);
+                let src = if same { dst } else { self.pick_obj(f, 1, false)? };
+                if src == dst && !same {
+                    return None;
+                }
+                let max = self.obj_size(f, dst).min(self.obj_size(f, src));
+                let n = if max > 128 && self.rng.chance(40) {
+                    129 + self.rng.below((max - 128) as u64) as u32
+                } else {
+                    1 + self.rng.below(max.min(40) as u64) as u32
+                };
+                let d = self.addr0(f, dst, n, budget);
+                let sa = if same { d.clone() } else { self.addr0(f, src, n, budget) };
+                Some(S::Copy(d, sa, n))
+            }
+            24 => {
+                let dst = self.pick_obj(f, 1, true)?;
+                let max = self.obj_size(f, dst);
+                let n = if max > 128 && self.rng.chance(40) {
+                    129 + self.rng.below((max - 128) as u64) as u32
+                } else {
+                    1 + self.rng.below(max.min(40) as u64) as u32
+                };
+                Some(S::Zero(self.addr0(f, dst, n, budget), n))
+            }
+            25 => {
+                let len = self.check_len(f);
+                let e = self.expr(f, Ty::I64, 2, budget);
+                Some(S::Bounds(E::Bin(BinOp::URem, Ty::I64, Box::new(e), Box::new(len.clone())), len))
+            }
+            _ => {
+                let len = self.check_len(f);
+                let e1 = self.expr(f, Ty::I64, 2, budget);
+                let e2 = self.expr(f, Ty::I64, 2, budget);
+                let hi = E::Bin(BinOp::URem, Ty::I64, Box::new(e1), Box::new(len.clone()));
+                let hi1 = E::Bin(BinOp::Add, Ty::I64, Box::new(hi.clone()), Box::new(E::I(Ty::I64, 1)));
+                let lo = E::Bin(BinOp::URem, Ty::I64, Box::new(e2), Box::new(hi1));
+                Some(S::Slice(lo, hi, len))
+            }
+        }
+    }
+
+    /// A nonzero length below 2^32 that evaluates to the same value every time (a constant
+    /// or a function of an i64 local, which no expression can modify).
+    fn check_len(&mut self, f: &F) -> E {
+        let locals: Vec<u32> = (0..f.locals.len() as u32).filter(|&l| f.locals[l as usize] == Ty::I64).collect();
+        let x = if !locals.is_empty() && self.rng.chance(50) { E::Local(*self.rng.pick(&locals)) } else { E::I(Ty::I64, int_const(self.rng, Ty::I64)) };
+        let x = E::Bin(BinOp::And, Ty::I64, Box::new(x), Box::new(E::I(Ty::I64, 0xffff_ffff)));
+        E::Bin(BinOp::Or, Ty::I64, Box::new(x), Box::new(E::I(Ty::I64, 1)))
+    }
+
+    /// Slots of a new function (mem mode).
+    fn gen_slots(&mut self) -> Vec<(u32, u32, Init)> {
+        let Some(m) = self.mem.as_ref() else { return vec![] };
+        let statics: Vec<(u32, u32)> = m.statics.iter().enumerate().map(|(k, s)| (k as u32, s.0)).collect();
+        (0..self.rng.below(4))
+            .map(|_| {
+                let size = if self.rng.chance(15) { 129 + self.rng.below(272) as u32 } else { 1 + self.rng.below(96) as u32 };
+                let align = *self.rng.pick(&[1u32, 2, 4, 8, 16]);
+                let big: Vec<u32> = statics.iter().filter(|s| s.1 >= size).map(|s| s.0).collect();
+                let init = if !big.is_empty() && self.rng.chance(50) { Init::FromStatic(*self.rng.pick(&big)) } else { Init::Zero };
+                (size, align, init)
+            })
+            .collect()
+    }
+}
+
+fn gen_mem(rng: &mut Rng) -> MemSpec {
+    let statics: Vec<(u32, u32, Vec<u8>)> = (0..1 + rng.below(4))
+        .map(|_| {
+            let size = if rng.chance(25) { 200 + rng.below(201) as u32 } else { 1 + rng.below(96) as u32 };
+            let align = *rng.pick(&[1u32, 2, 4, 8, 16]);
+            let n = rng.below(size as u64 + 1) as usize;
+            let init = (0..n).map(|_| rng.next() as u8).collect();
+            (size, align, init)
+        })
+        .collect();
+    let data: Vec<Vec<u8>> = (0..rng.below(3)).map(|_| (0..1 + rng.below(64)).map(|_| rng.next() as u8).collect()).collect();
+    let mut ps = Vec::new();
+    for _ in 0..rng.below(4) {
+        let nd = data.len() as u64;
+        let k = rng.below(statics.len() as u64 + nd);
+        let (o, size) = if k < statics.len() as u64 {
+            (Obj::Static(k as u32), statics[k as usize].0)
+        } else {
+            (Obj::Data((k - statics.len() as u64) as u32), data[(k - statics.len() as u64) as usize].len() as u32)
+        };
+        ps.push((o, rng.below(size as u64 + 1) as u32));
+    }
+    MemSpec { statics, data, ps }
+}
+
+fn gen_prog_mode(seed: u64, mem: bool) -> Prog {
     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let globals: Vec<(Ty, u64)> = (0..rng.below(4))
         .map(|_| {
@@ -394,7 +690,8 @@ fn gen_prog(seed: u64) -> Prog {
             (t, init)
         })
         .collect();
-    let mut g = G { rng: &mut rng, funcs: Vec::new(), globals, cost: Vec::new() };
+    let memspec = if mem { Some(gen_mem(&mut rng)) } else { None };
+    let mut g = G { rng: &mut rng, funcs: Vec::new(), globals, cost: Vec::new(), mem: memspec };
     let nf = 2 + g.rng.below(5) as usize;
     for _ in 0..nf {
         let cc = if g.rng.chance(50) { CallConv::Odin } else { CallConv::C };
@@ -417,46 +714,89 @@ fn gen_prog(seed: u64) -> Prog {
         } else {
             None
         };
-        let sig = Sig { params: params.clone(), ret, cc };
-        let mut f = F { sig, locals: params.iter().map(|p| p.ty).collect(), body: Vec::new(), ret: None };
+        let mut sig = Sig::simple(params.clone(), ret, cc);
+        // Mem mode (M3B): several results, or an indirect result buffer (`sret`).
+        let mut sret = 0;
+        if mem && ret.is_some() && g.rng.chance(25) {
+            sig.rets = (0..1 + g.rng.below(3))
+                .map(|_| {
+                    let ty = *g.rng.pick(&ALL_TYS);
+                    let ext = if ty.is_int() && ty.bits() < 32 { *g.rng.pick(&[Ext::None, Ext::Sext, Ext::Zext]) } else { Ext::None };
+                    AbiParam { ty, ext }
+                })
+                .collect();
+        } else if mem && ret.is_none() && g.rng.chance(35) {
+            sig.sret = true;
+            params.insert(0, AbiParam::new(Ty::Ptr));
+            sig.params = params.clone();
+            sret = 8 * (1 + g.rng.below(8) as u32);
+        }
+        let mut f = F { sig, locals: params.iter().map(|p| p.ty).collect(), body: Vec::new(), ret: None, slots: Vec::new(), rets: Vec::new(), sret };
         for _ in 0..g.rng.below(6) {
             let t = *g.rng.pick(&ALL_TYS);
             f.locals.push(t);
         }
+        f.slots = g.gen_slots();
         let mut budget = 4000u64;
         let n = 2 + g.rng.below(10) as usize;
         f.body = g.stmts(&mut f, n, 0, &[], 1, &mut budget);
         if let Some(r) = ret {
             let mut b = budget;
             f.ret = Some(g.expr(&f, r.ty, 4, &mut b));
+            let rets: Vec<Ty> = f.sig.rets.iter().map(|r| r.ty).collect();
+            f.rets = rets.into_iter().map(|t| g.expr(&f, t, 3, &mut b)).collect();
+        }
+        for w in 0..f.sret / 8 {
+            let mut b = budget;
+            let e = g.expr(&f, Ty::I64, 3, &mut b);
+            f.body.push(S::SretStore(8 * w as i32, e));
         }
         g.cost.push(4000 - budget.min(4000) + 50);
         g.funcs.push(f);
     }
     // main: no locals of its own beyond scratch; calls and checks.
-    let mut mf = F { sig: Sig { params: vec![], ret: Some(AbiParam::new(Ty::I32)), cc: CallConv::C }, locals: Vec::new(), body: Vec::new(), ret: None };
+    let mut mf = F {
+        sig: Sig::simple(vec![], Some(AbiParam::new(Ty::I32)), CallConv::C),
+        locals: Vec::new(),
+        body: Vec::new(),
+        ret: None,
+        slots: Vec::new(),
+        rets: Vec::new(),
+        sret: 0,
+    };
     for _ in 0..4 {
         let t = *g.rng.pick(&ALL_TYS);
         mf.locals.push(t);
     }
+    mf.slots = g.gen_slots();
     let mut main = Vec::new();
     let mut budget = 200_000u64;
     for j in 0..nf as u32 {
         for _ in 0..1 + g.rng.below(3) {
             let args = g.args(&mf, j, 2, &mut budget);
-            match g.funcs[j as usize].sig.ret {
-                Some(_) => main.push(S::Check(E::Call(j, args))),
-                None => main.push(S::CallVoid(j, args)),
-            }
+            let s = g.call_stmt(&mut mf, j, args);
+            main.push(s);
         }
     }
     main.extend(g.stmts(&mut mf, 6, 0, &[], 1, &mut budget));
     for k in 0..g.globals.len() as u32 {
         main.push(S::Check(E::Global(k)));
     }
+    // Final contents of every static.
+    if let Some(m) = &g.mem {
+        for (k, st) in m.statics.iter().enumerate() {
+            let mut o = 0;
+            while o < st.0 {
+                let t = if st.0 - o >= 8 { Ty::I64 } else { Ty::I8 };
+                main.push(S::Check(E::Load(t, Box::new(A::Static(k as u32)), o as i32)));
+                o += t.bytes();
+            }
+        }
+    }
     let main_locals = mf.locals.clone();
-    let mut prog = Prog { globals: g.globals, funcs: g.funcs, main };
-    prog.funcs.push(F { sig: mf.sig, locals: main_locals, body: Vec::new(), ret: Some(E::I(Ty::I32, 0)) });
+    let mem = g.mem.take().unwrap_or_default();
+    let mut prog = Prog { globals: g.globals, funcs: g.funcs, main, mem };
+    prog.funcs.push(F { sig: mf.sig, locals: main_locals, body: Vec::new(), ret: Some(E::I(Ty::I32, 0)), slots: mf.slots, rets: Vec::new(), sret: 0 });
     prog
 }
 
@@ -502,9 +842,35 @@ impl Lower<'_> {
                 self.b.ins(InstKind::Cast { op: *op, from: *from, to: *to, a }, *to)
             }
             E::Call(j, args) => {
-                let args = args.iter().map(|a| self.e(a)).collect();
+                let args: Vec<_> = args.iter().map(|a| self.e(a)).collect();
                 let rt = self.p.funcs[*j as usize].sig.ret.map(|r| r.ty);
-                self.b.call(InstKind::Call { func: FuncId(*j), args }, rt).expect("value call")
+                self.b.call_func(FuncId(*j), &args, rt).expect("value call")
+            }
+            E::Load(t, a, off) => {
+                let ptr = self.a(a);
+                self.b.ins(InstKind::Load { ty: *t, ptr, off: *off }, *t)
+            }
+        }
+    }
+
+    fn a(&mut self, a: &A) -> ValueId {
+        let nslots = self.f.slots.len() as u32;
+        match a {
+            A::Slot(s) => self.b.ins(InstKind::SlotAddr(SlotId(*s)), Ty::Ptr),
+            A::Static(k) => self.b.ins(InstKind::StaticAddr(StaticId(*k)), Ty::Ptr),
+            A::Data(d) => self.b.ins(InstKind::DataAddr(DataId(*d)), Ty::Ptr),
+            A::Via(s) => {
+                let t = self.b.ins(InstKind::SlotAddr(SlotId(nslots)), Ty::Ptr);
+                self.b.ins(InstKind::Load { ty: Ty::Ptr, ptr: t, off: 8 * *s as i32 }, Ty::Ptr)
+            }
+            A::ViaPs(j) => {
+                let t = self.b.ins(InstKind::StaticAddr(StaticId(self.p.mem.statics.len() as u32)), Ty::Ptr);
+                self.b.ins(InstKind::Load { ty: Ty::Ptr, ptr: t, off: 8 * *j as i32 }, Ty::Ptr)
+            }
+            A::Add(base, idx, scale, off) => {
+                let ptr = self.a(base);
+                let idx = idx.as_ref().map(|e| self.e(e));
+                self.b.ins(InstKind::PtrAdd { ptr, idx, scale: *scale, off: *off }, Ty::Ptr)
             }
         }
     }
@@ -514,10 +880,10 @@ impl Lower<'_> {
         let tag = self.b.ins(InstKind::Iconst { ty: Ty::I64, imm: self.tag }, Ty::I64);
         if t.is_float() {
             let v = if t == Ty::F32 { self.b.ins(InstKind::Cast { op: CastOp::FPromote, from: Ty::F32, to: Ty::F64, a: v }, Ty::F64) } else { v };
-            self.b.call(InstKind::CallExtern { ext: X_CKF, args: vec![tag, v], fixed: 2 }, None);
+            self.b.call_extern(X_CKF, &[tag, v], 2, None);
         } else {
             let v = if t != Ty::I64 { self.b.ins(InstKind::Cast { op: CastOp::Zext, from: t, to: Ty::I64, a: v }, Ty::I64) } else { v };
-            self.b.call(InstKind::CallExtern { ext: X_CK, args: vec![tag, v], fixed: 2 }, None);
+            self.b.call_extern(X_CK, &[tag, v], 2, None);
         }
     }
 
@@ -599,12 +965,93 @@ impl Lower<'_> {
                 self.va_types.push(Data { name: format!("va_types{}", d.0), bytes: types });
                 let p = self.b.ins(InstKind::DataAddr(d), Ty::Ptr);
                 vals.insert(1, p);
-                self.b.call(InstKind::CallExtern { ext: X_VA, args: vals, fixed: 2 }, None);
+                self.b.call_extern(X_VA, &vals, 2, None);
             }
             S::CallVoid(j, args) => {
-                let args = args.iter().map(|a| self.e(a)).collect();
-                self.b.call(InstKind::Call { func: FuncId(*j), args }, None);
+                let args: Vec<_> = args.iter().map(|a| self.e(a)).collect();
+                self.b.call_func(FuncId(*j), &args, None);
             }
+            S::Store(t, a, off, e) => {
+                let ptr = self.a(a);
+                let val = self.e(e);
+                self.b.ins_void(InstKind::Store { ty: *t, ptr, off: *off, val });
+            }
+            S::Copy(d, sa, n) => {
+                let dst = self.a(d);
+                let src = self.a(sa);
+                self.b.ins_void(InstKind::MemCopy { dst, src, size: *n });
+            }
+            S::Zero(d, n) => {
+                let dst = self.a(d);
+                self.b.ins_void(InstKind::MemZero { dst, size: *n });
+            }
+            S::Bounds(i, l) => {
+                let idx = self.e(i);
+                let len = self.e(l);
+                self.b.ins_void(InstKind::BoundsCheck { idx, len });
+            }
+            S::Slice(lo, hi, l) => {
+                let lo = self.e(lo);
+                let hi = self.e(hi);
+                let len = self.e(l);
+                self.b.ins_void(InstKind::SliceCheck { lo, hi, len });
+            }
+            S::CallMulti(j, args) => {
+                let args: Vec<_> = args.iter().map(|a| self.e(a)).collect();
+                let sig = &self.p.funcs[*j as usize].sig;
+                let tys: Vec<Ty> = sig.results().map(|r| r.ty).collect();
+                // The further results directly after the call, then the checks.
+                let mut vals = vec![self.b.call_func(FuncId(*j), &args, Some(tys[0])).expect("value call")];
+                for (k, &t) in tys.iter().enumerate().skip(1) {
+                    vals.push(self.b.ins(InstKind::CallResult { idx: k as u32 }, t));
+                }
+                for (v, t) in vals.into_iter().zip(tys) {
+                    self.check(v, t);
+                }
+            }
+            S::CallSret(j, args, slot) => {
+                let mut vals = vec![self.b.ins(InstKind::SlotAddr(SlotId(*slot)), Ty::Ptr)];
+                vals.extend(args.iter().map(|a| self.e(a)));
+                self.b.call_func(FuncId(*j), &vals, None);
+                for w in 0..self.p.funcs[*j as usize].sret / 8 {
+                    let ptr = self.b.ins(InstKind::SlotAddr(SlotId(*slot)), Ty::Ptr);
+                    let v = self.b.ins(InstKind::Load { ty: Ty::I64, ptr, off: 8 * w as i32 }, Ty::I64);
+                    self.check(v, Ty::I64);
+                }
+            }
+            S::SretStore(off, e) => {
+                let ptr = self.b.ins(InstKind::LocalGet(LocalId(0)), Ty::Ptr);
+                let val = self.e(e);
+                self.b.ins_void(InstKind::Store { ty: Ty::I64, ptr, off: *off, val });
+            }
+        }
+    }
+
+    /// Slot initialization and the pointer table, at function entry.
+    fn init_slots(&mut self) {
+        let f = self.f;
+        if f.slots.is_empty() {
+            return;
+        }
+        for (s, &(size, align, _)) in f.slots.iter().enumerate() {
+            let id = self.b.new_slot(size, align);
+            debug_assert_eq!(id.0 as usize, s);
+        }
+        let tab = self.b.new_slot(8 * f.slots.len() as u32, 8);
+        for (s, &(size, _, init)) in f.slots.iter().enumerate() {
+            let dst = self.b.ins(InstKind::SlotAddr(SlotId(s as u32)), Ty::Ptr);
+            match init {
+                Init::Zero => self.b.ins_void(InstKind::MemZero { dst, size }),
+                Init::FromStatic(k) => {
+                    let src = self.b.ins(InstKind::StaticAddr(StaticId(k)), Ty::Ptr);
+                    self.b.ins_void(InstKind::MemCopy { dst, src, size });
+                }
+            }
+        }
+        for s in 0..f.slots.len() as u32 {
+            let t = self.b.ins(InstKind::SlotAddr(tab), Ty::Ptr);
+            let v = self.b.ins(InstKind::SlotAddr(SlotId(s)), Ty::Ptr);
+            self.b.ins_void(InstKind::Store { ty: Ty::Ptr, ptr: t, off: 8 * s as i32, val: v });
         }
     }
 }
@@ -614,7 +1061,7 @@ impl Lower<'_> {
 pub(crate) fn ck_externs() -> Vec<Extern> {
     let ck = |name: &str, params: Vec<Ty>, variadic: bool| Extern {
         name: name.into(),
-        sig: Sig { params: params.into_iter().map(AbiParam::new).collect(), ret: None, cc: CallConv::C },
+        sig: Sig::simple(params.into_iter().map(AbiParam::new).collect(), None, CallConv::C),
         variadic,
     };
     vec![ck("oir_ck", vec![Ty::I64, Ty::I64], false), ck("oir_ckf", vec![Ty::I64, Ty::F64], false), ck("oir_va", vec![Ty::I64, Ty::Ptr], true)]
@@ -624,7 +1071,31 @@ fn lower(p: &Prog) -> Module {
     let mut m = Module { name: "oirgen".into(), ..Default::default() };
     m.externs = ck_externs();
     m.globals = p.globals.iter().enumerate().map(|(i, (t, init))| Global { name: format!("g{i}"), ty: *t, init: *init }).collect();
-    let mut data = Vec::new();
+    let mut data: Vec<Data> = p.mem.data.iter().enumerate().map(|(i, b)| Data { name: format!("md{i}"), bytes: b.clone() }).collect();
+    m.statics = p
+        .mem
+        .statics
+        .iter()
+        .enumerate()
+        .map(|(k, (size, align, init))| Static { name: format!("ms{k}"), size: *size, align: *align, init: init.clone(), relocs: vec![] })
+        .collect();
+    if !p.mem.ps.is_empty() {
+        let relocs = p
+            .mem
+            .ps
+            .iter()
+            .enumerate()
+            .map(|(j, &(o, add))| {
+                let t = match o {
+                    Obj::Static(k) => AddrOf::Static(StaticId(k), add),
+                    Obj::Data(d) => AddrOf::Data(DataId(d), add),
+                    Obj::Slot(_) => unreachable!("pointer static entries never name slots"),
+                };
+                (8 * j as u32, t)
+            })
+            .collect();
+        m.statics.push(Static { name: "mps".into(), size: 8 * p.mem.ps.len() as u32, align: 8, init: vec![], relocs });
+    }
     let mut tag = 0u64;
     let last = p.funcs.len() - 1;
     for (j, f) in p.funcs.iter().enumerate() {
@@ -634,13 +1105,20 @@ fn lower(p: &Prog) -> Module {
             b.new_local(t);
         }
         let mut lw = Lower { p, f, b, tag: tag + 1000 * j as u64, va_types: &mut data };
+        lw.init_slots();
         let body = if j == last { &p.main } else { &f.body };
         for s in body {
             lw.s(s);
         }
         if lw.b.is_open() {
             let r = f.ret.as_ref().map(|e| lw.e(e));
-            lw.b.terminate(Term::Ret(r));
+            if f.rets.is_empty() {
+                lw.b.terminate(Term::Ret(r));
+            } else {
+                let mut vals = vec![r.expect("first result")];
+                vals.extend(f.rets.iter().map(|e| lw.e(e)).collect::<Vec<_>>());
+                lw.b.ret_n(&vals);
+            }
         }
         tag = lw.tag;
         m.funcs.push(lw.b.finish());
@@ -846,7 +1324,16 @@ fn minimize(mut p: Prog, dir: &Path, helper: &Path, backend: &str) -> Prog {
 }
 
 pub fn run(env: &Env, n: usize, seed: u64) -> bool {
-    let dir = env.work.join("oir");
+    run_mode(env, n, seed, false)
+}
+
+/// `difftest oirmem`: the generator with memory operations (M3B).
+pub fn run_mem(env: &Env, n: usize, seed: u64) -> bool {
+    run_mode(env, n, seed, true)
+}
+
+fn run_mode(env: &Env, n: usize, seed: u64, mem: bool) -> bool {
+    let dir = env.work.join(if mem { "oirmem" } else { "oir" });
     std::fs::create_dir_all(&dir).unwrap();
     let helper_c = dir.join("helper.c");
     let helper = dir.join("helper.o");
@@ -858,7 +1345,7 @@ pub fn run(env: &Env, n: usize, seed: u64) -> bool {
     let mut insts = 0usize;
     for i in 0..n as u64 {
         let s = seed.wrapping_mul(1_000_003).wrapping_add(i);
-        let p = gen_prog(s);
+        let p = gen_prog_mode(s, mem);
         insts += lower(&p).funcs.iter().flat_map(|f| &f.blocks).map(|b| b.insts.len() + 1).sum::<usize>();
         let work = dir.join("cur");
         std::fs::create_dir_all(&work).unwrap();
@@ -875,6 +1362,7 @@ pub fn run(env: &Env, n: usize, seed: u64) -> bool {
             println!("FAIL seed {s}: {e}\n     minimized: {why}\n     reproducer: {}", case.display());
         }
     }
-    println!("== oir ({n} random modules, {insts} OIR instructions; interpreter vs {}): {} passed, {fails} failed", names.join(", "), n - fails);
+    let mode = if mem { "oirmem" } else { "oir" };
+    println!("== {mode} ({n} random modules, {insts} OIR instructions; interpreter vs {}): {} passed, {fails} failed", names.join(", "), n - fails);
     fails == 0
 }

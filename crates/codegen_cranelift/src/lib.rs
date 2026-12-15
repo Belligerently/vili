@@ -9,13 +9,20 @@
 //! * shifts: amounts >= the bit width give 0 (or the sign fill for `ashr`) instead of
 //!   Cranelift's modulo-width behaviour;
 //! * float→int: saturating conversion at the width OIR specifies, then truncation;
+//! * memory (M3B): stack slots are explicit Cranelift stack slots; loads and stores use
+//!   plain `MemFlags` (no alignment or non-trapping assumption); copies and zeroing up to
+//!   128 bytes are inline 8/4/2/1-byte accesses (all loads before the stores), larger ones
+//!   call `memmove`/`memset`; failed bounds checks execute `brk` like division by zero;
 //! * C variadic calls: Cranelift has no varargs, so the call uses a padded signature in
 //!   which dummy arguments fill x0–x7 and v0–v7, forcing every variadic argument onto
 //!   the stack in 8-byte slots, which is where Apple arm64 passes variadic arguments.
 
 use cranelift_codegen::Context;
 use cranelift_codegen::ir::condcodes::{FloatCC as CFloatCC, IntCC as CIntCC};
-use cranelift_codegen::ir::{self, AbiParam as CAbiParam, ArgumentExtension, Block, InstBuilder, MemFlagsData, TrapCode, Type, Value, types};
+use cranelift_codegen::ir::{
+    self, AbiParam as CAbiParam, ArgumentExtension, ArgumentPurpose, Block, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, TrapCode, Type, Value,
+    types,
+};
 use cranelift_codegen::isa::{self, CallConv as CCallConv};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
@@ -97,9 +104,39 @@ pub fn compile_with_stats(m: &oir::verify::Verified) -> Result<(Vec<u8>, Stats),
         data.push(id);
     }
 
+    // Statics: all declared first (their relocations may refer to each other).
+    let mut statics = Vec::new();
+    for st in &m.statics {
+        statics.push(module.declare_data(&st.name, CLinkage::Local, true, false).map_err(|e| e.to_string())?);
+    }
+    for (k, st) in m.statics.iter().enumerate() {
+        let mut d = DataDescription::new();
+        let mut bytes = st.init.clone();
+        bytes.resize((st.size as usize).max(1), 0);
+        d.define(bytes.into_boxed_slice());
+        d.set_align(st.align.max(1) as u64);
+        for &(off, t) in &st.relocs {
+            match t {
+                oir::AddrOf::Data(x, a) => {
+                    let gv = module.declare_data_in_data(data[x.index()], &mut d);
+                    d.write_data_addr(off, gv, a as i64);
+                }
+                oir::AddrOf::Static(x, a) => {
+                    let gv = module.declare_data_in_data(statics[x.index()], &mut d);
+                    d.write_data_addr(off, gv, a as i64);
+                }
+                oir::AddrOf::Func(fi) => {
+                    let fr = module.declare_func_in_data(funcs[fi.index()], &mut d);
+                    d.write_function_addr(off, fr);
+                }
+            }
+        }
+        module.define_data(statics[k], &d).map_err(|e| e.to_string())?;
+    }
+
     let mut ctx = module.make_context();
     let mut fctx = FunctionBuilderContext::new();
-    let items = Items { funcs: &funcs, externs: &externs, globals: &globals, data: &data };
+    let items = Items { funcs: &funcs, externs: &externs, globals: &globals, data: &data, statics: &statics };
     st.setup_ns = t_start.elapsed().as_nanos() as u64;
     for (i, f) in m.funcs.iter().enumerate() {
         let t0 = std::time::Instant::now();
@@ -122,6 +159,7 @@ struct Items<'a> {
     externs: &'a [FuncId],
     globals: &'a [DataId],
     data: &'a [DataId],
+    statics: &'a [DataId],
 }
 
 fn cty(t: Ty) -> Type {
@@ -148,7 +186,11 @@ fn abi(p: &oir::AbiParam) -> CAbiParam {
 fn signature(s: &oir::Sig, cc: CCallConv) -> ir::Signature {
     let mut sig = ir::Signature::new(cc);
     sig.params.extend(s.params.iter().map(abi));
-    sig.returns.extend(s.ret.iter().map(abi));
+    if s.sret {
+        // The indirect result address goes in x8 (AAPCS64 indirect result register).
+        sig.params[0] = CAbiParam::special(types::I64, ArgumentPurpose::StructReturn);
+    }
+    sig.returns.extend(s.results().map(abi));
     sig
 }
 
@@ -165,6 +207,13 @@ fn translate(
     let blocks: Vec<Block> = f.blocks.iter().map(|_| b.create_block()).collect();
     let vars: Vec<Variable> = f.locals.iter().map(|t| b.declare_var(cty(*t))).collect();
     let mut vals: Vec<Option<Value>> = vec![None; f.value_types.len()];
+    let mut call_res: Vec<Value> = Vec::new();
+    let slots: Vec<ir::StackSlot> = f
+        .slots
+        .iter()
+        .map(|sl| b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, sl.size, sl.align.max(1).trailing_zeros() as u8)))
+        .collect();
+    let cfg = module.target_config();
 
     // Entry: copy parameters into their locals and zero-initialise the rest.
     b.append_block_params_for_function_params(blocks[0]);
@@ -182,7 +231,7 @@ fn translate(
         if bi != 0 {
             b.switch_to_block(blocks[bi]);
         }
-        for inst in &blk.insts {
+        for inst in f.insts_of(blk) {
             let get = |v: oir::ValueId| vals[v.index()].expect("OIR value defined before use (verified)");
             let r: Option<Value> = match &inst.kind {
                 InstKind::Iconst { ty, imm } => Some(b.ins().iconst(cty(*ty), *imm as i64)),
@@ -219,16 +268,62 @@ fn translate(
                 InstKind::Cast { op, from, to, a } => Some(cast(&mut b, *op, *from, *to, get(*a))),
                 InstKind::Call { func, args } => {
                     let fref = module.declare_func_in_func(items.funcs[func.index()], b.func);
-                    let args: Vec<Value> = args.iter().map(|v| get(*v)).collect();
+                    let args: Vec<Value> = f.args(*args).iter().map(|v| get(*v)).collect();
                     let call = b.ins().call(fref, &args);
-                    b.inst_results(call).first().copied()
+                    call_res.clear();
+                    call_res.extend_from_slice(b.inst_results(call));
+                    call_res.first().copied()
                 }
                 InstKind::CallExtern { ext, args, fixed } => {
                     let x = &m.externs[ext.index()];
                     let fref = module.declare_func_in_func(items.externs[ext.index()], b.func);
-                    let args: Vec<Value> = args.iter().map(|v| get(*v)).collect();
-                    let call = if x.variadic { variadic_call(&mut b, fref, &x.sig, &args, *fixed, cc) } else { b.ins().call(fref, &args) };
-                    b.inst_results(call).first().copied()
+                    let args: Vec<Value> = f.args(*args).iter().map(|v| get(*v)).collect();
+                    let call = if x.variadic { variadic_call(&mut b, fref, &x.sig, &args, *fixed as usize, cc) } else { b.ins().call(fref, &args) };
+                    call_res.clear();
+                    call_res.extend_from_slice(b.inst_results(call));
+                    call_res.first().copied()
+                }
+                InstKind::CallResult { idx } => Some(call_res[*idx as usize]),
+                InstKind::SlotAddr(sl) => Some(b.ins().stack_addr(types::I64, slots[sl.index()], 0)),
+                InstKind::StaticAddr(st) => {
+                    let gv = module.declare_data_in_func(items.statics[st.index()], b.func);
+                    Some(b.ins().symbol_value(types::I64, gv))
+                }
+                InstKind::PtrAdd { ptr, idx, scale, off } => {
+                    let mut v = get(*ptr);
+                    if let Some(i) = idx {
+                        let t = b.ins().imul_imm_s(get(*i), *scale as i64);
+                        v = b.ins().iadd(v, t);
+                    }
+                    if *off != 0 {
+                        v = b.ins().iadd_imm_s(v, *off as i64);
+                    }
+                    Some(v)
+                }
+                InstKind::Load { ty, ptr, off } => Some(b.ins().load(cty(*ty), MemFlagsData::new(), get(*ptr), *off)),
+                InstKind::Store { ptr, off, val, .. } => {
+                    b.ins().store(MemFlagsData::new(), get(*val), get(*ptr), *off);
+                    None
+                }
+                InstKind::MemCopy { dst, src, size } => {
+                    mem_copy(&mut b, cfg, get(*dst), Some(get(*src)), *size);
+                    None
+                }
+                InstKind::MemZero { dst, size } => {
+                    mem_copy(&mut b, cfg, get(*dst), None, *size);
+                    None
+                }
+                InstKind::BoundsCheck { idx, len } => {
+                    let bad = b.ins().icmp(CIntCC::UnsignedGreaterThanOrEqual, get(*idx), get(*len));
+                    trap_if(&mut b, bad, TrapCode::user(2).unwrap());
+                    None
+                }
+                InstKind::SliceCheck { lo, hi, len } => {
+                    let a = b.ins().icmp(CIntCC::UnsignedGreaterThan, get(*lo), get(*hi));
+                    let c = b.ins().icmp(CIntCC::UnsignedGreaterThan, get(*hi), get(*len));
+                    let bad = b.ins().bor(a, c);
+                    trap_if(&mut b, bad, TrapCode::user(2).unwrap());
+                    None
                 }
             };
             if let (Some(id), Some(v)) = (inst.result, r) {
@@ -247,13 +342,19 @@ fn translate(
                 let rv: Vec<Value> = v.iter().map(|v| vals[v.index()].expect("defined")).collect();
                 b.ins().return_(&rv);
             }
+            Term::RetN(a) => {
+                let rv: Vec<Value> = f.args(*a).iter().map(|v| vals[v.index()].expect("defined")).collect();
+                b.ins().return_(&rv);
+            }
             Term::Unreachable => {
+                // `brk` (SIGTRAP), as the native backend and the official `llvm.trap`;
+                // the trap after it only terminates the block.
+                b.ins().debugtrap();
                 b.ins().trap(TrapCode::user(1).unwrap());
             }
         }
     }
     b.seal_all_blocks();
-    let cfg = module.target_config();
     b.finalize(cfg);
     Ok(())
 }
@@ -295,14 +396,64 @@ fn floatcc(cc: FloatCC) -> CFloatCC {
 /// Branch to a block that executes `brk` (SIGTRAP) when `divisor` is zero.
 fn trap_if_zero(b: &mut FunctionBuilder, divisor: Value) {
     let is_zero = b.ins().icmp_imm_s(CIntCC::Equal, divisor, 0);
+    trap_if(b, is_zero, TrapCode::INTEGER_DIVISION_BY_ZERO);
+}
+
+/// Execute `brk` (SIGTRAP, as the official compiler's `llvm.trap`) if `cond` is nonzero.
+fn trap_if(b: &mut FunctionBuilder, cond: Value, code: TrapCode) {
     let trap = b.create_block();
     let cont = b.create_block();
-    b.ins().brif(is_zero, trap, &[], cont, &[]);
+    b.ins().brif(cond, trap, &[], cont, &[]);
     b.switch_to_block(trap);
     b.set_cold_block(trap);
     b.ins().debugtrap();
-    b.ins().trap(TrapCode::INTEGER_DIVISION_BY_ZERO);
+    b.ins().trap(code);
     b.switch_to_block(cont);
+}
+
+/// `MemCopy` (src given) or `MemZero`, as described in the crate documentation.
+fn mem_copy(b: &mut FunctionBuilder, cfg: cranelift_codegen::isa::TargetFrontendConfig, dst: Value, src: Option<Value>, size: u32) {
+    if size == 0 {
+        return;
+    }
+    if size > 128 {
+        let n = b.ins().iconst(types::I64, size as i64);
+        match src {
+            Some(s) => b.call_memmove(cfg, dst, s, n),
+            None => {
+                let z = b.ins().iconst(types::I32, 0);
+                b.call_memset(cfg, dst, z, n);
+            }
+        }
+        return;
+    }
+    let mut chunks = Vec::new();
+    let mut k = 0u32;
+    while k < size {
+        let w = match size - k {
+            8.. => 8,
+            4..=7 => 4,
+            2..=3 => 2,
+            _ => 1,
+        };
+        chunks.push((k as i32, Type::int(8 * w as u16).unwrap()));
+        k += w;
+    }
+    let fl = MemFlagsData::new();
+    match src {
+        Some(s) => {
+            let vals: Vec<Value> = chunks.iter().map(|&(o, t)| b.ins().load(t, fl, s, o)).collect();
+            for (&(o, _), v) in chunks.iter().zip(vals) {
+                b.ins().store(fl, v, dst, o);
+            }
+        }
+        None => {
+            for &(o, t) in &chunks {
+                let z = b.ins().iconst(t, 0);
+                b.ins().store(fl, z, dst, o);
+            }
+        }
+    }
 }
 
 fn binop(b: &mut FunctionBuilder, op: BinOp, ty: Ty, x: Value, y: Value) -> Value {
@@ -363,6 +514,7 @@ fn cast(b: &mut FunctionBuilder, op: CastOp, from: Ty, to: Ty, x: Value) -> Valu
         CastOp::Zext => b.ins().uextend(tt, x),
         CastOp::Trunc => b.ins().ireduce(tt, x),
         CastOp::FPromote => b.ins().fpromote(tt, x),
+        CastOp::PtrToInt | CastOp::IntToPtr => x,
         CastOp::FDemote => b.ins().fdemote(tt, x),
         CastOp::SIntToF | CastOp::UIntToF => {
             let signed = op == CastOp::SIntToF;

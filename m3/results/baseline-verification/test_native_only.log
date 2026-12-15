@@ -1,0 +1,86 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.09s
+     Running unittests src/lib.rs (target/cfg-native/debug/build/codegen_native/9812fdd469adb814/out/codegen_native-9812fdd469adb814)
+
+running 4 tests
+test enc::tests::fp_imm8_round_trip ... ok
+test enc::tests::known_encodings ... ok
+test enc::tests::invalid_operands_are_errors ... ok
+test enc::tests::bitmask_round_trip ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+     Running tests/object.rs (target/cfg-native/debug/build/codegen_native/6e9c8abc9082a023/out/object-6e9c8abc9082a023)
+
+running 1 test
+test deterministic_macho_objects_in_both_modes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/cfg-native/debug/build/oir/1f546c69fc38e295/out/oir-1f546c69fc38e295)
+
+running 4 tests
+test interp::tests::float_to_int_matches_observed_reference ... ok
+test interp::tests::division_semantics ... ok
+test interp::tests::shift_semantics ... ok
+test interp::tests::deepest_recursion_fits_the_stack ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/verify_negative.rs (target/cfg-native/debug/build/oir/6ff188023ce28963/out/verify_negative-6ff188023ce28963)
+
+running 2 tests
+test base_module_is_valid ... ok
+test every_broken_invariant_is_rejected ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/cfg-native/debug/build/vili/d889e43cd6fb4deb/out/vili-d889e43cd6fb4deb)
+
+running 13 tests
+test lexer::tests::ranges_are_not_floats ... ok
+test lexer::tests::semicolon_insertion ... ok
+test bignum::tests::arithmetic ... ok
+test lexer::tests::literals ... ok
+test bignum::tests::exact_f32_rounding ... ok
+test parser::tests::precedence ... ok
+test parser::tests::unsupported_is_not_syntax ... ok
+test bignum::tests::exact_decimal_rounding ... ok
+test parser::tests::parses_basic_program ... ok
+test parser::tests::truncated_input_is_an_error_not_a_panic ... ok
+test bignum::tests::decimal_printing_round_trips ... ok
+test bignum::tests::bitwise_matches_i128 ... ok
+test bignum::tests::knuth_division_matches_bit_serial_oracle ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.66s
+
+     Running unittests src/main.rs (target/cfg-native/debug/build/vili/2a8a51a9b42522e3/out/vili-2a8a51a9b42522e3)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/limits.rs (target/cfg-native/debug/build/vili/01a8fb837f6d8073/out/limits-01a8fb837f6d8073)
+
+running 1 test
+test frontend_worst_cases_fit_the_stack ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+
+   Doc-tests codegen_native
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests oir
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests vili
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

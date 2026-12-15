@@ -16,8 +16,14 @@ fn sig_str(sig: &Sig) -> String {
         s.push_str(&abi_str(p));
     }
     s.push(')');
+    if sig.sret {
+        s.push_str(" sret");
+    }
     if let Some(r) = &sig.ret {
         let _ = write!(s, " -> {}", abi_str(r));
+        for r in &sig.rets {
+            let _ = write!(s, ", {}", abi_str(r));
+        }
     }
     let _ = write!(s, " {}", if sig.cc == CallConv::Odin { "odin" } else { "c" });
     s
@@ -33,6 +39,14 @@ fn abi_str(p: &AbiParam) -> String {
 
 fn args_str(args: &[ValueId]) -> String {
     args.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ")
+}
+
+fn stname(m: &Module, st: StaticId) -> &str {
+    m.statics.get(st.index()).map(|x| x.name.as_str()).unwrap_or("?")
+}
+
+fn off_str(off: i32) -> String {
+    if off == 0 { String::new() } else { format!(" {off:+}") }
 }
 
 fn gname(m: &Module, g: GlobalId) -> &str {
@@ -86,11 +100,45 @@ pub fn inst_str(m: &Module, f: &Func, inst: &Inst) -> String {
         }
         InstKind::Call { func, args } => {
             let name = m.funcs.get(func.index()).map(|f| f.name.as_str()).unwrap_or("?");
-            let _ = write!(s, "call @{name}({})", args_str(args));
+            let _ = write!(s, "call @{name}({})", args_str(f.get_args(*args).unwrap_or(&[])));
         }
         InstKind::CallExtern { ext, args, fixed } => {
             let name = m.externs.get(ext.index()).map(|e| e.name.as_str()).unwrap_or("?");
-            let _ = write!(s, "call.extern @{name}({}) fixed={fixed}", args_str(args));
+            let _ = write!(s, "call.extern @{name}({}) fixed={fixed}", args_str(f.get_args(*args).unwrap_or(&[])));
+        }
+        InstKind::CallResult { idx } => {
+            let _ = write!(s, "call.result {idx}");
+        }
+        InstKind::SlotAddr(sl) => {
+            let _ = write!(s, "slot.addr {sl}");
+        }
+        InstKind::StaticAddr(st) => {
+            let _ = write!(s, "static.addr @{}", stname(m, *st));
+        }
+        InstKind::PtrAdd { ptr, idx, scale, off } => {
+            let _ = write!(s, "ptr.add {ptr}");
+            if let Some(i) = idx {
+                let _ = write!(s, ", {i}*{scale}");
+            }
+            s.push_str(&off_str(*off));
+        }
+        InstKind::Load { ty, ptr, off } => {
+            let _ = write!(s, "load.{} [{ptr}{}]", ty.name(), off_str(*off));
+        }
+        InstKind::Store { ty, ptr, off, val } => {
+            let _ = write!(s, "store.{} [{ptr}{}], {val}", ty.name(), off_str(*off));
+        }
+        InstKind::MemCopy { dst, src, size } => {
+            let _ = write!(s, "mem.copy {dst}, {src}, {size}");
+        }
+        InstKind::MemZero { dst, size } => {
+            let _ = write!(s, "mem.zero {dst}, {size}");
+        }
+        InstKind::BoundsCheck { idx, len } => {
+            let _ = write!(s, "check.bounds {idx}, {len}");
+        }
+        InstKind::SliceCheck { lo, hi, len } => {
+            let _ = write!(s, "check.slice {lo}, {hi}, {len}");
         }
     }
     s
@@ -107,9 +155,13 @@ pub fn func_str(m: &Module, f: &Func) -> String {
         let locals: Vec<String> = f.locals.iter().enumerate().map(|(i, t)| format!("l{i}:{}", t.name())).collect();
         let _ = writeln!(s, "  locals {}", locals.join(" "));
     }
+    if !f.slots.is_empty() {
+        let slots: Vec<String> = f.slots.iter().enumerate().map(|(i, sl)| format!("s{i}:{}@{}", sl.size, sl.align)).collect();
+        let _ = writeln!(s, "  slots {}", slots.join(" "));
+    }
     for (bi, b) in f.blocks.iter().enumerate() {
         let _ = writeln!(s, "b{bi}:");
-        for inst in &b.insts {
+        for inst in f.get_insts(b).unwrap_or(&[]) {
             let _ = writeln!(s, "  {}", inst_str(m, f, inst));
         }
         let t = match &b.term {
@@ -117,6 +169,7 @@ pub fn func_str(m: &Module, f: &Func) -> String {
             Term::Br { cond, then_, else_ } => format!("br {cond}, {then_}, {else_}"),
             Term::Ret(Some(v)) => format!("ret {v}"),
             Term::Ret(None) => "ret".to_string(),
+            Term::RetN(a) => format!("ret {}", args_str(f.get_args(*a).unwrap_or(&[]))),
             Term::Unreachable => "unreachable".to_string(),
         };
         let _ = writeln!(s, "  {t}");
@@ -133,6 +186,18 @@ pub fn module_str(m: &Module) -> String {
     }
     for (i, g) in m.globals.iter().enumerate() {
         let _ = writeln!(s, "global g{i} @{}: {} = {:#x}", g.name, g.ty.name(), g.init);
+    }
+    for (i, st) in m.statics.iter().enumerate() {
+        let relocs: String = st
+            .relocs
+            .iter()
+            .map(|(o, t)| match t {
+                AddrOf::Data(d, a) => format!(" +{o}=@{}{}", m.data.get(d.index()).map(|x| x.name.as_str()).unwrap_or("?"), off_str(*a as i32)),
+                AddrOf::Static(x, a) => format!(" +{o}=@{}{}", stname(m, *x), off_str(*a as i32)),
+                AddrOf::Func(fi) => format!(" +{o}=@{}", m.funcs.get(fi.index()).map(|x| x.name.as_str()).unwrap_or("?")),
+            })
+            .collect();
+        let _ = writeln!(s, "static st{i} @{}: {}@{} = {:02x?}{relocs}", st.name, st.size, st.align, st.init);
     }
     for (i, e) in m.externs.iter().enumerate() {
         let _ = writeln!(s, "extern x{i} @{}{}{}", e.name, sig_str(&e.sig), if e.variadic { " variadic" } else { "" });

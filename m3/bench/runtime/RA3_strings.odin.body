@@ -1,0 +1,49 @@
+// BENCH_N: 250000
+// String slicing, comparison, byte hashing and switch on strings.
+WORDS :: "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon"
+
+next_word :: proc(s: string, at: int) -> (word: string, next: int) {
+	i := at
+	for i < len(s) && s[i] == ' ' { i += 1 }
+	j := i
+	for j < len(s) && s[j] != ' ' { j += 1 }
+	return s[i:j], j
+}
+
+hash :: proc(s: string) -> u32 {
+	h: u32 = 2166136261
+	for i in 0 ..< len(s) {
+		h = (h ~ u32(s[i])) * 16777619
+	}
+	return h
+}
+
+classify :: proc(w: string) -> int {
+	switch w {
+	case "alpha", "beta": return 1
+	case "pi": return 2
+	case "sigma", "tau": return 3
+	}
+	return 0
+}
+
+main :: proc() {
+	n := bench_n()
+	h: u32 = 0
+	classes := 0
+	less := 0
+	for r in 0 ..< n {
+		at := 0
+		prev := ""
+		for at < len(WORDS) {
+			w, nx := next_word(WORDS, at)
+			at = nx
+			if len(w) == 0 { break }
+			h ~= hash(w) + u32(r)
+			classes += classify(w)
+			if prev < w { less += 1 }
+			prev = w
+		}
+	}
+	printf("%u %lld %lld\n", h, i64(classes), i64(less))
+}

@@ -1,0 +1,40 @@
+// BENCH_N: 12000
+// Fixed-size f64 matrices: element access through pointers, aggregate results.
+N :: 24
+Mat :: [N][N]f64
+
+matmul :: proc(a, b: ^Mat, c: ^Mat) {
+	for i in 0 ..< N {
+		for j in 0 ..< N {
+			s := 0.0
+			for k in 0 ..< N {
+				s += a[i][k] * b[k][j]
+			}
+			c[i][j] = s
+		}
+	}
+}
+
+trace :: proc(m: ^Mat) -> f64 {
+	t := 0.0
+	for i in 0 ..< N { t += m[i][i] }
+	return t
+}
+
+main :: proc() {
+	n := bench_n()
+	a, b, c: Mat
+	for i in 0 ..< N {
+		for j in 0 ..< N {
+			a[i][j] = f64((i * 7 + j * 3) % 11) * 0.125
+			b[i][j] = f64((i * 5 + j * 2) % 13) * 0.0625
+		}
+	}
+	acc := 0.0
+	for r in 0 ..< n {
+		matmul(&a, &b, &c)
+		acc += trace(&c)
+		a[r % N][(r * 3) % N] += 0.001
+	}
+	printf("%.6f\n", acc)
+}

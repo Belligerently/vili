@@ -13,7 +13,63 @@ use std::cmp::Ordering;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BigInt {
     neg: bool,
-    mag: Vec<u32>,
+    mag: Mag,
+}
+
+/// Number of limbs stored without a heap allocation (128 bits: every integer type's range).
+const INLINE: usize = 4;
+
+/// A trimmed magnitude. Values of up to `INLINE` limbs are always stored inline and longer
+/// ones always on the heap, so each value has exactly one representation (M3A: constants
+/// are cloned often by the checker, and almost all fit inline).
+#[derive(Clone)]
+enum Mag {
+    Inline(u8, [u32; INLINE]),
+    Heap(Vec<u32>),
+}
+
+impl Mag {
+    const EMPTY: Mag = Mag::Inline(0, [0; INLINE]);
+    /// From a trimmed vector.
+    fn from_vec(v: Vec<u32>) -> Mag {
+        if v.len() <= INLINE { Mag::from_slice(&v) } else { Mag::Heap(v) }
+    }
+    /// From a trimmed slice.
+    fn from_slice(v: &[u32]) -> Mag {
+        if v.len() <= INLINE {
+            let mut d = [0; INLINE];
+            d[..v.len()].copy_from_slice(v);
+            Mag::Inline(v.len() as u8, d)
+        } else {
+            Mag::Heap(v.to_vec())
+        }
+    }
+}
+
+impl std::ops::Deref for Mag {
+    type Target = [u32];
+    fn deref(&self) -> &[u32] {
+        match self {
+            Mag::Inline(n, d) => &d[..*n as usize],
+            Mag::Heap(v) => v,
+        }
+    }
+}
+impl PartialEq for Mag {
+    fn eq(&self, o: &Mag) -> bool {
+        **self == **o
+    }
+}
+impl Eq for Mag {}
+impl std::hash::Hash for Mag {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        (**self).hash(h)
+    }
+}
+impl std::fmt::Debug for Mag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
 }
 
 fn trim(v: &mut Vec<u32>) {
@@ -243,17 +299,23 @@ impl BigInt {
     fn new(neg: bool, mut mag: Vec<u32>) -> BigInt {
         trim(&mut mag);
         let neg = neg && !mag.is_empty();
+        BigInt { neg, mag: Mag::from_vec(mag) }
+    }
+    fn with_mag(neg: bool, mag: Mag) -> BigInt {
+        let neg = neg && !mag.is_empty();
         BigInt { neg, mag }
     }
     pub fn zero() -> BigInt {
-        BigInt { neg: false, mag: Vec::new() }
+        BigInt { neg: false, mag: Mag::EMPTY }
     }
     pub fn from_u128(v: u128) -> BigInt {
-        BigInt::new(false, vec![v as u32, (v >> 32) as u32, (v >> 64) as u32, (v >> 96) as u32])
+        let d = [v as u32, (v >> 32) as u32, (v >> 64) as u32, (v >> 96) as u32];
+        let n = d.iter().rposition(|&w| w != 0).map_or(0, |i| i + 1);
+        BigInt { neg: false, mag: Mag::Inline(n as u8, d) }
     }
     pub fn from_i128(v: i128) -> BigInt {
         let m = BigInt::from_u128(v.unsigned_abs());
-        BigInt::new(v < 0, m.mag)
+        BigInt::with_mag(v < 0, m.mag)
     }
     pub fn is_zero(&self) -> bool {
         self.mag.is_empty()
@@ -286,7 +348,7 @@ impl BigInt {
         }
     }
     pub fn neg(&self) -> BigInt {
-        BigInt::new(!self.neg, self.mag.clone())
+        BigInt::with_mag(!self.neg, self.mag.clone())
     }
     pub fn add(&self, o: &BigInt) -> BigInt {
         if self.neg == o.neg {
@@ -325,7 +387,7 @@ impl BigInt {
     pub fn bitwise(&self, o: &BigInt, f: impl Fn(u32, u32) -> u32) -> BigInt {
         let n = self.mag.len().max(o.mag.len()) + 1;
         let twos = |x: &BigInt| -> Vec<u32> {
-            let mut v = x.mag.clone();
+            let mut v = x.mag.to_vec();
             v.resize(n, 0);
             if x.neg {
                 // -m == !m + 1 == !(m - 1)
@@ -399,7 +461,7 @@ impl BigInt {
         }
         // Short division by 10^9 (one limb), O(n) per chunk.
         let mut parts = Vec::new();
-        let mut m = self.mag.clone();
+        let mut m = self.mag.to_vec();
         while !m.is_empty() {
             let mut rem = 0u64;
             for limb in m.iter_mut().rev() {

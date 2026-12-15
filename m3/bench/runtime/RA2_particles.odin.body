@@ -1,0 +1,43 @@
+// BENCH_N: 15000
+// An array of structs updated through slices; small HFA-like structs by value.
+Vec3 :: struct { x, y, z: f32 }
+Particle :: struct {
+	pos, vel: Vec3,
+	mass:     f32,
+	alive:    bool,
+}
+
+add :: proc(a, b: Vec3) -> Vec3 { return Vec3{a.x + b.x, a.y + b.y, a.z + b.z} }
+scale :: proc(a: Vec3, s: f32) -> Vec3 { return Vec3{a.x * s, a.y * s, a.z * s} }
+
+step :: proc(ps: []Particle, dt: f32) -> (alive: int, energy: f32) {
+	for &p in ps {
+		if !p.alive { continue }
+		p.vel = add(p.vel, Vec3{0, -9.8 * dt, 0})
+		p.pos = add(p.pos, scale(p.vel, dt))
+		if p.pos.y < 0 {
+			p.pos.y = -p.pos.y
+			p.vel.y = -p.vel.y * 0.5
+		}
+		energy += 0.5 * p.mass * (p.vel.x * p.vel.x + p.vel.y * p.vel.y + p.vel.z * p.vel.z)
+		alive += 1
+	}
+	return
+}
+
+main :: proc() {
+	n := bench_n()
+	ps: [512]Particle
+	for i in 0 ..< len(ps) {
+		f := f32(i)
+		ps[i] = Particle{pos = {f * 0.5, 10 + f * 0.01, -f}, vel = {1, 0, 0.25}, mass = 1 + f32(i % 7), alive = i % 9 != 0}
+	}
+	total: f64 = 0
+	count := 0
+	for _ in 0 ..< n {
+		a, e := step(ps[:], 0.01)
+		count += a
+		total += f64(e)
+	}
+	printf("%lld %.3f\n", i64(count), total / f64(n))
+}

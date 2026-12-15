@@ -15,6 +15,12 @@
 //! barriers) and verifies them afterwards; variadic C callees reading promoted arguments
 //! with `va_arg` after fixed register and stack arguments; values live across calls on the
 //! Odin side; and a mutually recursive C <-> Odin chain with mixed argument classes.
+//! M3B adds aggregates: random structs (mixed scalars, arrays, nested records, homogeneous
+//! float aggregates, `#packed`, `#align(16)`) declared identically on both sides, whose
+//! `size_of`/`align_of`/`offset_of` are checked against clang's, passed by value in both
+//! directions among scalars and returned; every leaf is checked, C callees overwrite their
+//! aggregate parameters and the Odin caller checks its own values survived. The C side is
+//! compiled at -O0, -O1, -O2 or -Os (by seed).
 //! Reproducers stay in work/difftest/abi/<seed>/.
 
 use crate::progen::Rng;
@@ -139,6 +145,14 @@ impl V {
         V { t, bits }
     }
 
+    fn is_nan(self) -> bool {
+        match self.t {
+            T::F32 => f32::from_bits(self.bits as u32).is_nan(),
+            T::F64 => f64::from_bits(self.bits).is_nan(),
+            _ => false,
+        }
+    }
+
     fn odin_lit(self) -> String {
         match self.t {
             T::Bool => (if self.bits != 0 { "true" } else { "false" }).into(),
@@ -206,19 +220,30 @@ struct Prog {
     rng: Rng,
     tag: String,
     odin_decls: String,
+    odin_types: String,
     odin_procs: String,
     odin_main: String,
     c: String,
     checks: u32,
+    aggs: Vec<Agg>,
     /// Checks the official compiler is known to fail (see `KNOWN_OFFICIAL_DEVIATION`).
     official_known_bad: Vec<u32>,
 }
 
-/// Official dev-2026-12 returns a `u8`/`u16` constant with its top bit set from an
-/// `@(export) proc "c"` procedure without zero-extending it (e.g. `mov w0, #-1` for 255),
-/// while clang callers rely on the Apple arm64 convention that the callee extends narrow
-/// return values. Found by this matrix; recorded in docs/M2-PROGRESS.md. vili extends.
-pub const KNOWN_OFFICIAL_DEVIATION: &str = "official: narrow unsigned return from exported proc \"c\" not zero-extended";
+/// Checks the official compiler is known to fail; both deviations were found by this matrix.
+///
+/// 1. (M2) Official dev-2026-12 returns a `u8`/`u16` constant with its top bit set from an
+///    `@(export) proc "c"` procedure without zero-extending it (e.g. `mov w0, #-1` for 255),
+///    while clang callers rely on the Apple arm64 convention that the callee extends narrow
+///    return values. Recorded in docs/M2-PROGRESS.md. vili extends.
+/// 2. (M3B) It lowers a non-HFA aggregate of at most 8 bytes in a `proc "c"` signature to an
+///    integer of its size (`i8`/`i16`/`i32`/...), where clang uses `i64`. In registers the two
+///    agree; on the stack the official compiler gives it 1-4 bytes instead of an 8-byte slot,
+///    shifting it and every later stack argument. Evidence in m3/abi-probes/small-agg-stack,
+///    recorded in docs/ABI.md. vili follows clang. `Prog::stack_suspects` marks the affected
+///    checks.
+pub const KNOWN_OFFICIAL_DEVIATION: &str =
+    "official: narrow unsigned return from exported proc \"c\" not zero-extended; small aggregates on the stack in proc \"c\" calls placed as iN";
 
 impl Prog {
     fn id(&mut self) -> u32 {
@@ -412,6 +437,426 @@ impl Prog {
     }
 }
 
+/// A generated struct type, declared identically on both sides (M3B).
+struct Agg {
+    fields: Vec<Field>,
+    packed: bool,
+    align16: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Field {
+    S(T),
+    Arr(T, u32),
+    Nest(usize),
+}
+
+impl Prog {
+    /// Leaf paths (`.f0`, `.f1[2].f0`, ...) of aggregate `a`, valid in both languages.
+    fn leaves(&self, a: usize, path: &str, out: &mut Vec<(String, T)>) {
+        for (k, f) in self.aggs[a].fields.iter().enumerate() {
+            match *f {
+                Field::S(t) => out.push((format!("{path}.f{k}"), t)),
+                Field::Arr(t, n) => {
+                    for j in 0..n {
+                        out.push((format!("{path}.f{k}[{j}]"), t));
+                    }
+                }
+                Field::Nest(b) => self.leaves(b, &format!("{path}.f{k}"), out),
+            }
+        }
+    }
+
+    /// Declare a new struct type: mostly mixed fields, sometimes a homogeneous float
+    /// aggregate (1-4 members, possibly arrays), sometimes `#packed` or `#align(16)`.
+    fn new_agg(&mut self) -> usize {
+        let id = self.aggs.len();
+        let mut fields = Vec::new();
+        let hfa = self.rng.chance(30);
+        if hfa {
+            let t = if self.rng.chance(50) { T::F32 } else { T::F64 };
+            let mut left = 1 + self.rng.below(4) as u32;
+            while left > 0 {
+                if left > 1 && self.rng.chance(40) {
+                    let n = 2 + self.rng.below(left as u64 - 1) as u32;
+                    fields.push(Field::Arr(t, n));
+                    left -= n;
+                } else {
+                    fields.push(Field::S(t));
+                    left -= 1;
+                }
+            }
+        } else {
+            let n = 1 + self.rng.below(7) as usize;
+            for _ in 0..n {
+                let r = self.rng.below(10);
+                let nest: Vec<usize> = (0..id).filter(|&b| !self.aggs[b].align16).collect();
+                fields.push(if r < 6 || (r == 9 && nest.is_empty()) {
+                    Field::S(*self.rng.pick(&ALL))
+                } else if r < 9 {
+                    Field::Arr(*self.rng.pick(&ALL), 1 + self.rng.below(4) as u32)
+                } else {
+                    Field::Nest(*self.rng.pick(&nest))
+                });
+            }
+        }
+        let mode = self.rng.below(10);
+        let packed = !hfa && mode == 0;
+        let align16 = mode == 1;
+        let name = format!("A{}_{id}", self.tag);
+        let mut od = String::new();
+        let mut cd = String::new();
+        for (k, f) in fields.iter().enumerate() {
+            match *f {
+                Field::S(t) => {
+                    write!(od, "f{k}: {}, ", t.odin()).unwrap();
+                    write!(cd, "{} f{k}; ", t.c()).unwrap();
+                }
+                Field::Arr(t, n) => {
+                    write!(od, "f{k}: [{n}]{}, ", t.odin()).unwrap();
+                    write!(cd, "{} f{k}[{n}]; ", t.c()).unwrap();
+                }
+                Field::Nest(b) => {
+                    write!(od, "f{k}: A{}_{b}, ", self.tag).unwrap();
+                    write!(cd, "A{}_{b} f{k}; ", self.tag).unwrap();
+                }
+            }
+        }
+        let odir = if packed {
+            " #packed"
+        } else if align16 {
+            " #align(16)"
+        } else {
+            ""
+        };
+        let cattr = if packed {
+            "__attribute__((packed)) "
+        } else if align16 {
+            "__attribute__((aligned(16))) "
+        } else {
+            ""
+        };
+        writeln!(self.odin_types, "{name} :: struct{odir} {{ {} }}", od.trim_end_matches(", ")).unwrap();
+        writeln!(self.c, "typedef struct {cattr}{{ {cd}}} {name};").unwrap();
+        // Layout: C's sizeof/alignof/offsetof against Odin's size_of/align_of/offset_of.
+        writeln!(self.c, "int64_t lay_{name}(int32_t q) {{\n\tswitch (q) {{\n\tcase -1: return sizeof({name});\n\tcase -2: return _Alignof({name});").unwrap();
+        for k in 0..fields.len() {
+            writeln!(self.c, "\tcase {k}: return __builtin_offsetof({name}, f{k});").unwrap();
+        }
+        self.c += "\t}\n\treturn -100;\n}\n";
+        writeln!(self.odin_decls, "\tlay_{name} :: proc \"c\" (q: i32) -> i64 ---").unwrap();
+        let mut body = String::new();
+        let (a, b) = (self.id(), self.id());
+        writeln!(body, "\tif lay_{name}(-1) != i64(size_of({name})) {{ obad({a}) }}\n\tif lay_{name}(-2) != i64(align_of({name})) {{ obad({b}) }}").unwrap();
+        for k in 0..fields.len() {
+            let c = self.id();
+            writeln!(body, "\tif lay_{name}({k}) != i64(offset_of({name}, f{k})) {{ obad({c}) }}").unwrap();
+        }
+        writeln!(self.odin_procs, "lay_t_{id} :: proc() {{\n{body}}}\n").unwrap();
+        writeln!(self.odin_main, "\tlay_t_{id}()").unwrap();
+        self.aggs.push(Agg { fields, packed, align16 });
+        id
+    }
+
+    /// C layout (size, alignment) of aggregate `a`: natural, `packed` or `aligned(16)`.
+    fn agg_layout(&self, a: usize) -> (u64, u64) {
+        let ag = &self.aggs[a];
+        let (mut off, mut align) = (0u64, 1u64);
+        for f in &ag.fields {
+            let (sz, al) = match *f {
+                Field::S(t) => ((t.bits() / 8) as u64, (t.bits() / 8) as u64),
+                Field::Arr(t, n) => ((t.bits() / 8) as u64 * n as u64, (t.bits() / 8) as u64),
+                Field::Nest(b) => self.agg_layout(b),
+            };
+            let al = if ag.packed { 1 } else { al };
+            off = off.next_multiple_of(al) + sz;
+            align = align.max(al);
+        }
+        if ag.align16 {
+            align = align.max(16);
+        }
+        (off.next_multiple_of(align), align)
+    }
+
+    /// Number of members if `a` is a homogeneous floating-point aggregate.
+    fn hfa(&self, a: usize) -> Option<u64> {
+        let mut ls = Vec::new();
+        self.leaves(a, "", &mut ls);
+        let t = ls.first()?.1;
+        let n = ls.len() as u64;
+        let ok = matches!(t, T::F32 | T::F64) && ls.iter().all(|l| l.1 == t) && n <= 4 && self.agg_layout(a).0 == n * (t.bits() / 8) as u64;
+        ok.then_some(n)
+    }
+
+    /// For each argument: whether the official compiler places it differently from clang
+    /// because it is on the stack at or after a small (at most 8-byte) non-HFA aggregate
+    /// that went on the stack (the second deviation in `KNOWN_OFFICIAL_DEVIATION`).
+    fn stack_suspects(&self, ps: &[AV]) -> Vec<bool> {
+        let (mut ngrn, mut nsrn, mut bad) = (0u64, 0u64, false);
+        ps.iter()
+            .map(|p| {
+                let on_stack = match p {
+                    AV::S(v) if matches!(v.t, T::F32 | T::F64) => {
+                        nsrn += 1;
+                        nsrn > 8
+                    }
+                    AV::S(_) => {
+                        ngrn += 1;
+                        ngrn > 8
+                    }
+                    AV::Agg(a, _) => match (self.hfa(*a), self.agg_layout(*a).0) {
+                        (_, 0) => false,
+                        (Some(n), _) if nsrn + n <= 8 => {
+                            nsrn += n;
+                            false
+                        }
+                        (Some(_), _) => {
+                            nsrn = 8;
+                            true
+                        }
+                        (None, size) if size > 16 => {
+                            ngrn += 1;
+                            ngrn > 8
+                        }
+                        (None, size) => {
+                            let words = size.div_ceil(8);
+                            if ngrn + words <= 8 {
+                                ngrn += words;
+                                false
+                            } else {
+                                ngrn = 8;
+                                bad |= size <= 8;
+                                true
+                            }
+                        }
+                    },
+                };
+                on_stack && bad
+            })
+            .collect()
+    }
+
+    /// A parameter or result: an aggregate (new or earlier) or a scalar.
+    fn agg_or_scalar(&mut self, nan_ok: bool) -> AV {
+        if self.rng.chance(65) {
+            let a = if self.aggs.is_empty() || self.rng.chance(40) { self.new_agg() } else { self.rng.below(self.aggs.len() as u64) as usize };
+            let mut ls = Vec::new();
+            self.leaves(a, "", &mut ls);
+            let vals = ls.into_iter().map(|(p, t)| (p, V::make(&mut self.rng, t, nan_ok))).collect();
+            AV::Agg(a, vals)
+        } else {
+            let t = *self.rng.pick(&ALL);
+            AV::S(V::make(&mut self.rng, t, nan_ok))
+        }
+    }
+
+    fn av_odin_ty(&self, v: &AV) -> String {
+        match v {
+            AV::S(s) => s.t.odin().into(),
+            AV::Agg(a, _) => format!("A{}_{a}", self.tag),
+        }
+    }
+    fn av_c_ty(&self, v: &AV) -> String {
+        match v {
+            AV::S(s) => s.t.c().into(),
+            AV::Agg(a, _) => format!("A{}_{a}", self.tag),
+        }
+    }
+
+    /// Odin calls C with aggregate arguments and results; the C callee checks every leaf,
+    /// then overwrites its copies (the caller's values must survive: indirect arguments are
+    /// copied by the caller).
+    fn odin_to_c_agg(&mut self, k: usize) {
+        let n = 1 + self.rng.below(10) as usize;
+        let ps: Vec<AV> = (0..n).map(|_| self.agg_or_scalar(true)).collect();
+        let ret = if self.rng.chance(85) { Some(self.agg_or_scalar(false)) } else { None };
+        let name = format!("ca_{}_{k}", self.tag);
+        let op: Vec<String> = ps.iter().enumerate().map(|(i, p)| format!("a{i}: {}", self.av_odin_ty(p))).collect();
+        let cp: Vec<String> = ps.iter().enumerate().map(|(i, p)| format!("{} a{i}", self.av_c_ty(p))).collect();
+        let oret = ret.as_ref().map_or(String::new(), |r| format!(" -> {}", self.av_odin_ty(r)));
+        let cret = ret.as_ref().map_or("void".to_string(), |r| self.av_c_ty(r));
+        writeln!(self.odin_decls, "\t{name} :: proc \"c\" ({}){oret} ---", op.join(", ")).unwrap();
+        writeln!(self.c, "{cret} {name}({}) {{", cp.join(", ")).unwrap();
+        let sus = self.stack_suspects(&ps);
+        for (i, p) in ps.iter().enumerate() {
+            match p {
+                AV::S(v) => {
+                    let id = self.id();
+                    if sus[i] {
+                        self.official_known_bad.push(id);
+                    }
+                    writeln!(self.c, "\tif ({}) cbad({id});", v.c_differs(&format!("a{i}"))).unwrap();
+                }
+                AV::Agg(_, ls) => {
+                    for (path, v) in ls {
+                        let id = self.id();
+                        if sus[i] {
+                            self.official_known_bad.push(id);
+                        }
+                        writeln!(self.c, "\tif ({}) cbad({id});", v.c_differs(&format!("a{i}{path}"))).unwrap();
+                    }
+                    writeln!(self.c, "\tmemset(&a{i}, 0xa5, sizeof a{i});").unwrap();
+                }
+            }
+        }
+        match &ret {
+            Some(AV::S(v)) => writeln!(self.c, "\treturn {};", v.c_lit()).unwrap(),
+            Some(AV::Agg(_, ls)) => {
+                writeln!(self.c, "\t{cret} r;\n\tmemset(&r, 0, sizeof r);").unwrap();
+                for (path, v) in ls {
+                    writeln!(self.c, "\tr{path} = {};", v.c_lit()).unwrap();
+                }
+                self.c += "\treturn r;\n";
+            }
+            None => {}
+        }
+        self.c += "}\n";
+        let mut body = String::new();
+        let mut args = Vec::new();
+        for (i, p) in ps.iter().enumerate() {
+            match p {
+                AV::S(v) => args.push(format!("{}({})", v.t.odin(), v.odin_lit())),
+                AV::Agg(_, ls) => {
+                    writeln!(body, "\tl{i}: {}", self.av_odin_ty(p)).unwrap();
+                    for (path, v) in ls {
+                        writeln!(body, "\tl{i}{path} = {}", v.odin_lit()).unwrap();
+                    }
+                    args.push(format!("l{i}"));
+                }
+            }
+        }
+        let call = format!("{name}({})", args.join(", "));
+        match &ret {
+            Some(r) => {
+                writeln!(body, "\tr := {call}").unwrap();
+                match r {
+                    AV::S(v) => {
+                        let id = self.id();
+                        writeln!(body, "\tif {} {{ obad({id}) }}", v.odin_differs("r")).unwrap();
+                    }
+                    AV::Agg(_, ls) => {
+                        for (path, v) in ls.clone() {
+                            let id = self.id();
+                            writeln!(body, "\tif {} {{ obad({id}) }}", v.odin_differs(&format!("r{path}"))).unwrap();
+                        }
+                    }
+                }
+            }
+            None => writeln!(body, "\t{call}").unwrap(),
+        }
+        // The caller's aggregates are unchanged (NaN-free leaves only: Odin compares with !=).
+        for (i, p) in ps.iter().enumerate() {
+            if let AV::Agg(_, ls) = p {
+                for (path, v) in ls {
+                    if !v.is_nan() {
+                        let id = self.id();
+                        writeln!(body, "\tif {} {{ obad({id}) }}", v.odin_differs(&format!("l{i}{path}"))).unwrap();
+                    }
+                }
+            }
+        }
+        writeln!(self.odin_procs, "ta_{k} :: proc() {{\n{body}}}\n").unwrap();
+        writeln!(self.odin_main, "\tta_{k}()").unwrap();
+    }
+
+    /// C calls an exported Odin procedure with aggregate arguments and results.
+    fn c_to_odin_agg(&mut self, k: usize) {
+        let n = 1 + self.rng.below(10) as usize;
+        let ps: Vec<AV> = (0..n).map(|_| self.agg_or_scalar(false)).collect();
+        let ret = if self.rng.chance(85) { Some(self.agg_or_scalar(true)) } else { None };
+        let name = format!("oa_{}_{k}", self.tag);
+        let op: Vec<String> = ps.iter().enumerate().map(|(i, p)| format!("a{i}: {}", self.av_odin_ty(p))).collect();
+        let cp: Vec<String> = ps.iter().enumerate().map(|(i, p)| format!("{} a{i}", self.av_c_ty(p))).collect();
+        let oret = ret.as_ref().map_or(String::new(), |r| format!(" -> {}", self.av_odin_ty(r)));
+        let cret = ret.as_ref().map_or("void".to_string(), |r| self.av_c_ty(r));
+        let mut body = String::new();
+        let sus = self.stack_suspects(&ps);
+        for (i, p) in ps.iter().enumerate() {
+            match p {
+                AV::S(v) => {
+                    let id = self.id();
+                    if sus[i] {
+                        self.official_known_bad.push(id);
+                    }
+                    writeln!(body, "\tif {} {{ obad({id}) }}", v.odin_differs(&format!("a{i}"))).unwrap();
+                }
+                AV::Agg(_, ls) => {
+                    for (path, v) in ls.clone() {
+                        let id = self.id();
+                        if sus[i] {
+                            self.official_known_bad.push(id);
+                        }
+                        writeln!(body, "\tif {} {{ obad({id}) }}", v.odin_differs(&format!("a{i}{path}"))).unwrap();
+                    }
+                }
+            }
+        }
+        match &ret {
+            Some(AV::S(v)) => writeln!(body, "\treturn {}", v.odin_lit()).unwrap(),
+            Some(r @ AV::Agg(_, ls)) => {
+                writeln!(body, "\tr: {}", self.av_odin_ty(r)).unwrap();
+                for (path, v) in ls {
+                    writeln!(body, "\tr{path} = {}", v.odin_lit()).unwrap();
+                }
+                body += "\treturn r\n";
+            }
+            None => {}
+        }
+        writeln!(self.odin_procs, "@(export)\n{name} :: proc \"c\" ({}){oret} {{\n{body}}}\n", op.join(", ")).unwrap();
+        let drv = format!("da_{}_{k}", self.tag);
+        writeln!(self.c, "extern {cret} {name}({});", cp.join(", ")).unwrap();
+        writeln!(self.c, "void {drv}(uint64_t seed) {{").unwrap();
+        for j in 0..6 {
+            writeln!(self.c, "\tuint64_t k{j} = seed * {}ull + {j};\n\tdouble e{j} = (double)seed * {}.5;", 2 * j + 7, j + 1).unwrap();
+        }
+        self.c += "\t__asm__ volatile(\"\" : \"+r\"(k0), \"+r\"(k1), \"+r\"(k2), \"+r\"(k3), \"+r\"(k4), \"+r\"(k5));\n";
+        self.c += "\t__asm__ volatile(\"\" : \"+w\"(e0), \"+w\"(e1), \"+w\"(e2), \"+w\"(e3), \"+w\"(e4), \"+w\"(e5));\n";
+        self.c += "\tsink_k = k0 ^ k1 ^ k2 ^ k3 ^ k4 ^ k5;\n\tsink_e = e0 + e1 + e2 + e3 + e4 + e5;\n";
+        let mut args = Vec::new();
+        for (i, p) in ps.iter().enumerate() {
+            match p {
+                AV::S(v) => args.push(v.c_lit()),
+                AV::Agg(_, ls) => {
+                    writeln!(self.c, "\t{} l{i};\n\tmemset(&l{i}, 0, sizeof l{i});", self.av_c_ty(p)).unwrap();
+                    for (path, v) in ls {
+                        writeln!(self.c, "\tl{i}{path} = {};", v.c_lit()).unwrap();
+                    }
+                    args.push(format!("l{i}"));
+                }
+            }
+        }
+        let call = format!("{name}({})", args.join(", "));
+        match &ret {
+            Some(AV::S(v)) => {
+                let id = self.id();
+                if matches!(v.t, T::U8 | T::U16) && v.bits >> (v.t.bits() - 1) == 1 {
+                    self.official_known_bad.push(id);
+                }
+                writeln!(self.c, "\t{} r = {call};\n\tif ({}) cbad({id});", v.t.c(), v.c_differs("r")).unwrap();
+            }
+            Some(AV::Agg(_, ls)) => {
+                writeln!(self.c, "\t{cret} r = {call};").unwrap();
+                for (path, v) in ls.clone() {
+                    let id = self.id();
+                    writeln!(self.c, "\tif ({}) cbad({id});", v.c_differs(&format!("r{path}"))).unwrap();
+                }
+            }
+            None => writeln!(self.c, "\t{call};").unwrap(),
+        }
+        let (a, b) = (self.id(), self.id());
+        writeln!(self.c, "\tif ((k0 ^ k1 ^ k2 ^ k3 ^ k4 ^ k5) != sink_k) cbad({a});\n\tif ((e0 + e1 + e2 + e3 + e4 + e5) != sink_e) cbad({b});\n}}").unwrap();
+        writeln!(self.odin_decls, "\t{drv} :: proc \"c\" (seed: u64) ---").unwrap();
+        writeln!(self.odin_main, "\t{drv}(u64(g_seed))").unwrap();
+    }
+}
+
+/// An aggregate argument/result value (leaf paths with values) or a scalar.
+#[derive(Clone)]
+enum AV {
+    S(V),
+    Agg(usize, Vec<(String, V)>),
+}
+
 /// Generate one program pair; returns (odin source, c source, check ids the official
 /// compiler is known to fail).
 pub fn program(seed: u64) -> (String, String, Vec<u32>) {
@@ -420,10 +865,12 @@ pub fn program(seed: u64) -> (String, String, Vec<u32>) {
         rng: Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
         tag: tag.clone(),
         odin_decls: String::new(),
+        odin_types: String::new(),
         odin_procs: String::new(),
         odin_main: String::new(),
         c: String::new(),
         checks: 0,
+        aggs: Vec::new(),
         official_known_bad: Vec::new(),
     };
     for k in 0..5 {
@@ -436,9 +883,15 @@ pub fn program(seed: u64) -> (String, String, Vec<u32>) {
         p.variadic(k);
     }
     p.recursion();
+    for k in 0..4 {
+        p.odin_to_c_agg(k);
+    }
+    for k in 0..3 {
+        p.c_to_odin_agg(k);
+    }
     let odin = format!(
-        "// Generated by `difftest abi` (seed {seed}). Every argument and result is checked against literals embedded on both sides.\npackage main\n\nforeign import libc \"system:System\"\nforeign import abi \"abi_{seed}.o\"\n\nforeign libc {{\n\tprintf :: proc \"c\" (fmt: cstring, #c_vararg args: ..any) -> i32 ---\n}}\n\nforeign abi {{\n\tc_bad_count :: proc \"c\" () -> i32 ---\n{}}}\n\ng_seed: i64 = 12345\no_bad: i64 = 0\n\nobad :: proc \"c\" (id: i64) {{\n\to_bad += 1\n\tprintf(\"BAD odin check %lld\\n\", id)\n}}\n\n{}main :: proc() {{\n{}\tprintf(\"abi done o_bad=%lld c_bad=%d\\n\", o_bad, c_bad_count())\n}}\n",
-        p.odin_decls, p.odin_procs, p.odin_main
+        "// Generated by `difftest abi` (seed {seed}). Every argument and result is checked against literals embedded on both sides.\npackage main\n\nforeign import libc \"system:System\"\nforeign import abi \"abi_{seed}.o\"\n\nforeign libc {{\n\tprintf :: proc \"c\" (fmt: cstring, #c_vararg args: ..any) -> i32 ---\n}}\n\nforeign abi {{\n\tc_bad_count :: proc \"c\" () -> i32 ---\n{}}}\n\ng_seed: i64 = 12345\no_bad: i64 = 0\n\nobad :: proc \"c\" (id: i64) {{\n\to_bad += 1\n\tprintf(\"BAD odin check %lld\\n\", id)\n}}\n\n{}\n{}main :: proc() {{\n{}\tprintf(\"abi done o_bad=%lld c_bad=%d\\n\", o_bad, c_bad_count())\n}}\n",
+        p.odin_decls, p.odin_types, p.odin_procs, p.odin_main
     );
     let c = format!(
         "// Generated by `difftest abi` (seed {seed}); C side, compiled independently by clang.\n#include <stdarg.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n\nstatic int c_bad;\nstatic volatile uint64_t sink_k;\nstatic volatile double sink_e;\nint32_t c_bad_count(void) {{ return c_bad; }}\nstatic void cbad(int id) {{ c_bad++; printf(\"BAD c check %d\\n\", id); }}\nstatic uint32_t bits32(float f) {{ uint32_t u; memcpy(&u, &f, 4); return u; }}\nstatic uint64_t bits64(double f) {{ uint64_t u; memcpy(&u, &f, 8); return u; }}\nstatic float f32b(uint32_t u) {{ float f; memcpy(&f, &u, 4); return f; }}\nstatic double f64b(uint64_t u) {{ double f; memcpy(&f, &u, 8); return f; }}\n\n{}",
@@ -456,14 +909,16 @@ pub fn vili_build(env: &Env, src: &Path, exe: &Path, backend: &str) -> Result<()
     Ok(())
 }
 
-/// Ok(true) if the official run failed only checks in `known`.
+/// Ok(true) if the official run failed only checks in `known` (C or Odin side; check ids
+/// are unique across both).
 fn official_ok(b: &crate::Behaviour, known: &[u32]) -> Result<bool, ()> {
     let text = String::from_utf8_lossy(&b.stdout);
-    if b.status != "exit 0" || !text.contains("abi done o_bad=0 c_bad=") {
+    if b.status != "exit 0" || !text.contains("abi done o_bad=") {
         return Err(());
     }
-    let bad: Vec<u32> = text.lines().filter_map(|l| l.strip_prefix("BAD c check ")).filter_map(|n| n.parse().ok()).collect();
-    if text.lines().any(|l| l.starts_with("BAD odin")) || bad.iter().any(|id| !known.contains(id)) {
+    let bad: Vec<u32> =
+        text.lines().filter_map(|l| l.strip_prefix("BAD c check ").or_else(|| l.strip_prefix("BAD odin check "))).filter_map(|n| n.parse().ok()).collect();
+    if bad.iter().any(|id| !known.contains(id)) {
         return Err(());
     }
     Ok(!bad.is_empty())
@@ -478,8 +933,9 @@ fn check_one(env: &Env, seed: u64) -> Result<bool, String> {
     let obj = dir.join(format!("abi_{seed}.o"));
     std::fs::write(&src, &odin).unwrap();
     std::fs::write(&csrc, &c).unwrap();
-    // Alternate optimisation levels: -O2 keeps values in callee-saved registers.
-    let opt = if seed.is_multiple_of(2) { "-O2" } else { "-O0" };
+    // Rotate optimisation levels (M3B: four levels; -O2 keeps values in callee-saved
+    // registers, -Os and -O1 change how C reads aggregate arguments).
+    let opt = ["-O0", "-O1", "-O2", "-Os"][(seed % 4) as usize];
     let out = Command::new("clang").args(["-c", opt, "-arch", "arm64", "-Wno-everything"]).arg(&csrc).arg("-o").arg(&obj).output().unwrap();
     if !out.status.success() {
         return Err(format!("clang failed: {}", String::from_utf8_lossy(&out.stderr)));

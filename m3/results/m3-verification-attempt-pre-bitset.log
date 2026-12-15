@@ -1,0 +1,29 @@
+== fmt: cargo fmt --all -- --check
+   ok ()
+== clippy_default: cargo clippy --workspace --all-targets --target-dir target/clippy -- -D warnings
+   ok (    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.99s)
+== test_default: cargo test --workspace --target-dir target/clippy
+   ok ()
+== clippy_native_only: cargo clippy -p vili --no-default-features --features native --all-targets --target-dir target/cfg-native -- -D warnings
+   ok (    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.66s)
+== test_native_only: cargo test -p vili -p oir -p codegen_native --no-default-features --features vili/native --target-dir target/cfg-native
+   ok ()
+== clippy_difftest_native_only: cargo clippy -p difftest --no-default-features --all-targets --target-dir target/cfg-native -- -D warnings
+   ok (    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.82s)
+== clippy_frontend_only: cargo clippy -p vili -p oir --no-default-features --all-targets --target-dir target/nofeat -- -D warnings
+   ok (    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.63s)
+== test_frontend_only: cargo test -p vili -p oir --no-default-features --target-dir target/nofeat
+   ok ()
+== tree_native_only: bash -c cargo tree -p vili --no-default-features --features native -e normal --prefix none | sort -u; ! cargo tree -p vili --no-default-features --features native -e normal --prefix none | grep -iE "cranelift|regalloc|llvm|gimli|wasmtime"
+   ok (vili v0.0.1 (<repo>/crates/vili))
+== native_only_binary: bash -c cargo build --release -p vili --no-default-features --features native --target-dir target/cfg-native && target/cfg-native/release/vili --backends && target/cfg-native/release/vili build tests/odin/run/070_recursion.odin -o work/native-only-070 && ./work/native-only-070 | head -3 && otool -l work/native-only-070 | grep -c LC_ && ! target/cfg-native/release/vili build tests/odin/run/070_recursion.odin -o work/x --backend cranelift
+   ok (vili: backend 'cranelift' is not available in this build (available: native, native-baseline); use 'check' or 'interp' to run without a backend)
+== build_release: cargo build --release
+   ok (    Finished `release` profile [optimized + debuginfo] target(s) in 6.40s)
+== corpus: ./target/release/difftest corpus
+   ok (== TOTAL: 201 passed, 0 failed)
+== gen: ./target/release/difftest gen 2100 2026
+   ok (== gen (2100 programs, 40 statements each): 2100 passed, 0 failed)
+== abi: ./target/release/difftest abi 400 77
+   ok (   programs where only the official compiler failed checks (official: narrow unsigned return from exported proc "c" not zero-extended; small aggregates on the s)
+== oir: ./target/release/difftest oir 500 99

@@ -1,0 +1,26 @@
+{
+ "bench_n": 1,
+ "output": "1",
+ "sizes": {
+  "official -o:none": {
+   "exe_bytes": 92408,
+   "text_bytes": 31000
+  },
+  "official -o:minimal": {
+   "exe_bytes": 75848,
+   "text_bytes": 21732
+  },
+  "odinc native": {
+   "exe_bytes": 33616,
+   "text_bytes": 140
+  },
+  "odinc native-baseline": {
+   "exe_bytes": 33624,
+   "text_bytes": 168
+  },
+  "odinc cranelift": {
+   "exe_bytes": 33616,
+   "text_bytes": 204
+  }
+ }
+}

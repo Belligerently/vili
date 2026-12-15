@@ -173,8 +173,8 @@ fn mutate(rng: &mut Rng, src: &[u8], other: &[u8]) -> Vec<u8> {
 fn check_one(src: &str) -> Result<bool, String> {
     let r = catch_unwind(AssertUnwindSafe(|| {
         let Ok(ast) = vili::parser::parse_file(src) else { return Ok(false) };
-        let Ok(ck) = vili::check::check(&ast) else { return Ok(false) };
-        let m = vili::lower::lower(&ast, &ck);
+        let Ok(mut ck) = vili::check::check(&ast) else { return Ok(false) };
+        let m = vili::lower::lower(&ast, &mut ck);
         let _ = oir::print::module_str(&m);
         let v = oir::verify::verify(m).map_err(|errs| format!("OIR verification failed: {}", errs[0].msg))?;
         codegen_native::compile(&v, codegen_native::Mode::Fast).map_err(|e| format!("native backend: {e}"))?;
@@ -191,7 +191,7 @@ fn check_one(src: &str) -> Result<bool, String> {
     }
 }
 
-pub fn run(env: &Env, n: usize, seed: u64) -> bool {
+fn seed_inputs(env: &Env, seed: u64) -> Vec<Vec<u8>> {
     let mut seeds: Vec<Vec<u8>> = Vec::new();
     for dir in ["run", "reject", "unsupported", "abi"] {
         let mut files: Vec<PathBuf> = std::fs::read_dir(env.root.join("tests/odin").join(dir))
@@ -205,6 +205,29 @@ pub fn run(env: &Env, n: usize, seed: u64) -> bool {
     for i in 0..20 {
         seeds.push(crate::progen::program(seed.wrapping_add(i), 15).into_bytes());
     }
+    seeds
+}
+
+/// `difftest fuzz-dump N SEED DIR`: write N mutated inputs (deterministic, one stream) to
+/// DIR, for comparing two compiler builds' diagnostics on the same inputs (M3A equivalence).
+pub fn dump(env: &Env, n: usize, seed: u64, dir: &std::path::Path) -> bool {
+    let seeds = seed_inputs(env, seed);
+    std::fs::create_dir_all(dir).unwrap();
+    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 1);
+    for i in 0..n {
+        let a = &seeds[rng.below(seeds.len())];
+        let b = &seeds[rng.below(seeds.len())];
+        let bytes = mutate(&mut rng, a, b);
+        // The compiler reads sources as UTF-8 text, as `run` does.
+        let src = String::from_utf8_lossy(&bytes).into_owned();
+        std::fs::write(dir.join(format!("fz_{seed}_{i:06}.odin")), src).unwrap();
+    }
+    println!("== fuzz-dump: {n} inputs written to {}", dir.display());
+    true
+}
+
+pub fn run(env: &Env, n: usize, seed: u64) -> bool {
+    let seeds = seed_inputs(env, seed);
     let out = env.work.join("fuzz");
     std::fs::create_dir_all(&out).unwrap();
     // Panics are expected to be caught; keep their messages off stderr.

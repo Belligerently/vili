@@ -1,0 +1,43 @@
+{
+ "kind": "call",
+ "size": 1000000,
+ "seed": 1,
+ "backend": "native-baseline",
+ "modules": 1,
+ "funcs": 11753,
+ "blocks": 11753,
+ "oir_insts": 1234516,
+ "gen_ns": 32385250,
+ "verify_ns": 10283625,
+ "first_ns": 93859167,
+ "reps_ns": [
+  89802125,
+  90628375,
+  90476458
+ ],
+ "median_ns": 90476458,
+ "min_ns": 89802125,
+ "cv": 0.004,
+ "ns_per_inst": 73.29,
+ "instructions_median": 1679889053,
+ "instructions_per_inst": 1360.8,
+ "codegen_ns": 81432177,
+ "object_ns": 8700938,
+ "translate_ns": 0,
+ "setup_ns": 0,
+ "alloc_bytes": 94634158,
+ "alloc_calls": 42712,
+ "footprint_peak_before": 57672160,
+ "footprint_peak_after": 105497080,
+ "obj_bytes": 21056584,
+ "text_bytes": 20060972,
+ "process": {
+  "wall_s": 0.42,
+  "user_s": 0.39,
+  "sys_s": 0.02,
+  "max_rss_bytes": 167378944,
+  "peak_footprint_bytes": 165954112,
+  "instructions_retired": 7275358695,
+  "cycles_elapsed": 1400052367
+ }
+}

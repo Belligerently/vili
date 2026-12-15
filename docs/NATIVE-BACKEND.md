@@ -43,7 +43,8 @@ Verified OIR ──► for each function, in module order:
 
 ## 2. Supported OIR
 
-Every OIR construct of the M1 subset is implemented. Nothing in OIR is rejected.
+Every OIR construct is implemented, including the M3B memory operations (semantics in
+`docs/OIR-MEMORY.md`). Nothing in OIR is rejected.
 
 | OIR | Lowering (fast mode) |
 |---|---|
@@ -60,6 +61,13 @@ Every OIR construct of the M1 subset is implemented. Nothing in OIR is rejected.
 | `Fcmp` | `fcmp` + `cset`. `Ne` is true for unordered, the other predicates are ordered (`mi`/`ls`/`gt`/`ge` chosen so NaN gives false). Fused into the branch when possible. |
 | `Cast` | `sxtb`/`sxth`/`sxtw`, `uxtb`/`uxth`/`mov w`, truncation (free: upper bits unspecified), `fcvt`, `scvtf`/`ucvtf`, `fcvtzs`/`fcvtzu`. The `fcvtz*` instructions saturate, and NaN gives 0; the OIR saturation width (32 or 64 bits) selects the register size. |
 | `Call` / `CallExtern` | `bl` with a BRANCH26 relocation; arguments per §4. Variadic extern calls follow Apple's variadic convention. |
+| `SlotAddr` (M3B) | In Fast mode, no instruction: the value is the rematerialized location sp + offset, folded into sp-relative loads and stores (scaled `imm12` or signed `imm9`). It is computed with `add xd, sp, #off` only when it must live in a register (Baseline mode, or as a local's home). |
+| `StaticAddr` (M3B) | `adrp` + `add` (PAGE21/PAGEOFF12); statics are always in `__data`. |
+| `PtrAdd` (M3B) | A constant index folds into the offset; sp + constant stays a rematerialized address. Otherwise `add` with `lsl #log2(scale)` for power-of-two scales, or `mov` + `madd`, then the offset. |
+| `Load` / `Store` (M3B) | `ldr`/`str` at the type's width, sp-relative when the address is a rematerialized slot address, else base register + offset. A store materializes its value *before* computing the address (both may use x16; see §10). |
+| `MemCopy` / `MemZero` (M3B) | Up to 128 bytes: unrolled loads and stores. Larger: an inline loop moving 16 bytes per iteration with post-indexed `ldp`/`stp` (a pair of SIMD registers, or `xzr` pairs for zeroing), then the tail unrolled. No library call. |
+| `BoundsCheck` / `SliceCheck` (M3B) | `cmp` then `b.hs` (index) or two `b.hi` (slice: lo ≤ hi ≤ len), unsigned, to the shared `brk #1`. |
+| `CallResult`, `RetN`, `sret` (M3B) | Results after the first come in the registers `abi.rs` assigns (x1–x7, v1–v7). Values defined by a multi-result call or by `CallResult` get no ABI register hints, so an unread result is never overwritten (see §10). An `sret` pointer goes in x8. |
 | `Jump` / `Br` / `Ret` / `Unreachable` | `b` (omitted when the target is the next block). `Br` becomes a fused compare + `b.cond`, or a test of the condition value + `b.cond`; the side that falls through to the next block needs no branch. `Ret` moves the value to x0/v0 and branches to the shared epilogue. `Unreachable` becomes `brk #1`. |
 
 ## 3. Instruction encoder (`enc.rs`)
@@ -227,4 +235,18 @@ None of this is implemented in M2.
 - **Frame size:** frames of 16 MiB or more are rejected explicitly.
 - **Debug information:** no DWARF line tables or variables (out of scope for M2). Unwinding works through compact unwind and frame records.
 - **Code quality:** no instruction scheduling and no cross-block value forwarding (values pass between blocks only through locals). Leaf functions still build a frame record, which simplifies unwinding at the cost of two instructions.
-- **Scope:** only the M1 subset is covered: scalars, no aggregates, no SIMD, no TLS, no atomics.
+- **Scope:** the M3B subset: scalars and memory operations (aggregates are lowered to
+  memory by the frontend). No SIMD, no TLS, no atomics.
+- **Code size:** on aggregate-heavy code, Baseline mode emits about 2.6× the text of Fast
+  mode (it has no constant folding into addressing modes). Measurements are in the M3
+  report.
+
+## 10. Defects fixed in M3B
+
+- **Float store clobbered its base (latent since M2).** `Store` computed the address into
+  x16 and then materialized a float constant through x16. It only became reachable when
+  M3B introduced stores of float constants into memory. Regression test:
+  `tests/odin/run/321_m3b_packed_float_store.odin`.
+- **Multi-result calls.** The first result was hinted to an argument register that still
+  held the unread second result. Values defined by multi-result calls no longer take
+  register hints. Covered by `difftest oirmem` seeds.

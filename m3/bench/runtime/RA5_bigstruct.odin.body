@@ -1,0 +1,52 @@
+// BENCH_N: 8000000
+// Large structs (> 16 bytes: indirect arguments, sret results), defer, unions and enums.
+State :: struct {
+	regs:  [16]i64,
+	pc:    i64,
+	flags: bit_set[Flag; u8],
+}
+Flag :: enum u8 { Zero, Neg, Carry }
+Op :: union { Add, Jmp }
+Add :: struct { dst, a, b: u8 }
+Jmp :: struct { target: i64, if_zero: bool }
+
+steps: i64
+
+exec :: proc(s: State, op: Op) -> State {
+	defer steps += 1
+	r := s
+	r.pc += 1
+	switch o in op {
+	case Add:
+		v := r.regs[o.a] + r.regs[o.b]
+		r.regs[o.dst] = v
+		r.flags = {}
+		if v == 0 { r.flags += {.Zero} }
+		if v < 0 { r.flags += {.Neg} }
+	case Jmp:
+		if !o.if_zero || .Zero in r.flags { r.pc = o.target }
+	}
+	return r
+}
+
+main :: proc() {
+	n := bench_n()
+	prog: [8]Op
+	prog[0] = Add{1, 1, 2}
+	prog[1] = Add{2, 2, 3}
+	prog[2] = Add{3, 3, 4}
+	prog[3] = Add{4, 4, 1}
+	prog[4] = Add{5, 0, 0}
+	prog[5] = Jmp{7, true}
+	prog[6] = Add{6, 6, 1}
+	prog[7] = Jmp{0, false}
+	s: State
+	for i in 0 ..< 16 { s.regs[i] = i64(i * 3 - 7) }
+	for _ in 0 ..< n {
+		s = exec(s, prog[s.pc % 8])
+		s.regs[1] &= 0xffffff
+	}
+	sum: i64 = 0
+	for v in s.regs { sum = sum * 31 + v }
+	printf("%lld %lld %d %lld\n", sum, s.pc, i32(transmute(u8)s.flags), steps)
+}

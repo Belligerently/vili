@@ -14,6 +14,11 @@ pub type Bits = u64;
 pub enum TrapKind {
     DivisionByZero,
     Unreachable,
+    /// `BoundsCheck`/`SliceCheck` failed.
+    Bounds,
+    /// An access that is not valid (docs/OIR-MEMORY.md); the text names the kind.
+    /// Natively such an access may fault, or may silently read or write other memory.
+    InvalidAccess(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,26 +43,267 @@ pub trait Host {
     fn call_extern(&mut self, name: &str, args: &[(Ty, Bits)], fixed: usize, mem: &Memory<'_>) -> Result<Option<Bits>, Stop>;
 }
 
-/// Read-only view of the program's static data for hosts (C strings).
-pub struct Memory<'m> {
-    module: &'m Module,
-}
+/// Read-only view of the program's memory for hosts (C strings, byte buffers).
+/// An object's bytes, its initialization map (slots only) and the offset into it.
+type View<'a> = (&'a [u8], Option<&'a [u8]>, usize);
 
-const DATA_BASE_SHIFT: u32 = 32;
-
-pub fn data_ptr(d: DataId, offset: u32) -> Bits {
-    ((d.0 as u64 + 1) << DATA_BASE_SHIFT) | offset as u64
+pub struct Memory<'a> {
+    heap: &'a Heap<'a>,
 }
 
 impl Memory<'_> {
-    /// Bytes of the NUL-terminated string at `ptr` (without the terminator).
+    /// Bytes of the NUL-terminated string at `ptr` (without the terminator), if the
+    /// string lies within one object and is initialized.
     pub fn read_cstr(&self, ptr: Bits) -> Option<Vec<u8>> {
-        let d = (ptr >> DATA_BASE_SHIFT).checked_sub(1)? as usize;
-        let off = (ptr & 0xffff_ffff) as usize;
-        let bytes = &self.module.data.get(d)?.bytes;
+        let (bytes, init, off) = self.heap.view(ptr)?;
         let rest = bytes.get(off..)?;
         let end = rest.iter().position(|&b| b == 0)?;
+        if let Some(init) = init
+            && init[off..=off + end].contains(&0)
+        {
+            return None;
+        }
         Some(rest[..end].to_vec())
+    }
+
+    /// `n` initialized bytes at `ptr`, all within one object.
+    pub fn read_bytes(&self, ptr: Bits, n: usize) -> Option<Vec<u8>> {
+        let (bytes, init, off) = self.heap.view(ptr)?;
+        let r = bytes.get(off..off.checked_add(n)?)?;
+        if let Some(init) = init
+            && init[off..off + n].contains(&0)
+        {
+            return None;
+        }
+        Some(r.to_vec())
+    }
+}
+
+// ---- memory model (docs/OIR-MEMORY.md, "Interpreter model")
+//
+// A pointer is `(object + 1) << 32 | (offset + 2^31) mod 2^32`. Object numbers:
+// data `d` is `d`, static `s` is `ndata + s`, stack slots get fresh numbers from
+// `ndata + nstatics` upwards (never reused). Function addresses use the reserved
+// object field `u32::MAX` with the function index as the offset field. Offsets more
+// than 2^31 bytes outside an object are not tracked (they alias another object number).
+
+const OFF_BIAS: u64 = 1 << 31;
+const FUNC_OBJ: u64 = u32::MAX as u64;
+
+fn enc(obj: u32, off: i64) -> Bits {
+    ((obj as u64 + 1) << 32) | ((off as u64).wrapping_add(OFF_BIAS) & 0xffff_ffff)
+}
+
+pub fn data_ptr(d: DataId, offset: u32) -> Bits {
+    enc(d.0, offset as i64)
+}
+
+pub fn func_ptr(f: FuncId) -> Bits {
+    (FUNC_OBJ << 32) | f.0 as u64
+}
+
+/// A live stack slot object. `init[i]` is 1 once byte `i` has been written.
+struct SlotObj {
+    id: u32,
+    bytes: Vec<u8>,
+    init: Vec<u8>,
+}
+
+/// All memory objects of a running program.
+pub struct Heap<'m> {
+    module: &'m Module,
+    statics: Vec<Vec<u8>>,
+    nfixed: u32,
+    next_id: u32,
+    /// Live slot objects, sorted by id (they are created and destroyed in stack order).
+    slots: Vec<SlotObj>,
+    spare: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+enum Place {
+    Data(usize),
+    Static(usize),
+    Slot(usize),
+}
+
+fn bad(what: String) -> Stop {
+    Stop::Trap(TrapKind::InvalidAccess(what))
+}
+
+impl<'m> Heap<'m> {
+    fn new(module: &'m Module) -> Self {
+        let ndata = module.data.len() as u32;
+        let statics = module
+            .statics
+            .iter()
+            .map(|st| {
+                let mut b = st.init.clone();
+                b.resize(st.size as usize, 0);
+                for &(off, t) in &st.relocs {
+                    let v = match t {
+                        AddrOf::Data(d, a) => data_ptr(d, a),
+                        AddrOf::Static(x, a) => enc(ndata + x.0, a as i64),
+                        AddrOf::Func(f) => func_ptr(f),
+                    };
+                    b[off as usize..off as usize + 8].copy_from_slice(&v.to_le_bytes());
+                }
+                b
+            })
+            .collect();
+        let nfixed = ndata + module.statics.len() as u32;
+        Heap { module, statics, nfixed, next_id: nfixed, slots: Vec::new(), spare: Vec::new() }
+    }
+
+    /// Create the slot objects of one activation; returns the first object number.
+    fn push_frame(&mut self, slots: &[Slot]) -> Result<u32, Stop> {
+        let base = self.next_id;
+        if (base as u64) + slots.len() as u64 >= FUNC_OBJ - 1 {
+            return Err(Stop::Error("too many stack slot objects for the interpreter".into()));
+        }
+        for (i, sl) in slots.iter().enumerate() {
+            let (mut bytes, mut init) = self.spare.pop().unwrap_or_default();
+            bytes.clear();
+            bytes.resize(sl.size as usize, 0);
+            init.clear();
+            init.resize(sl.size as usize, 0);
+            self.slots.push(SlotObj { id: base + i as u32, bytes, init });
+        }
+        self.next_id = base + slots.len() as u32;
+        Ok(base)
+    }
+
+    fn pop_frame(&mut self, n: usize) {
+        for _ in 0..n {
+            if let Some(o) = self.slots.pop()
+                && self.spare.len() < 64
+            {
+                self.spare.push((o.bytes, o.init));
+            }
+        }
+    }
+
+    /// Find the object of `ptr`: (place, offset).
+    fn locate(&self, ptr: Bits) -> Result<(Place, i64), String> {
+        let obj = ptr >> 32;
+        if obj == 0 {
+            return Err(if ptr == 0 { "null pointer".into() } else { format!("foreign pointer {ptr:#x}") });
+        }
+        if obj == FUNC_OBJ {
+            return Err("access through a function address".into());
+        }
+        let id = (obj - 1) as u32;
+        let off = (ptr & 0xffff_ffff) as i64 - OFF_BIAS as i64;
+        let ndata = self.module.data.len() as u32;
+        if id < ndata {
+            return Ok((Place::Data(id as usize), off));
+        }
+        if id < self.nfixed {
+            return Ok((Place::Static((id - ndata) as usize), off));
+        }
+        match self.slots.binary_search_by_key(&id, |o| o.id) {
+            Ok(i) => Ok((Place::Slot(i), off)),
+            Err(_) if id < self.next_id => Err("stack slot used after its function returned".into()),
+            Err(_) => Err(format!("foreign pointer {ptr:#x}")),
+        }
+    }
+
+    fn size(&self, p: &Place) -> usize {
+        match *p {
+            Place::Data(d) => self.module.data[d].bytes.len(),
+            Place::Static(s) => self.statics[s].len(),
+            Place::Slot(i) => self.slots[i].bytes.len(),
+        }
+    }
+
+    fn range(&self, what: &str, ptr: Bits, n: usize, write: bool) -> Result<(Place, usize), Stop> {
+        let (p, off) = self.locate(ptr).map_err(|e| bad(format!("{what}: {e}")))?;
+        let size = self.size(&p);
+        if off < 0 || off as u64 + n as u64 > size as u64 {
+            return Err(bad(format!("{what}: out of bounds ({n} bytes at offset {off} of a {size}-byte object)")));
+        }
+        if write && matches!(p, Place::Data(_)) {
+            return Err(bad(format!("{what}: write to read-only data")));
+        }
+        Ok((p, off as usize))
+    }
+
+    /// Bytes, initialization map (slots only) and offset of the object `ptr` points into.
+    fn view(&self, ptr: Bits) -> Option<View<'_>> {
+        let (p, off) = self.locate(ptr).ok()?;
+        if off < 0 {
+            return None;
+        }
+        let off = off as usize;
+        Some(match p {
+            Place::Data(d) => (&self.module.data[d].bytes[..], None, off),
+            Place::Static(s) => (&self.statics[s][..], None, off),
+            Place::Slot(i) => (&self.slots[i].bytes[..], Some(&self.slots[i].init[..]), off),
+        })
+    }
+
+    fn read(&self, what: &str, ptr: Bits, n: usize) -> Result<(Vec<u8>, Vec<u8>), Stop> {
+        let (p, off) = self.range(what, ptr, n, false)?;
+        Ok(match p {
+            Place::Data(d) => (self.module.data[d].bytes[off..off + n].to_vec(), vec![1; n]),
+            Place::Static(s) => (self.statics[s][off..off + n].to_vec(), vec![1; n]),
+            Place::Slot(i) => (self.slots[i].bytes[off..off + n].to_vec(), self.slots[i].init[off..off + n].to_vec()),
+        })
+    }
+
+    fn write(&mut self, what: &str, ptr: Bits, bytes: &[u8], init: Option<&[u8]>) -> Result<(), Stop> {
+        let n = bytes.len();
+        let (p, off) = self.range(what, ptr, n, true)?;
+        match p {
+            Place::Data(_) => unreachable!(),
+            Place::Static(s) => self.statics[s][off..off + n].copy_from_slice(bytes),
+            Place::Slot(i) => {
+                let o = &mut self.slots[i];
+                o.bytes[off..off + n].copy_from_slice(bytes);
+                match init {
+                    Some(m) => o.init[off..off + n].copy_from_slice(m),
+                    None => o.init[off..off + n].fill(1),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn load(&self, ty: Ty, addr: Bits) -> Result<Bits, Stop> {
+        let n = ty.bytes() as usize;
+        let (b, init) = self.read("load", addr, n)?;
+        if init.contains(&0) {
+            return Err(bad(format!("load: read of uninitialized memory ({n} bytes at {addr:#x})")));
+        }
+        let mut buf = [0u8; 8];
+        buf[..n].copy_from_slice(&b);
+        Ok(u64::from_le_bytes(buf))
+    }
+
+    pub fn store(&mut self, ty: Ty, addr: Bits, v: Bits) -> Result<(), Stop> {
+        let n = ty.bytes() as usize;
+        self.write("store", addr, &v.to_le_bytes()[..n], None)
+    }
+
+    pub fn copy(&mut self, dst: Bits, src: Bits, n: usize) -> Result<(), Stop> {
+        if n == 0 {
+            return Ok(());
+        }
+        let (b, init) = self.read("mem.copy source", src, n)?;
+        // Identical or disjoint ranges only (same object number and overlapping offsets).
+        if dst != src && dst >> 32 == src >> 32 {
+            let (d, s) = ((dst & 0xffff_ffff) as i64, (src & 0xffff_ffff) as i64);
+            if (d - s).unsigned_abs() < n as u64 {
+                return Err(bad("mem.copy: partially overlapping ranges".into()));
+            }
+        }
+        self.write("mem.copy destination", dst, &b, Some(&init))
+    }
+
+    pub fn zero(&mut self, dst: Bits, n: usize) -> Result<(), Stop> {
+        if n == 0 {
+            return Ok(());
+        }
+        self.write("mem.zero", dst, &vec![0; n], None)
     }
 }
 
@@ -218,6 +464,7 @@ pub fn eval_cast(op: CastOp, from: Ty, to: Ty, a: Bits) -> Bits {
         CastOp::FToUInt if from == Ty::F32 && to.bits() <= 32 => (fval() as u32) as u64 & mask(to),
         CastOp::FToSInt => (fval() as i64) as u64 & mask(to),
         CastOp::FToUInt => (fval() as u64) & mask(to),
+        CastOp::PtrToInt | CastOp::IntToPtr => a,
     }
 }
 
@@ -235,7 +482,10 @@ pub struct Interpreter<'m, H: Host> {
     module: &'m Module,
     host: H,
     globals: Vec<Bits>,
+    heap: Heap<'m>,
     depth: usize,
+    /// Further results (`Sig::rets`) of the most recent return, read by `CallResult`.
+    extra: Vec<Bits>,
     /// Number of OIR instructions executed (a deterministic work counter).
     pub steps: u64,
 }
@@ -244,7 +494,7 @@ impl<'m, H: Host> Interpreter<'m, H> {
     pub fn new(module: &'m crate::verify::Verified, host: H) -> Self {
         let module: &'m Module = module;
         let globals = module.globals.iter().map(|g| g.init).collect();
-        Interpreter { module, host, globals, depth: 0, steps: 0 }
+        Interpreter { module, host, globals, heap: Heap::new(module), depth: 0, extra: Vec::new(), steps: 0 }
     }
 
     pub fn host_mut(&mut self) -> &mut H {
@@ -269,12 +519,24 @@ impl<'m, H: Host> Interpreter<'m, H> {
             return Err(Stop::Error(format!("call depth exceeds the interpreter's limit of {MAX_DEPTH}")));
         }
         self.depth += 1;
-        let r = self.exec(fid, args);
+        let slots = &self.module.funcs[fid.index()].slots;
+        let r = if slots.is_empty() {
+            self.exec(fid, args, 0)
+        } else {
+            match self.heap.push_frame(slots) {
+                Ok(base) => {
+                    let r = self.exec(fid, args, base);
+                    self.heap.pop_frame(slots.len());
+                    r
+                }
+                Err(e) => Err(e),
+            }
+        };
         self.depth -= 1;
         r
     }
 
-    fn exec(&mut self, fid: FuncId, args: &[Bits]) -> Result<Option<Bits>, Stop> {
+    fn exec(&mut self, fid: FuncId, args: &[Bits], slot_base: u32) -> Result<Option<Bits>, Stop> {
         let m = self.module;
         let f = &m.funcs[fid.index()];
         let mut locals = vec![0u64; f.locals.len()];
@@ -283,7 +545,7 @@ impl<'m, H: Host> Interpreter<'m, H> {
         let mut bb = BlockId(0);
         loop {
             let block = &f.blocks[bb.index()];
-            for inst in &block.insts {
+            for inst in f.insts_of(block) {
                 self.steps += 1;
                 let r: Option<Bits> = match &inst.kind {
                     InstKind::Iconst { imm, .. } => Some(*imm),
@@ -305,16 +567,55 @@ impl<'m, H: Host> Interpreter<'m, H> {
                     InstKind::Fcmp { cc, ty, a, b } => Some(eval_fcmp(*cc, *ty, vals[a.index()], vals[b.index()]) as u64),
                     InstKind::Cast { op, from, to, a } => Some(eval_cast(*op, *from, *to, vals[a.index()])),
                     InstKind::Call { func, args } => {
-                        let a: Vec<Bits> = args.iter().map(|v| vals[v.index()]).collect();
+                        let a: Vec<Bits> = f.args(*args).iter().map(|v| vals[v.index()]).collect();
                         self.call(*func, &a)?
                     }
                     InstKind::CallExtern { ext, args, fixed } => {
                         let e = &m.externs[ext.index()];
-                        let a: Vec<(Ty, Bits)> = args.iter().map(|v| (f.value_types[v.index()], vals[v.index()])).collect();
-                        let mem = Memory { module: m };
-                        let r = self.host.call_extern(&e.name, &a, *fixed, &mem)?;
+                        let a: Vec<(Ty, Bits)> = f.args(*args).iter().map(|v| (f.value_types[v.index()], vals[v.index()])).collect();
+                        let mem = Memory { heap: &self.heap };
+                        if !e.sig.rets.is_empty() {
+                            return Err(Stop::Error(format!(
+                                "the interpreter cannot call `{}`: foreign functions with several results are not modelled",
+                                e.name
+                            )));
+                        }
+                        let r = self.host.call_extern(&e.name, &a, *fixed as usize, &mem)?;
                         // Narrow C results are only defined in their low bits.
                         r.map(|bits| bits & e.sig.ret.map(|p| mask(p.ty)).unwrap_or(u64::MAX))
+                    }
+                    InstKind::CallResult { idx } => Some(self.extra[*idx as usize - 1]),
+                    InstKind::SlotAddr(sl) => Some(enc(slot_base + sl.0, 0)),
+                    InstKind::StaticAddr(st) => Some(enc(m.data.len() as u32 + st.0, 0)),
+                    InstKind::PtrAdd { ptr, idx, scale, off } => {
+                        let i = idx.map_or(0, |i| vals[i.index()]);
+                        Some(vals[ptr.index()].wrapping_add(i.wrapping_mul(*scale as u64)).wrapping_add(*off as i64 as u64))
+                    }
+                    InstKind::Load { ty, ptr, off } => Some(self.heap.load(*ty, vals[ptr.index()].wrapping_add(*off as i64 as u64))?),
+                    InstKind::Store { ty, ptr, off, val } => {
+                        self.heap.store(*ty, vals[ptr.index()].wrapping_add(*off as i64 as u64), vals[val.index()] & mask(*ty))?;
+                        None
+                    }
+                    InstKind::MemCopy { dst, src, size } => {
+                        self.heap.copy(vals[dst.index()], vals[src.index()], *size as usize)?;
+                        None
+                    }
+                    InstKind::MemZero { dst, size } => {
+                        self.heap.zero(vals[dst.index()], *size as usize)?;
+                        None
+                    }
+                    InstKind::BoundsCheck { idx, len } => {
+                        if vals[idx.index()] >= vals[len.index()] {
+                            return Err(Stop::Trap(TrapKind::Bounds));
+                        }
+                        None
+                    }
+                    InstKind::SliceCheck { lo, hi, len } => {
+                        let (lo, hi, len) = (vals[lo.index()], vals[hi.index()], vals[len.index()]);
+                        if lo > hi || hi > len {
+                            return Err(Stop::Trap(TrapKind::Bounds));
+                        }
+                        None
                     }
                 };
                 if let (Some(dst), Some(v)) = (inst.result, r) {
@@ -325,6 +626,12 @@ impl<'m, H: Host> Interpreter<'m, H> {
                 Term::Jump(t) => bb = *t,
                 Term::Br { cond, then_, else_ } => bb = if vals[cond.index()] != 0 { *then_ } else { *else_ },
                 Term::Ret(v) => return Ok(v.map(|v| vals[v.index()])),
+                Term::RetN(a) => {
+                    let r = f.args(*a);
+                    self.extra.clear();
+                    self.extra.extend(r[1..].iter().map(|v| vals[v.index()]));
+                    return Ok(Some(vals[r[0].index()]));
+                }
                 Term::Unreachable => return Err(Stop::Trap(TrapKind::Unreachable)),
             }
         }
@@ -344,7 +651,7 @@ mod tests {
 
     /// `f(n) = n == 0 ? 0 : 1 + f(n - 1)` called as `f(depth)`.
     fn recursion_module(depth: u64) -> crate::verify::Verified {
-        let sig = Sig { params: vec![AbiParam::new(Ty::I64)], ret: Some(AbiParam::new(Ty::I64)), cc: CallConv::C };
+        let sig = Sig::simple(vec![AbiParam::new(Ty::I64)], Some(AbiParam::new(Ty::I64)), CallConv::C);
         let mut b = FuncBuilder::new("f".into(), sig.clone(), Linkage::Local);
         let n = b.ins(InstKind::LocalGet(LocalId(0)), Ty::I64);
         let zero = b.ins(InstKind::Iconst { ty: Ty::I64, imm: 0 }, Ty::I64);
@@ -358,16 +665,16 @@ mod tests {
         let n = b.ins(InstKind::LocalGet(LocalId(0)), Ty::I64);
         let one = b.ins(InstKind::Iconst { ty: Ty::I64, imm: 1 }, Ty::I64);
         let m = b.ins(InstKind::Bin { op: BinOp::Sub, ty: Ty::I64, a: n, b: one }, Ty::I64);
-        let r = b.call(InstKind::Call { func: FuncId(0), args: vec![m] }, Some(Ty::I64)).unwrap();
+        let r = b.call_func(FuncId(0), &[m], Some(Ty::I64)).unwrap();
         let s = b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: r, b: one }, Ty::I64);
         b.terminate(Term::Ret(Some(s)));
         let f = b.finish();
-        let mut main = FuncBuilder::new("main".into(), Sig { params: vec![], ret: Some(AbiParam::new(Ty::I32)), cc: CallConv::C }, Linkage::Export);
+        let mut main = FuncBuilder::new("main".into(), Sig::simple(vec![], Some(AbiParam::new(Ty::I32)), CallConv::C), Linkage::Export);
         let d = main.ins(InstKind::Iconst { ty: Ty::I64, imm: depth }, Ty::I64);
-        let r = main.call(InstKind::Call { func: FuncId(0), args: vec![d] }, Some(Ty::I64)).unwrap();
+        let r = main.call_func(FuncId(0), &[d], Some(Ty::I64)).unwrap();
         let r = main.ins(InstKind::Cast { op: CastOp::Trunc, from: Ty::I64, to: Ty::I32, a: r }, Ty::I32);
         main.terminate(Term::Ret(Some(r)));
-        let m = Module { name: "rec".into(), funcs: vec![f, main.finish()], externs: vec![], globals: vec![], data: vec![] };
+        let m = Module { name: "rec".into(), funcs: vec![f, main.finish()], externs: vec![], globals: vec![], data: vec![], statics: vec![] };
         crate::verify::verify(m).unwrap()
     }
 

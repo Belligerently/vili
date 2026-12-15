@@ -23,7 +23,7 @@ use oir::{
     UnOp, ValueId,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
 pub const KINDS: &[&str] = &["small", "large", "branch", "arith", "float", "call", "pressure"];
@@ -36,12 +36,50 @@ pub struct Counting;
 static COUNTING: AtomicBool = AtomicBool::new(false);
 static BYTES: AtomicU64 = AtomicU64::new(0);
 static CALLS: AtomicU64 = AtomicU64::new(0);
+/// Live heap bytes allocated minus freed while counting (may go negative when memory
+/// allocated earlier is freed), and the highest value reached since `reset_live`.
+static LIVE: AtomicI64 = AtomicI64::new(0);
+static PEAK: AtomicI64 = AtomicI64::new(0);
 
 fn count(n: usize) {
     if COUNTING.load(Relaxed) {
         BYTES.fetch_add(n as u64, Relaxed);
         CALLS.fetch_add(1, Relaxed);
+        let live = LIVE.fetch_add(n as i64, Relaxed) + n as i64;
+        PEAK.fetch_max(live, Relaxed);
     }
+}
+
+fn uncount(n: usize) {
+    if COUNTING.load(Relaxed) {
+        LIVE.fetch_sub(n as i64, Relaxed);
+    }
+}
+
+/// Allocation counters for in-process measurements (`difftest frontend`).
+#[derive(Clone, Copy, Default, Debug)]
+pub struct AllocStats {
+    pub bytes: u64,
+    pub calls: u64,
+    /// Net live bytes at the end, relative to the start.
+    pub live: i64,
+    /// Highest net live bytes reached, relative to the start.
+    pub peak: i64,
+}
+
+/// Start counting from zero.
+pub fn counting_start() {
+    BYTES.store(0, Relaxed);
+    CALLS.store(0, Relaxed);
+    LIVE.store(0, Relaxed);
+    PEAK.store(0, Relaxed);
+    COUNTING.store(true, Relaxed);
+}
+
+/// Stop counting and return the counters accumulated since `counting_start`.
+pub fn counting_stop() -> AllocStats {
+    COUNTING.store(false, Relaxed);
+    AllocStats { bytes: BYTES.load(Relaxed), calls: CALLS.load(Relaxed), live: LIVE.load(Relaxed), peak: PEAK.load(Relaxed) }
 }
 
 // SAFETY: every method forwards its arguments unchanged to `System`, which upholds the
@@ -60,10 +98,12 @@ unsafe impl GlobalAlloc for Counting {
         unsafe { System.alloc_zeroed(l) }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        uncount(l.size());
         // SAFETY: forwarded unchanged.
         unsafe { System.dealloc(p, l) }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+        uncount(l.size());
         count(n);
         // SAFETY: forwarded unchanged.
         unsafe { System.realloc(p, l, n) }
@@ -92,7 +132,7 @@ impl W {
         if cc == CallConv::Odin {
             params.push(AbiParam::new(Ty::Ptr));
         }
-        W { b: FuncBuilder::new(name, Sig { params, ret: Some(AbiParam::new(ret)), cc }, linkage) }
+        W { b: FuncBuilder::new(name, Sig::simple(params, Some(AbiParam::new(ret)), cc), linkage) }
     }
     fn ic(&mut self, t: Ty, v: u64) -> ValueId {
         self.b.ins(InstKind::Iconst { ty: t, imm: tr(t, v) }, t)
@@ -468,7 +508,7 @@ fn gen_call_caller(name: String, rng: &mut Rng, m: &Module, leaves: &[u32]) -> o
         let sig = m.funcs[callee as usize].sig.clone();
         let seed = live[rng.below(live.len() as u64) as usize];
         let args = args_for(&mut w, rng, &sig, seed);
-        let r = w.b.call(InstKind::Call { func: FuncId(callee), args }, Some(Ty::I64)).unwrap();
+        let r = w.b.call_func(FuncId(callee), &args, Some(Ty::I64)).unwrap();
         live.push(r);
     }
     let mut acc = live[0];
@@ -498,7 +538,7 @@ fn gen_pressure(name: String, rng: &mut Rng, helper: Option<u32>) -> oir::Func {
     }
     if let Some(h) = helper {
         let z = w.ic(Ty::Ptr, 0);
-        let r = w.b.call(InstKind::Call { func: FuncId(h), args: vec![iv[39], iv[20], z] }, Some(Ty::I64)).unwrap();
+        let r = w.b.call_func(FuncId(h), &[iv[39], iv[20], z], Some(Ty::I64)).unwrap();
         iv.push(r);
     }
     let mut s = *iv.last().unwrap();
@@ -659,7 +699,7 @@ pub fn generate(kind: &str, size: usize, seed: u64) -> Result<Module, String> {
         for &f in chunk {
             let sig = m.funcs[f as usize].sig.clone();
             let args = args_for(&mut w, &mut rng, &sig, acc);
-            let r = w.b.call(InstKind::Call { func: FuncId(f), args }, Some(Ty::I64)).unwrap();
+            let r = w.b.call_func(FuncId(f), &args, Some(Ty::I64)).unwrap();
             let k31 = w.ic(Ty::I64, 31);
             let t = w.bin(BinOp::Mul, Ty::I64, acc, k31);
             acc = w.bin(BinOp::Xor, Ty::I64, t, r);
@@ -672,9 +712,9 @@ pub fn generate(kind: &str, size: usize, seed: u64) -> Result<Module, String> {
     let mut acc = w.ic(Ty::I64, seed);
     for (k, &d) in drivers.iter().enumerate() {
         let z = w.ic(Ty::Ptr, 0);
-        let r = w.b.call(InstKind::Call { func: FuncId(d), args: vec![acc, z] }, Some(Ty::I64)).unwrap();
+        let r = w.b.call_func(FuncId(d), &[acc, z], Some(Ty::I64)).unwrap();
         let tag = w.ic(Ty::I64, k as u64);
-        w.b.call(InstKind::CallExtern { ext: oir::ExternId(0), args: vec![tag, r], fixed: 2 }, None);
+        w.b.call_extern(oir::ExternId(0), &[tag, r], 2, None);
         acc = r;
     }
     let z = w.ic(Ty::I32, 0);
@@ -688,8 +728,8 @@ fn modules(env: &Env, kind: &str, size: usize, seed: u64) -> Result<Vec<Module>,
     let lower = |path: &std::path::Path| -> Result<Option<Module>, String> {
         let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let Ok(ast) = vili::parser::parse_file(&src) else { return Ok(None) };
-        let Ok(ck) = vili::check::check(&ast) else { return Ok(None) };
-        Ok(Some(vili::lower::lower(&ast, &ck)))
+        let Ok(mut ck) = vili::check::check(&ast) else { return Ok(None) };
+        Ok(Some(vili::lower::lower(&ast, &mut ck)))
     };
     if let Some(path) = kind.strip_prefix("odin:") {
         return Ok(vec![lower(std::path::Path::new(path))?.ok_or_else(|| format!("{path}: rejected by the vili frontend"))?]);
@@ -734,7 +774,7 @@ fn text_size(obj: &[u8]) -> Option<u64> {
     None
 }
 
-fn median(v: &mut [u64]) -> u64 {
+pub fn median(v: &mut [u64]) -> u64 {
     v.sort_unstable();
     if v.is_empty() { 0 } else { v[v.len() / 2] }
 }

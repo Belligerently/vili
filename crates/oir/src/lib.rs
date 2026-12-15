@@ -42,6 +42,9 @@ impl Ty {
             Ty::I64 | Ty::F64 | Ty::Ptr => 64,
         }
     }
+    pub fn bytes(self) -> u32 {
+        self.bits() / 8
+    }
     pub fn is_int(self) -> bool {
         matches!(self, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64)
     }
@@ -85,11 +88,14 @@ id_type!(FuncId, "f");
 id_type!(ExternId, "x");
 id_type!(GlobalId, "g");
 id_type!(DataId, "d");
+id_type!(SlotId, "s");
+id_type!(StaticId, "st");
 
 /// Calling convention. `Odin` functions take an implicit trailing `context` pointer
 /// parameter which is explicit in OIR (always the last parameter, type `Ptr`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum CallConv {
+    #[default]
     Odin,
     C,
 }
@@ -115,11 +121,33 @@ impl AbiParam {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// A machine-level signature. Aggregates never appear here: the frontend's ABI lowering
+/// (darwin arm64 AAPCS64, `vili::abi`) has already split them into scalar parts, inserted
+/// filler parameters where the AAPCS assigns no register to a part, and chosen indirect
+/// passing; backends assign `params` in order with the plain scalar rules.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Sig {
     pub params: Vec<AbiParam>,
+    /// The first result (x0 or v0).
     pub ret: Option<AbiParam>,
+    /// Further results, returned in the next registers of their class (x1.., v1..; at most
+    /// 7 more of each). Requires `ret`. Read at a call site with `CallResult`, returned with
+    /// `Term::RetN`.
+    pub rets: Vec<AbiParam>,
+    /// `params[0]` (a `Ptr`) is the indirect result address, passed in x8 instead of x0.
+    pub sret: bool,
     pub cc: CallConv,
+}
+
+impl Sig {
+    /// A signature with at most one result and no indirect result.
+    pub fn simple(params: Vec<AbiParam>, ret: Option<AbiParam>, cc: CallConv) -> Sig {
+        Sig { params, ret, rets: Vec::new(), sret: false, cc }
+    }
+    /// All results in order (`ret` then `rets`).
+    pub fn results(&self) -> impl Iterator<Item = &AbiParam> {
+        self.ret.iter().chain(self.rets.iter())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -233,6 +261,9 @@ pub enum CastOp {
     FDemote,
     SIntToF,
     UIntToF,
+    /// `Ptr` → `I64` and back, bit-preserving (provenance is kept; see docs/OIR-MEMORY.md).
+    PtrToInt,
+    IntToPtr,
     /// Saturate (NaN → 0), then truncate to the target width. The saturation width is
     /// 32 bits when the source is `F32` and the target is at most 32 bits wide, and
     /// 64 bits otherwise: the behaviour observed with the official compiler at `-o:none`
@@ -287,17 +318,104 @@ pub enum InstKind {
         to: Ty,
         a: ValueId,
     },
+    /// Call; the arguments are `Func::args(args)`.
     Call {
         func: FuncId,
-        args: Vec<ValueId>,
+        args: Args,
     },
     /// Call to a foreign function. For C variadic callees, `args[fixed..]` are the
     /// variadic arguments, already promoted to `I32`, `I64`, `F64` or `Ptr`.
     CallExtern {
         ext: ExternId,
-        args: Vec<ValueId>,
-        fixed: usize,
+        args: Args,
+        fixed: u32,
     },
+    /// Result `idx` (>= 1) of the call just before: a call whose callee returns several
+    /// values (`Sig::rets`) yields its first result itself, and must be followed directly by
+    /// one `CallResult` per further result, in order (verified).
+    CallResult {
+        idx: u32,
+    },
+    // ---- memory (M3B; semantics in docs/OIR-MEMORY.md)
+    /// Address of the current activation's stack slot.
+    SlotAddr(SlotId),
+    /// Address of a static.
+    StaticAddr(StaticId),
+    /// `ptr + idx * scale + off` (modulo 2^64); `idx` is a signed `I64`.
+    PtrAdd {
+        ptr: ValueId,
+        idx: Option<ValueId>,
+        scale: u32,
+        off: i32,
+    },
+    /// Read a `ty` at `ptr + off`.
+    Load {
+        ty: Ty,
+        ptr: ValueId,
+        off: i32,
+    },
+    /// Write `val` (of type `ty`) at `ptr + off`.
+    Store {
+        ty: Ty,
+        ptr: ValueId,
+        off: i32,
+        val: ValueId,
+    },
+    /// Copy `size` bytes from `src` to `dst` (identical or disjoint ranges).
+    MemCopy {
+        dst: ValueId,
+        src: ValueId,
+        size: u32,
+    },
+    /// Zero `size` bytes at `dst`.
+    MemZero {
+        dst: ValueId,
+        size: u32,
+    },
+    /// Trap unless `idx < len` (unsigned `I64`).
+    BoundsCheck {
+        idx: ValueId,
+        len: ValueId,
+    },
+    /// Trap unless `lo <= hi <= len` (unsigned `I64`).
+    SliceCheck {
+        lo: ValueId,
+        hi: ValueId,
+        len: ValueId,
+    },
+}
+
+/// A call's argument list: a range of the function's shared operand buffer
+/// (`Func::operands`), so instructions are fixed-size and own no heap memory (M3A).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Args {
+    pub start: u32,
+    pub len: u32,
+}
+
+impl Args {
+    pub fn len(self) -> usize {
+        self.len as usize
+    }
+    pub fn is_empty(self) -> bool {
+        self.len == 0
+    }
+}
+
+/// A block's instructions: a range of `Func::insts`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct InstRange {
+    pub start: u32,
+    pub len: u32,
+}
+
+impl InstRange {
+    pub fn len(self) -> usize {
+        self.len as usize
+    }
+    pub fn is_empty(self) -> bool {
+        self.len == 0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -315,13 +433,17 @@ pub enum Term {
         else_: BlockId,
     },
     Ret(Option<ValueId>),
+    /// Return several values (`Sig::ret` then `Sig::rets`); used exactly when the function
+    /// has further results. The values are `Func::args`.
+    RetN(Args),
     /// Control cannot reach here (verified by the frontend); backends emit a trap.
     Unreachable,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Block {
-    pub insts: Vec<Inst>,
+    /// This block's instructions in `Func::insts` (see `Func::block_insts`).
+    pub insts: InstRange,
     pub term: Term,
 }
 
@@ -337,6 +459,62 @@ pub struct Func {
     pub value_types: Vec<Ty>,
     /// `blocks[0]` is the entry block.
     pub blocks: Vec<Block>,
+    /// Instructions of all blocks (M3A: one flat array; each block holds a range of it).
+    pub insts: Vec<Inst>,
+    /// Call arguments of all calls (each call holds a range of it).
+    pub operands: Vec<ValueId>,
+    /// Stack slots (M3B): one fresh object per activation, contents undefined at entry.
+    pub slots: Vec<Slot>,
+}
+
+/// A stack slot: `size` bytes aligned to `align` (a power of two, 1..=16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Slot {
+    pub size: u32,
+    pub align: u32,
+}
+
+impl Func {
+    /// The instructions of block `b` (by index).
+    pub fn block_insts(&self, b: usize) -> &[Inst] {
+        self.range(self.blocks[b].insts)
+    }
+    /// The instructions of a block of this function.
+    pub fn insts_of(&self, b: &Block) -> &[Inst] {
+        self.range(b.insts)
+    }
+    pub fn block_insts_mut(&mut self, b: usize) -> &mut [Inst] {
+        let r = self.blocks[b].insts;
+        &mut self.insts[r.start as usize..(r.start + r.len) as usize]
+    }
+    fn range(&self, r: InstRange) -> &[Inst] {
+        &self.insts[r.start as usize..(r.start + r.len) as usize]
+    }
+    /// The argument values of a call. Panics if the range is out of bounds (the verifier
+    /// rejects such a function).
+    pub fn args(&self, a: Args) -> &[ValueId] {
+        &self.operands[a.start as usize..(a.start + a.len) as usize]
+    }
+    /// The instructions of a block, or `None` if its range is out of bounds.
+    pub fn get_insts(&self, b: &Block) -> Option<&[Inst]> {
+        let s = b.insts.start as usize;
+        self.insts.get(s..s + b.insts.len())
+    }
+    /// The arguments of a call, or `None` if the range is out of bounds.
+    pub fn get_args(&self, a: Args) -> Option<&[ValueId]> {
+        let s = a.start as usize;
+        self.operands.get(s..s + a.len())
+    }
+    /// Append argument values to the operand buffer.
+    pub fn push_args(&mut self, vals: &[ValueId]) -> Args {
+        let start = u32::try_from(self.operands.len()).expect("operand buffer overflow");
+        self.operands.extend_from_slice(vals);
+        Args { start, len: vals.len() as u32 }
+    }
+    /// Number of instructions (terminators not included).
+    pub fn inst_count(&self) -> usize {
+        self.blocks.iter().map(|b| b.insts.len()).sum()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -360,6 +538,26 @@ pub struct Data {
     pub bytes: Vec<u8>,
 }
 
+/// A writable memory object that lives for the whole program (M3B). Its initial contents
+/// are `init` (zero-extended to `size`; empty means all zero) with `relocs` applied.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Static {
+    pub name: String,
+    pub size: u32,
+    pub align: u32,
+    pub init: Vec<u8>,
+    /// `(offset, target)`: the 8 bytes at `offset` hold the target's address (+ addend).
+    pub relocs: Vec<(u32, AddrOf)>,
+}
+
+/// The target of a static relocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AddrOf {
+    Data(DataId, u32),
+    Static(StaticId, u32),
+    Func(FuncId),
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Module {
     pub name: String,
@@ -367,6 +565,8 @@ pub struct Module {
     pub externs: Vec<Extern>,
     pub globals: Vec<Global>,
     pub data: Vec<Data>,
+    /// Writable statics (M3B).
+    pub statics: Vec<Static>,
 }
 
 impl Module {
@@ -379,13 +579,28 @@ impl Module {
 pub struct FuncBuilder {
     pub func: Func,
     current: Option<BlockId>,
+    /// Instructions of blocks not yet terminated. `None` once a block is terminated.
+    ///
+    /// The common case is emitting one block from start to terminator: that block is the
+    /// *tail*, and its instructions go straight to the end of the flat `func.insts`
+    /// (`tail_start..`). Instructions for any other open block are kept in its pending
+    /// vector and appended to `func.insts` when that block is terminated (if the tail is
+    /// still open then, its instructions are first moved to its own pending vector).
     pending: Vec<Option<Vec<Inst>>>,
+    tail: Option<(BlockId, usize)>,
+    spare: Vec<Vec<Inst>>,
 }
 
 impl FuncBuilder {
     pub fn new(name: String, sig: Sig, linkage: Linkage) -> Self {
         let locals = sig.params.iter().map(|p| p.ty).collect();
-        let mut b = FuncBuilder { func: Func { name, sig, linkage, locals, value_types: Vec::new(), blocks: Vec::new() }, current: None, pending: Vec::new() };
+        let mut b = FuncBuilder {
+            func: Func { name, sig, linkage, locals, value_types: Vec::new(), blocks: Vec::new(), insts: Vec::new(), operands: Vec::new(), slots: Vec::new() },
+            current: None,
+            pending: Vec::new(),
+            tail: None,
+            spare: Vec::new(),
+        };
         let entry = b.new_block();
         b.switch_to(entry);
         b
@@ -396,8 +611,14 @@ impl FuncBuilder {
         LocalId(self.func.locals.len() as u32 - 1)
     }
 
+    /// A new stack slot of `size` bytes aligned to `align` (a power of two, 1..=16).
+    pub fn new_slot(&mut self, size: u32, align: u32) -> SlotId {
+        self.func.slots.push(Slot { size, align });
+        SlotId(self.func.slots.len() as u32 - 1)
+    }
+
     pub fn new_block(&mut self) -> BlockId {
-        self.func.blocks.push(Block { insts: Vec::new(), term: Term::Unreachable });
+        self.func.blocks.push(Block { insts: InstRange::default(), term: Term::Unreachable });
         self.pending.push(Some(Vec::new()));
         BlockId(self.func.blocks.len() as u32 - 1)
     }
@@ -414,7 +635,7 @@ impl FuncBuilder {
 
     /// Instructions emitted so far (terminators not included).
     pub fn inst_count(&self) -> usize {
-        self.func.blocks.iter().map(|b| b.insts.len()).sum()
+        self.func.inst_count()
     }
 
     pub fn current_block(&self) -> Option<BlockId> {
@@ -427,7 +648,23 @@ impl FuncBuilder {
             self.func.value_types.push(t);
             ValueId(self.func.value_types.len() as u32 - 1)
         });
-        self.pending[cur.index()].as_mut().unwrap().push(Inst { result, kind });
+        let inst = Inst { result, kind };
+        match self.tail {
+            Some((t, _)) if t == cur => self.func.insts.push(inst),
+            None if self.pending[cur.index()].as_ref().unwrap().is_empty() => {
+                self.tail = Some((cur, self.func.insts.len()));
+                self.func.insts.push(inst);
+            }
+            _ => {
+                let p = self.pending[cur.index()].as_mut().unwrap();
+                if p.capacity() == 0
+                    && let Some(v) = self.spare.pop()
+                {
+                    *p = v;
+                }
+                p.push(inst);
+            }
+        }
         result
     }
 
@@ -439,21 +676,69 @@ impl FuncBuilder {
         self.push(kind, None);
     }
 
+    /// Emit `kind` (a call) with an optional result.
     pub fn call(&mut self, kind: InstKind, ret: Option<Ty>) -> Option<ValueId> {
         self.push(kind, ret)
     }
 
+    /// Call a function of this module with the given arguments.
+    pub fn call_func(&mut self, func: FuncId, args: &[ValueId], ret: Option<Ty>) -> Option<ValueId> {
+        let args = self.func.push_args(args);
+        self.push(InstKind::Call { func, args }, ret)
+    }
+
+    /// Call a foreign function; `args[fixed..]` are variadic arguments.
+    pub fn call_extern(&mut self, ext: ExternId, args: &[ValueId], fixed: usize, ret: Option<Ty>) -> Option<ValueId> {
+        let args = self.func.push_args(args);
+        self.push(InstKind::CallExtern { ext, args, fixed: fixed as u32 }, ret)
+    }
+
+    fn seal(&mut self, b: usize, term: Term) {
+        let mut v = self.pending[b].take().unwrap();
+        let start = match self.tail {
+            Some((t, start)) if t.index() == b => {
+                // The tail block: its instructions are already in place (and the pending
+                // vector is empty, since a block only becomes the tail while it is).
+                self.tail = None;
+                start
+            }
+            tail => {
+                if let Some((t, start)) = tail {
+                    // Another block is the open tail: move its instructions out of the way.
+                    let moved: Vec<Inst> = self.func.insts.drain(start..).collect();
+                    let p = self.pending[t.index()].as_mut().unwrap();
+                    debug_assert!(p.is_empty());
+                    *p = moved;
+                    self.tail = None;
+                }
+                let start = self.func.insts.len();
+                self.func.insts.append(&mut v);
+                start
+            }
+        };
+        let start32 = u32::try_from(start).expect("instruction count overflow");
+        self.func.blocks[b] = Block { insts: InstRange { start: start32, len: (self.func.insts.len() - start) as u32 }, term };
+        if v.capacity() > 0 {
+            self.spare.push(v);
+        }
+    }
+
+    /// Terminate the current block returning several values (`Term::RetN`).
+    pub fn ret_n(&mut self, vals: &[ValueId]) {
+        let a = self.func.push_args(vals);
+        self.terminate(Term::RetN(a));
+    }
+
     pub fn terminate(&mut self, term: Term) {
         let cur = self.current.take().expect("terminating a terminated block");
-        let insts = self.pending[cur.index()].take().unwrap();
-        self.func.blocks[cur.index()] = Block { insts, term };
+        self.seal(cur.index(), term);
     }
 
     pub fn finish(mut self) -> Func {
-        for (i, p) in self.pending.iter_mut().enumerate() {
-            if let Some(insts) = p.take() {
+        for i in 0..self.pending.len() {
+            if self.pending[i].is_some() {
                 // Blocks never terminated by the frontend are unreachable.
-                self.func.blocks[i] = Block { insts, term: Term::Unreachable };
+                self.seal(i, Term::Unreachable);
             }
         }
         self.func

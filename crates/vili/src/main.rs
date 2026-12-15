@@ -3,7 +3,7 @@
 //! Vili is an independent Odin compiler; it is not the official Odin compiler.
 //!
 //! ```text
-//! vili check  FILE.odin
+//! vili check  FILE.odin | DIR     (DIR: one package, every .odin file in it; M3B)
 //! vili interp FILE.odin            run through the OIR interpreter
 //! vili build  FILE.odin [-o EXE] [--backend NAME] [--emit-oir PATH|-] [--timings PATH] [--keep-obj]
 //! vili --version
@@ -11,7 +11,8 @@
 //! vili --backends                  list the code generators compiled into this binary
 //! ```
 //! `--backend` selects the code generator explicitly; a backend that is not compiled in is
-//! an error, never a fallback. The default is `DEFAULT_BACKEND` if compiled in.
+//! an error, never a fallback. The default is `DEFAULT_BACKEND`: `native` (Cranelift only in a
+//! build without the native backend).
 //! Compile errors go to stderr as `path(line:col) Error: [category] message`, exit 1.
 
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ use std::process::{Command, ExitCode};
 use std::time::Instant;
 use vili::{Timer, sys};
 
-const USAGE: &str = "usage: vili (check|interp|build) FILE.odin [-o EXE] [--backend NAME] [--emit-oir PATH|-] [--timings PATH] [--keep-obj]";
+const USAGE: &str = "usage: vili (check|interp|build) (FILE.odin | DIR) [-o EXE] [--backend NAME] [--emit-oir PATH|-] [--timings PATH] [--keep-obj]";
 
 fn usage() -> ExitCode {
     eprintln!("{USAGE}");
@@ -34,7 +35,8 @@ fn help() {
     println!("commands:");
     println!("  check  FILE.odin    parse and type-check only");
     println!("  interp FILE.odin    run the program in the OIR interpreter");
-    println!("  build  FILE.odin    compile and link an arm64 macOS executable (links with clang/ld)\n");
+    println!("  build  FILE.odin    compile and link an arm64 macOS executable (links with clang/ld)");
+    println!("  (instead of FILE.odin, a directory: one package made of every .odin file in it)\n");
     println!("options:");
     println!("  -o EXE              output executable (default: FILE without its extension)");
     println!("  --backend NAME      code generator: {} (default: {DEFAULT_BACKEND})", BACKENDS.join(", "));
@@ -99,9 +101,9 @@ const BACKENDS: &[&str] = &[
     #[cfg(feature = "native")]
     "native-baseline",
 ];
-/// The default backend is unchanged until Gate B decides otherwise: Cranelift when compiled
-/// in, otherwise the native backend.
-const DEFAULT_BACKEND: &str = if cfg!(feature = "cranelift") { "cranelift" } else { "native" };
+/// The default backend: the native backend (approved after the M3 review, 2026-12-14).
+/// Cranelift is used by default only in a build that has no native backend.
+const DEFAULT_BACKEND: &str = if cfg!(feature = "native") || !cfg!(feature = "cranelift") { "native" } else { "cranelift" };
 
 fn main() -> ExitCode {
     let startup_ns = sys::ns_since_process_start();
@@ -177,7 +179,11 @@ fn interp(m: &oir::verify::Verified) -> ExitCode {
     match outcome {
         Ok(oir::interp::Outcome::Exit(code)) => sys::c_exit(code),
         // A compiled program dies with SIGTRAP and loses buffered output; do the same.
-        Ok(oir::interp::Outcome::Trap(_)) => sys::trap_now(),
+        // The trap's kind goes to stderr (the official runtime also reports there).
+        Ok(oir::interp::Outcome::Trap(k)) => {
+            eprintln!("vili: interpreter trap: {k:?}");
+            sys::trap_now()
+        }
         Err(e) => {
             sys::c_flush_stdout();
             eprintln!("vili: interpreter limitation: {e}");

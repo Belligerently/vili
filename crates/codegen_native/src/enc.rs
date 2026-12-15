@@ -762,6 +762,44 @@ mod tests {
         }
     }
 
+    /// Branch displacement limits (M3A): the extreme in-range displacements encode exactly
+    /// as `llvm-mc -triple=arm64-apple-macos -show-encoding` does, and one step beyond, or a
+    /// misaligned displacement, is an error. Function layout relies on this: an
+    /// out-of-range branch fails compilation, it is never encoded wrongly.
+    #[test]
+    fn branch_range_boundaries() {
+        const MIB: i64 = 1 << 20;
+        let ok: Vec<(R, u32)> = vec![
+            (b_cond(Cond::Ne, MIB - 4), 0x547fffe1),     // b.ne #1048572
+            (b_cond(Cond::Ne, -MIB), 0x54800001),        // b.ne #-1048576
+            (cbz(Sz::X, X::R(3), MIB - 4), 0xb47fffe3),  // cbz x3, #1048572
+            (cbz(Sz::W, X::R(3), -MIB), 0x34800003),     // cbz w3, #-1048576
+            (cbnz(Sz::X, X::R(5), MIB - 4), 0xb57fffe5), // cbnz x5, #1048572
+            (b(128 * MIB - 4), 0x15ffffff),              // b #134217724
+            (b(-128 * MIB), 0x16000000),                 // b #-134217728
+            (bl(128 * MIB - 4), 0x95ffffff),             // bl #134217724
+            (bl(-128 * MIB), 0x96000000),                // bl #-134217728
+        ];
+        for (k, (r, want)) in ok.into_iter().enumerate() {
+            assert_eq!(r.unwrap_or_else(|e| panic!("case {k}: {e}")), want, "case {k}");
+        }
+        let bad: Vec<R> = vec![
+            b_cond(Cond::Eq, MIB),
+            b_cond(Cond::Eq, -MIB - 4),
+            b_cond(Cond::Eq, 6),
+            cbz(Sz::X, X0, MIB),
+            cbz(Sz::X, X0, -MIB - 4),
+            cbnz(Sz::W, X0, MIB),
+            b(128 * MIB),
+            b(-128 * MIB - 4),
+            bl(128 * MIB),
+            b(2),
+        ];
+        for (k, r) in bad.into_iter().enumerate() {
+            assert!(r.is_err(), "case {k} should be rejected");
+        }
+    }
+
     #[test]
     fn invalid_operands_are_errors() {
         assert!(add_imm(Sz::X, X0, X1, 4096, false).is_err());

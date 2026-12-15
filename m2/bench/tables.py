@@ -10,7 +10,7 @@ import os
 import statistics
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-S = json.load(open(os.path.join(ROOT, "m2", "results", "summary.json")))
+S = json.load(open(os.path.join(os.environ.get("BENCH_RESULTS") or os.path.join(ROOT, "m2", "results"), "summary.json")))
 BACKENDS = ["native", "native-baseline", "cranelift"]
 
 

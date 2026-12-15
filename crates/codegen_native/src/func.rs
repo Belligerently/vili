@@ -26,7 +26,7 @@
 //! scratch), x29 (frame pointer), x30 (link), x18 (platform, never touched).
 
 use crate::enc::{self, Bfm, Cond, Csel, Fcvt, Fop2, Fsz, Idx, Logic, Ls, Mem, MovW, Op2, Rt, Shift, Sz, V, X};
-use oir::{AbiParam, BinOp, CastOp, Ext, FloatCC, Func, InstKind, IntCC, Module, Sig, Term, Ty, UnOp, ValueId};
+use oir::{BinOp, CastOp, Ext, FloatCC, Func, InstKind, IntCC, Module, Sig, Term, Ty, UnOp, ValueId};
 
 const S0: X = X::R(16);
 const S1: X = X::R(17);
@@ -58,6 +58,7 @@ pub enum Sym {
     Extern(u32),
     Global(u32),
     Data(u32),
+    Static(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +74,32 @@ pub struct FuncCode {
     pub relocs: Vec<(u32, RelocKind, Sym)>,
     /// Compact unwind encoding (frame-based).
     pub unwind: u32,
+    /// Values moved from a register to a stack slot by eviction (statistics).
+    pub evictions: u32,
+}
+
+/// Check that every relocation sits on the instruction kind it patches, with a zero
+/// immediate (the linker adds the target address; Mach-O arm64 has no embedded addends):
+/// BL for `Branch26`, ADRP for `Page21`, and ADD (immediate) or an unsigned-offset load or
+/// store for `PageOff12`. A violation is a backend bug; it is reported as an error instead
+/// of producing an object the linker would reject or mis-link (M3A).
+fn check_relocs(words: &[u32], relocs: &[(u32, RelocKind, Sym)]) -> Result<(), String> {
+    for &(off, kind, _) in relocs {
+        let w = words.get(off as usize / 4).copied().unwrap_or(0);
+        let ok = match kind {
+            RelocKind::Branch26 => w == 0x9400_0000,
+            RelocKind::Page21 => w & 0xffff_ffe0 == 0x9000_0000,
+            RelocKind::PageOff12 => {
+                let add = w & 0xffc0_0000 == 0x9100_0000;
+                let ldst = w & 0x3b00_0000 == 0x3900_0000;
+                (add || ldst) && (w >> 10) & 0xfff == 0
+            }
+        };
+        if !ok {
+            return Err(format!("internal error: {kind:?} relocation at +{off:#x} on instruction {w:#010x}"));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,6 +112,9 @@ enum Loc {
     IConst(u64),
     /// f64 bits of the value.
     FConst(u64),
+    /// The address sp + offset (a stack slot or a constant offset into one), recomputed at
+    /// each use instead of occupying a register (Fast mode).
+    Addr(u32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -127,7 +157,7 @@ fn sext_bits(v: u64, bits: u32) -> i64 {
     if bits >= 64 { v as i64 } else { ((v << (64 - bits)) as i64) >> (64 - bits) }
 }
 
-fn operands(k: &InstKind, mut f: impl FnMut(ValueId)) {
+fn operands(fun: &Func, k: &InstKind, mut f: impl FnMut(ValueId)) {
     match k {
         InstKind::LocalSet(_, v) | InstKind::GlobalSet(_, v) => f(*v),
         InstKind::Bin { a, b, .. } | InstKind::Icmp { a, b, .. } | InstKind::Fcmp { a, b, .. } => {
@@ -135,8 +165,40 @@ fn operands(k: &InstKind, mut f: impl FnMut(ValueId)) {
             f(*b)
         }
         InstKind::Un { a, .. } | InstKind::Cast { a, .. } => f(*a),
-        InstKind::Call { args, .. } | InstKind::CallExtern { args, .. } => args.iter().for_each(|v| f(*v)),
-        InstKind::Iconst { .. } | InstKind::Fconst { .. } | InstKind::LocalGet(_) | InstKind::GlobalGet(_) | InstKind::DataAddr(_) => {}
+        InstKind::Call { args, .. } | InstKind::CallExtern { args, .. } => fun.args(*args).iter().for_each(|v| f(*v)),
+        InstKind::PtrAdd { ptr, idx, .. } => {
+            f(*ptr);
+            if let Some(i) = idx {
+                f(*i);
+            }
+        }
+        InstKind::Load { ptr, .. } => f(*ptr),
+        InstKind::Store { ptr, val, .. } => {
+            f(*ptr);
+            f(*val);
+        }
+        InstKind::MemCopy { dst, src, .. } => {
+            f(*dst);
+            f(*src);
+        }
+        InstKind::MemZero { dst, .. } => f(*dst),
+        InstKind::BoundsCheck { idx, len } => {
+            f(*idx);
+            f(*len);
+        }
+        InstKind::SliceCheck { lo, hi, len } => {
+            f(*lo);
+            f(*hi);
+            f(*len);
+        }
+        InstKind::Iconst { .. }
+        | InstKind::Fconst { .. }
+        | InstKind::LocalGet(_)
+        | InstKind::GlobalGet(_)
+        | InstKind::DataAddr(_)
+        | InstKind::SlotAddr(_)
+        | InstKind::StaticAddr(_)
+        | InstKind::CallResult { .. } => {}
     }
 }
 fn is_call(k: &InstKind) -> bool {
@@ -156,10 +218,19 @@ enum ArgLoc {
 
 /// Apple arm64 argument assignment: x0–x7 / v0–v7, then the stack with natural size and
 /// alignment; variadic arguments always on the stack in 8-byte slots.
-fn assign_args(params: &[AbiParam], arg_tys: &[Ty], fixed: usize) -> (Vec<ArgLoc>, u32) {
+/// Writes one location per argument into `out` (cleared first, reused across calls) and
+/// returns the size of the stack-argument area.
+/// An indirect result address (`Sig::sret`) is passed in x8 (`ArgLoc::G(8)`) and does not
+/// consume a parameter register.
+fn assign_args_into(sig: &Sig, arg_tys: &[Ty], fixed: usize, out: &mut Vec<ArgLoc>) -> u32 {
+    let params = &sig.params[..];
+    out.clear();
     let (mut ngrn, mut nsrn, mut stack) = (0u8, 0u8, 0u32);
-    let mut out = Vec::with_capacity(arg_tys.len());
     for (k, &t) in arg_tys.iter().enumerate() {
+        if k == 0 && sig.sret {
+            out.push(ArgLoc::G(8));
+            continue;
+        }
         if k >= fixed {
             let off = align(stack, 8);
             out.push(ArgLoc::VarStack(off));
@@ -180,7 +251,7 @@ fn assign_args(params: &[AbiParam], arg_tys: &[Ty], fixed: usize) -> (Vec<ArgLoc
             stack = off + size;
         }
     }
-    (out, stack)
+    stack
 }
 
 struct Cg<'a> {
@@ -197,6 +268,8 @@ struct Cg<'a> {
     // frame
     outgoing: u32,
     home: Vec<Loc>,
+    /// sp offset of each stack slot (memory object) of the function.
+    slot_off: Vec<u32>,
     slot_top: u32,
     slot_max: u32,
     free_slots: Vec<u32>,
@@ -219,11 +292,106 @@ struct Cg<'a> {
     /// ABI register a value should be computed into (call argument or return value).
     hint: Vec<Option<Loc>>,
 
+    // eviction (Fast mode; M3A)
+    /// The value held by each pool register; valid while the register is allocated.
+    holder_g: [u32; 32],
+    holder_f: [u32; 32],
+    cur_block: usize,
+    /// Per-block use positions, built on the block's first eviction: the uses of value `v`
+    /// are `use_pos[use_off[v]..use_off[v] + uses[v]]`, in increasing order.
+    nu_built: bool,
+    use_off: Vec<u32>,
+    use_pos: Vec<u32>,
+    /// Number of evictions (statistics for tests).
+    evictions: u32,
+
     // per local scratch, generation-tagged
     gen_: u32,
     tag_a: Vec<(u32, u32)>,
     tag_b: Vec<(u32, u32)>,
     alias_until: Vec<(u32, u32)>,
+
+    // per block / per call scratch
+    calls: Vec<u32>,
+    tys: Vec<Ty>,
+    locs: Vec<ArgLoc>,
+    ops: Vec<ValueId>,
+    /// Result types and registers of the last call (`CallResult` reads them).
+    call_rets: Vec<(Ty, u8)>,
+}
+
+/// Buffers carried from one function to the next, so compiling a module allocates per
+/// module rather than per function (M3A). After each function, a buffer whose capacity
+/// exceeds [`RETAIN`] elements is released, so one very large function does not keep its
+/// memory for the rest of the module.
+#[derive(Default)]
+pub struct Scratch {
+    code: Vec<u32>,
+    relocs: Vec<(u32, RelocKind, Sym)>,
+    fixups: Vec<(usize, Label, BrKind)>,
+    block_pos: Vec<u32>,
+    home: Vec<Loc>,
+    slot_off: Vec<u32>,
+    free_slots: Vec<u32>,
+    loc: Vec<Loc>,
+    owned: Vec<bool>,
+    uses: Vec<u32>,
+    last_use: Vec<u32>,
+    def_pos: Vec<u32>,
+    crosses: Vec<bool>,
+    alias_ok: Vec<bool>,
+    coalesce: Vec<Option<u32>>,
+    hint: Vec<Option<Loc>>,
+    use_off: Vec<u32>,
+    use_pos: Vec<u32>,
+    tag_a: Vec<(u32, u32)>,
+    tag_b: Vec<(u32, u32)>,
+    alias_until: Vec<(u32, u32)>,
+    calls: Vec<u32>,
+    tys: Vec<Ty>,
+    locs: Vec<ArgLoc>,
+    ops: Vec<ValueId>,
+    depth: Vec<u32>,
+    weight: Vec<u64>,
+    order: Vec<usize>,
+    read_first: Vec<bool>,
+    written: Vec<bool>,
+    words: Vec<u32>,
+    out_relocs: Vec<(u32, RelocKind, Sym)>,
+    pro: Vec<u32>,
+    epi: Vec<u32>,
+}
+
+impl Scratch {
+    /// Take back a function's output buffers once it has been written to the object.
+    pub fn recycle(&mut self, c: FuncCode) {
+        give(&mut self.words, c.words);
+        give(&mut self.out_relocs, c.relocs);
+    }
+}
+
+/// Stack frames must stay below 16 MiB: slots are addressed as sp + (imm12 << 12) + imm12.
+const FRAME_LIMIT: u32 = 1 << 24;
+
+/// Retained capacity bound per scratch buffer, in elements.
+pub const RETAIN: usize = 1 << 16;
+
+/// Largest `MemCopy`/`MemZero` emitted as straight-line code.
+const INLINE_MEM: u32 = 128;
+
+/// Take a scratch buffer, cleared and filled with `n` copies of `x`.
+fn reuse<T: Clone>(v: &mut Vec<T>, n: usize, x: T) -> Vec<T> {
+    let mut v = std::mem::take(v);
+    v.clear();
+    v.resize(n, x);
+    v
+}
+
+/// Give a buffer back to the scratch, dropping it if it grew beyond [`RETAIN`].
+fn give<T>(slot: &mut Vec<T>, v: Vec<T>) {
+    if v.capacity() <= RETAIN {
+        *slot = v;
+    }
 }
 
 impl<'a> Cg<'a> {
@@ -332,6 +500,79 @@ impl<'a> Cg<'a> {
         }
     }
 
+    /// `rd = rn + off` (64-bit, wrapping). `rn` may be SP and may equal `rd`; `rd` may not be
+    /// SP, nor AT when |off| >= 2^24.
+    fn add_off(&mut self, rd: X, rn: X, off: i64) {
+        let a = off.unsigned_abs();
+        if a < 1 << 24 {
+            let neg = off < 0;
+            let (hi, lo) = ((a >> 12) as u32, (a & 0xfff) as u32);
+            let op = |rd, rn, imm, sh| if neg { enc::sub_imm(Sz::X, rd, rn, imm, sh) } else { enc::add_imm(Sz::X, rd, rn, imm, sh) };
+            match (hi, lo) {
+                (0, 0) if rd == rn => {}
+                (0, 0) => self.e(enc::add_imm(Sz::X, rd, rn, 0, false)),
+                (0, lo) => self.e(op(rd, rn, lo, false)),
+                (hi, 0) => self.e(op(rd, rn, hi, true)),
+                (hi, lo) => {
+                    self.e(op(rd, rn, hi, true));
+                    self.e(op(rd, rd, lo, false));
+                }
+            }
+        } else {
+            self.mov_imm(Sz::X, AT, off as u64);
+            if rn == X::Sp {
+                self.e(enc::add_imm(Sz::X, rd, X::Sp, 0, false));
+                self.e(enc::add_reg(Sz::X, rd, rd, AT, Shift::Lsl, 0));
+            } else {
+                self.e(enc::add_reg(Sz::X, rd, rn, AT, Shift::Lsl, 0));
+            }
+        }
+    }
+
+    /// Load or store `rt` at `base + off` (any offset; `base` may be SP). Uses AT for
+    /// offsets that no addressing mode encodes.
+    fn mem(&mut self, op: Ls, rt: Rt, base: X, off: i64) {
+        let size = match op {
+            Ls::Str(m) | Ls::Ldr(m) | Ls::Ldrs(m, _) => m.bytes(),
+        };
+        if off >= 0 && off % size == 0 && off / size <= 4095 {
+            self.e(enc::ls_uimm(op, rt, base, off));
+        } else if (-256..=255).contains(&off) {
+            self.e(enc::ls_simm9(op, rt, base, off));
+        } else {
+            if off.unsigned_abs() < 1 << 24 {
+                self.add_off(AT, base, off);
+            } else if base == X::Sp {
+                self.bug("far stack access"); // addr_of only folds directly encodable offsets
+            } else {
+                self.mov_imm(Sz::X, AT, off as u64);
+                self.e(enc::add_reg(Sz::X, AT, base, AT, Shift::Lsl, 0));
+            }
+            self.e(enc::ls_uimm(op, rt, AT, 0));
+        }
+    }
+
+    /// Base register and offset for an access of `size` bytes at `ptr + off`: SP itself when
+    /// `ptr` is a stack address the access can encode directly, otherwise `ptr`'s register.
+    fn addr_of(&mut self, ptr: ValueId, off: i64, size: i64, s: X) -> (X, i64) {
+        if let Loc::Addr(a) = self.loc[ptr.index()] {
+            let o = a as i64 + off;
+            if (o >= 0 && o % size == 0 && o / size <= 4095) || (-256..=255).contains(&o) {
+                return (X::Sp, o);
+            }
+        }
+        (self.use_g_nz(ptr, s), off)
+    }
+
+    /// A register holding `v` that this sequence may modify (copied to `s` if needed).
+    fn own_g(&mut self, v: ValueId, s: X) -> X {
+        let r = self.use_g_nz(v, s);
+        if r != s {
+            self.e(enc::mov_reg(Sz::X, s, r));
+        }
+        s
+    }
+
     // ------------------------------------------------------------ operands
 
     /// The register holding integer value `v`, loading or materializing it into `s` if needed.
@@ -346,6 +587,10 @@ impl<'a> Cg<'a> {
             Loc::IConst(k) => {
                 let t = self.ty(v);
                 self.mov_imm(sz(t), s, k);
+                s
+            }
+            Loc::Addr(off) => {
+                self.add_off(s, X::Sp, off as i64);
                 s
             }
             l => {
@@ -414,7 +659,7 @@ impl<'a> Cg<'a> {
         self.slot_max = self.slot_max.max(self.slot_top);
         s
     }
-    fn alloc(&mut self, v: ValueId) -> Loc {
+    fn alloc(&mut self, i: usize, v: ValueId) -> Loc {
         if let Some(h) = self.hint[v.index()] {
             // x0–x7/v0–v7 are never in the pools; the hint's live range ends before any call.
             self.loc[v.index()] = h;
@@ -425,17 +670,22 @@ impl<'a> Cg<'a> {
         let cross = self.crosses[v.index()];
         let (free, caller, callee) = if float { (self.free_f, F_CALLER, F_CALLEE) } else { (self.free_g, G_CALLER, G_CALLEE) };
         let pick = |m: u32| if m == 0 { None } else { Some(m.trailing_zeros() as u8) };
-        let r = if cross { pick(free & callee) } else { pick(free & caller).or_else(|| pick(free & callee)) };
+        let mut r = if cross { pick(free & callee) } else { pick(free & caller).or_else(|| pick(free & callee)) };
+        if r.is_none() && self.mode == Mode::Fast {
+            r = self.evict(i, v, float, if cross { callee } else { caller | callee });
+        }
         let loc = match r {
             Some(r) => {
                 if float {
                     self.free_f &= !(1 << r);
+                    self.holder_f[r as usize] = v.0;
                     if F_CALLEE & (1 << r) != 0 {
                         self.used_callee_f |= 1 << r;
                     }
                     Loc::F(r)
                 } else {
                     self.free_g &= !(1 << r);
+                    self.holder_g[r as usize] = v.0;
                     if G_CALLEE & (1 << r) != 0 {
                         self.used_callee_g |= 1 << r;
                     }
@@ -447,6 +697,100 @@ impl<'a> Cg<'a> {
         self.loc[v.index()] = loc;
         self.owned[v.index()] = true;
         loc
+    }
+    /// Index the use positions of the current block (on its first eviction).
+    fn build_next_use(&mut self) {
+        let blk = &self.f.blocks[self.cur_block];
+        let insts = self.f.insts_of(blk);
+        self.use_pos.clear();
+        // Offsets: each result's range starts where the previous one ends. `use_off` first
+        // holds the range end; the reverse fill below moves it to the start.
+        let mut end = 0u32;
+        for inst in insts {
+            if let Some(r) = inst.result {
+                end += self.uses[r.index()];
+                self.use_off[r.index()] = end;
+            }
+        }
+        self.use_pos.resize(end as usize, 0);
+        if let Term::Br { cond: v, .. } | Term::Ret(Some(v)) = blk.term {
+            self.use_off[v.index()] -= 1;
+            self.use_pos[self.use_off[v.index()] as usize] = insts.len() as u32;
+        }
+        if let Term::RetN(a) = blk.term {
+            for v in self.f.args(a) {
+                self.use_off[v.index()] -= 1;
+                self.use_pos[self.use_off[v.index()] as usize] = insts.len() as u32;
+            }
+        }
+        for (i, inst) in insts.iter().enumerate().rev() {
+            let (use_off, use_pos) = (&mut self.use_off, &mut self.use_pos);
+            operands(self.f, &inst.kind, |v| {
+                use_off[v.index()] -= 1;
+                use_pos[use_off[v.index()] as usize] = i as u32;
+            });
+        }
+        self.nu_built = true;
+    }
+    /// `(used at i, next use after i)` of a value in the current block.
+    fn next_use(&self, v: u32, i: u32) -> (bool, u32) {
+        let o = self.use_off[v as usize] as usize;
+        let ps = &self.use_pos[o..o + self.uses[v as usize] as usize];
+        let k = ps.partition_point(|&p| p < i);
+        let now = k < ps.len() && ps[k] == i;
+        let k = k + now as usize;
+        (now, ps.get(k).copied().unwrap_or(u32::MAX))
+    }
+    /// The pools are exhausted at instruction `i`: free a register in `mask` for `v` by
+    /// moving the value whose next use is furthest away to a stack slot, if that use is
+    /// later than `v`'s first use; otherwise `v` itself goes to a slot (`None`).
+    ///
+    /// The victim is never an operand of instruction `i` (so no register the instruction
+    /// has already read is reused), and an evicted value stays in its slot for the rest of
+    /// its life (no reloads into registers). The store is emitted before the instruction
+    /// writes its destination; it addresses the slot from sp directly (offsets beyond the
+    /// scaled 12-bit range would need AT, which an instruction may be using, so eviction
+    /// is not attempted there).
+    fn evict(&mut self, i: usize, v: ValueId, float: bool, mask: u32) -> Option<u8> {
+        let i = i as u32;
+        let occupied = if float { self.pool_f & !self.free_f } else { self.pool_g & !self.free_g } & mask;
+        if occupied == 0 {
+            return None;
+        }
+        if !self.nu_built {
+            self.build_next_use();
+        }
+        let (_, first) = self.next_use(v.0, i);
+        let mut best: Option<(u32, u8, u32)> = None; // (next use, register, value)
+        let mut m = occupied;
+        while m != 0 {
+            let r = m.trailing_zeros() as u8;
+            m &= m - 1;
+            let w = if float { self.holder_f[r as usize] } else { self.holder_g[r as usize] };
+            let (now, next) = self.next_use(w, i);
+            if !now && best.is_none_or(|(b, _, _)| next > b) {
+                best = Some((next, r, w));
+            }
+        }
+        let (next, r, w) = best?;
+        if next <= first {
+            return None;
+        }
+        let off = self.new_slot();
+        if off > 32760 {
+            self.free_slots.push(off);
+            return None;
+        }
+        if float {
+            self.slot(false, Rt::V(V(r)), off);
+            self.free_f |= 1 << r;
+        } else {
+            self.slot(false, Rt::X(X::R(r)), off);
+            self.free_g |= 1 << r;
+        }
+        self.loc[w as usize] = Loc::Slot(off);
+        self.evictions += 1;
+        Some(r)
     }
     fn release(&mut self, v: ValueId) {
         if !self.owned[v.index()] {
@@ -482,7 +826,7 @@ impl<'a> Cg<'a> {
             }
             self.coalesce[v.index()] = None;
         }
-        self.alloc(v)
+        self.alloc(i, v)
     }
     fn dst_g(&mut self, i: usize, v: ValueId) -> X {
         match self.dest(i, v) {
@@ -510,14 +854,22 @@ impl<'a> Cg<'a> {
     // ------------------------------------------------------------ per-block analysis
 
     fn prepass(&mut self, bi: usize) -> Option<usize> {
-        let blk = &self.f.blocks[bi];
-        let n = blk.insts.len();
         self.gen_ += 1;
+        let mut calls = std::mem::take(&mut self.calls);
+        calls.clear();
+        let fused = self.prepass_with(bi, &mut calls);
+        self.calls = calls;
+        fused
+    }
+
+    fn prepass_with(&mut self, bi: usize, calls: &mut Vec<u32>) -> Option<usize> {
+        let blk = &self.f.blocks[bi];
+        let insts = self.f.insts_of(blk);
+        let n = insts.len();
         let gen_ = self.gen_;
-        let mut calls = Vec::new();
-        for (i, inst) in blk.insts.iter().enumerate() {
+        for (i, inst) in insts.iter().enumerate() {
             let i = i as u32;
-            operands(&inst.kind, |v| {
+            operands(self.f, &inst.kind, |v| {
                 self.uses[v.index()] += 1;
                 self.last_use[v.index()] = i;
             });
@@ -538,10 +890,16 @@ impl<'a> Cg<'a> {
                 self.uses[v.index()] += 1;
                 self.last_use[v.index()] = n as u32;
             }
+            Term::RetN(a) => {
+                for v in self.f.args(*a) {
+                    self.uses[v.index()] += 1;
+                    self.last_use[v.index()] = n as u32;
+                }
+            }
             _ => {}
         }
         // A value crosses a call if a call lies strictly between its definition and last use.
-        for inst in &blk.insts {
+        for inst in insts {
             if let Some(r) = inst.result {
                 let (d, u) = (self.def_pos[r.index()], self.last_use[r.index()]);
                 let k = calls.partition_point(|&c| c <= d);
@@ -553,28 +911,39 @@ impl<'a> Cg<'a> {
         }
         // ABI register hints: single-use call arguments and returned values, with no call
         // between the definition and that use.
-        for (c, inst) in blk.insts.iter().enumerate() {
+        for (c, inst) in insts.iter().enumerate() {
             let (sig, args, fixed) = match &inst.kind {
-                InstKind::Call { func, args } => (&self.m.funcs[func.index()].sig, args, args.len()),
+                InstKind::Call { func, args } => {
+                    let args = self.f.args(*args);
+                    (&self.m.funcs[func.index()].sig, args, args.len())
+                }
                 InstKind::CallExtern { ext, args, fixed } => {
                     let x = &self.m.externs[ext.index()];
-                    (&x.sig, args, if x.variadic { *fixed } else { args.len() })
+                    let args = self.f.args(*args);
+                    (&x.sig, args, if x.variadic { *fixed as usize } else { args.len() })
                 }
                 _ => continue,
             };
-            let tys: Vec<Ty> = args.iter().map(|a| self.f.value_types[a.index()]).collect();
-            let (locs, _) = assign_args(&sig.params, &tys, fixed);
-            for (&a, al) in args.iter().zip(&locs) {
+            self.tys.clear();
+            self.tys.extend(args.iter().map(|a| self.f.value_types[a.index()]));
+            assign_args_into(sig, &self.tys, fixed, &mut self.locs);
+            for (&a, al) in args.iter().zip(&self.locs) {
                 if self.uses[a.index()] != 1 || self.crosses[a.index()] {
                     continue;
                 }
                 let d = self.def_pos[a.index()];
+                // The results of a multi-result call are read from x0../v0.. one after the
+                // other: a value defined there must not be placed in an argument register
+                // that still holds a later result.
+                if reads_call_results(self.m, &insts[d as usize].kind) {
+                    continue;
+                }
                 let k = calls.partition_point(|&x| x <= d);
                 if k < calls.len() && (calls[k] as usize) < c {
                     continue;
                 }
                 self.hint[a.index()] = match *al {
-                    ArgLoc::G(n) => Some(Loc::G(n)),
+                    ArgLoc::G(n) if n < 8 => Some(Loc::G(n)),
                     ArgLoc::F(n) => Some(Loc::F(n)),
                     _ => None,
                 };
@@ -583,17 +952,18 @@ impl<'a> Cg<'a> {
         if let Term::Ret(Some(v)) = blk.term
             && self.uses[v.index()] == 1
             && calls.last().is_none_or(|&c| c <= self.def_pos[v.index()])
+            && !reads_call_results(self.m, &insts[self.def_pos[v.index()] as usize].kind)
         {
             self.hint[v.index()] = Some(if self.ty(v).is_float() { Loc::F(0) } else { Loc::G(0) });
         }
         // Coalescing candidates (forward scan): a value used only by `LocalSet(l, v)` with no
         // read or write of `l` between its definition and that set.
-        for (q, inst) in blk.insts.iter().enumerate() {
+        for (q, inst) in insts.iter().enumerate() {
             match inst.kind {
                 InstKind::LocalGet(l) => self.tag_a[l.index()] = (gen_, q as u32),
                 InstKind::LocalSet(l, w) => {
                     let d = self.def_pos[w.index()];
-                    let def_kind = &blk.insts[d as usize].kind;
+                    let def_kind = &insts[d as usize].kind;
                     let before = |t: (u32, u32)| t.0 != gen_ || t.1 < d;
                     if self.uses[w.index()] == 1
                         && !matches!(def_kind, InstKind::Iconst { .. } | InstKind::Fconst { .. })
@@ -609,7 +979,7 @@ impl<'a> Cg<'a> {
         }
         // Alias candidates (backward scan): `v = LocalGet(l)` may name l's home directly if
         // l is not set again before v's last use.
-        for (i, inst) in blk.insts.iter().enumerate().rev() {
+        for (i, inst) in insts.iter().enumerate().rev() {
             match inst.kind {
                 InstKind::LocalSet(l, _) => self.tag_a[l.index()] = (gen_ | 0x8000_0000, i as u32),
                 InstKind::LocalGet(l) => {
@@ -625,10 +995,10 @@ impl<'a> Cg<'a> {
         if let Term::Br { cond, .. } = blk.term {
             let k = self.def_pos[cond.index()] as usize;
             if k < n
-                && blk.insts[k].result == Some(cond)
-                && matches!(blk.insts[k].kind, InstKind::Icmp { .. } | InstKind::Fcmp { .. })
+                && insts[k].result == Some(cond)
+                && matches!(insts[k].kind, InstKind::Icmp { .. } | InstKind::Fcmp { .. })
                 && self.uses[cond.index()] == 1
-                && blk.insts[k + 1..].iter().all(|x| matches!(x.kind, InstKind::LocalGet(_) | InstKind::LocalSet(..)))
+                && insts[k + 1..].iter().all(|x| matches!(x.kind, InstKind::LocalGet(_) | InstKind::LocalSet(..)))
             {
                 return Some(k);
             }
@@ -895,6 +1265,12 @@ impl<'a> Cg<'a> {
                 let c = if op == CastOp::FToSInt { Fcvt::Fcvtzs } else { Fcvt::Fcvtzu };
                 self.e(enc::float_to_int(c, wide, fsz(from), rd, ra));
             }
+            CastOp::PtrToInt | CastOp::IntToPtr => {
+                let ra = self.use_g(a, S0);
+                self.release_dying(i, &[a]);
+                let rd = self.dst_g(i, r);
+                self.mov_g(Ty::I64, rd, ra);
+            }
             CastOp::Sext | CastOp::Zext | CastOp::Trunc => {
                 let ra = self.use_g(a, S0);
                 self.release_dying(i, &[a]);
@@ -940,12 +1316,17 @@ impl<'a> Cg<'a> {
     }
 
     fn call(&mut self, i: usize, sig: &Sig, args: &[ValueId], fixed: usize, sym: Sym, result: Option<ValueId>) {
-        let tys: Vec<Ty> = args.iter().map(|&a| self.ty(a)).collect();
-        let (locs, _) = assign_args(&sig.params, &tys, fixed);
+        let mut tys = std::mem::take(&mut self.tys);
+        let mut locs = std::mem::take(&mut self.locs);
+        tys.clear();
+        tys.extend(args.iter().map(|&a| self.ty(a)));
+        assign_args_into(sig, &tys, fixed, &mut locs);
         for (k, (&a, &al)) in args.iter().zip(&locs).enumerate() {
             let t = tys[k];
             let ext = sig.params.get(k).map(|p| p.ext).unwrap_or(Ext::None);
             match al {
+                // x8 is the address temporary: the indirect result address goes last.
+                ArgLoc::G(8) => {}
                 ArgLoc::G(n) => self.place_g(a, X::R(n), ext),
                 ArgLoc::F(n) => self.place_f(a, V(n)),
                 ArgLoc::Stack(off) => {
@@ -980,9 +1361,22 @@ impl<'a> Cg<'a> {
                 }
             }
         }
+        if sig.sret {
+            self.place_g(args[0], AT, Ext::None);
+        }
+        self.tys = tys;
+        self.locs = locs;
         self.release_dying(i, args);
         self.reloc(RelocKind::Branch26, sym);
         self.e(enc::bl(0));
+        // Further results: registers by class, after the first result's.
+        self.call_rets.clear();
+        let (mut ng, mut nf) = (0u8, 0u8);
+        for p in sig.results() {
+            let n = if p.ty.is_float() { &mut nf } else { &mut ng };
+            self.call_rets.push((p.ty, *n));
+            *n += 1;
+        }
         if let Some(r) = result {
             if self.ty(r).is_float() {
                 let rd = self.dst_f(i, r);
@@ -1070,15 +1464,21 @@ impl<'a> Cg<'a> {
                     | InstKind::LocalGet(_)
                     | InstKind::GlobalGet(_)
                     | InstKind::DataAddr(_)
+                    | InstKind::SlotAddr(_)
+                    | InstKind::StaticAddr(_)
+                    | InstKind::PtrAdd { .. }
+                    | InstKind::CallResult { .. }
                     | InstKind::Un { .. }
                     | InstKind::Icmp { .. }
                     | InstKind::Fcmp { .. }
                     | InstKind::Cast { .. }
             ) || matches!(kind, InstKind::Bin { op, .. } if !matches!(op, BinOp::SDiv | BinOp::UDiv | BinOp::SRem | BinOp::URem));
             if pure && self.uses[r.index()] == 0 {
-                let mut ops = Vec::new();
-                operands(kind, |v| ops.push(v));
+                let mut ops = std::mem::take(&mut self.ops);
+                ops.clear();
+                operands(self.f, kind, |v| ops.push(v));
                 self.release_dying(i, &ops);
+                self.ops = ops;
                 return;
             }
         }
@@ -1109,16 +1509,13 @@ impl<'a> Cg<'a> {
             }
             InstKind::GlobalGet(g) => {
                 let t = self.m.globals[g.index()].ty;
+                // The destination first: choosing it may emit an eviction store, which must
+                // not land between the relocations and the instructions they patch.
+                let rt = if t.is_float() { Rt::V(self.dst_f(i, r)) } else { Rt::X(self.dst_g(i, r)) };
                 self.reloc(RelocKind::Page21, Sym::Global(g.0));
                 self.e(enc::adrp(AT, 0));
                 self.reloc(RelocKind::PageOff12, Sym::Global(g.0));
-                if t.is_float() {
-                    let rd = self.dst_f(i, r);
-                    self.e(enc::ls_uimm(Ls::Ldr(mem_of(t)), Rt::V(rd), AT, 0));
-                } else {
-                    let rd = self.dst_g(i, r);
-                    self.e(enc::ls_uimm(Ls::Ldr(mem_of(t)), Rt::X(rd), AT, 0));
-                }
+                self.e(enc::ls_uimm(Ls::Ldr(mem_of(t)), rt, AT, 0));
                 self.fin(r);
             }
             InstKind::GlobalSet(g, v) => {
@@ -1175,13 +1572,225 @@ impl<'a> Cg<'a> {
             InstKind::Cast { op, from, to, a } => self.cast(i, r, *op, *from, *to, *a),
             InstKind::Call { func, args } => {
                 let sig = &self.m.funcs[func.index()].sig;
+                let fun = self.f;
+                let args = fun.args(*args);
                 self.call(i, sig, args, args.len(), Sym::Func(func.0), result);
             }
             InstKind::CallExtern { ext, args, fixed } => {
                 let x = &self.m.externs[ext.index()];
-                let fixed = if x.variadic { *fixed } else { args.len() };
+                let fun = self.f;
+                let args = fun.args(*args);
+                let fixed = if x.variadic { *fixed as usize } else { args.len() };
                 self.call(i, &x.sig, args, fixed, Sym::Extern(ext.0), result);
             }
+            InstKind::CallResult { idx } => {
+                let (t, n) = self.call_rets[*idx as usize];
+                if t.is_float() {
+                    let rd = self.dst_f(i, r);
+                    self.e(enc::fmov_reg(fsz(t), rd, V(n)));
+                } else {
+                    let rd = self.dst_g(i, r);
+                    self.mov_g(Ty::I64, rd, X::R(n));
+                }
+                self.fin(r);
+            }
+            InstKind::SlotAddr(sl) => {
+                let off = self.slot_off[sl.index()];
+                self.addr_value(i, r, off);
+            }
+            InstKind::StaticAddr(st) => {
+                let rd = self.dst_g(i, r);
+                self.reloc(RelocKind::Page21, Sym::Static(st.0));
+                self.e(enc::adrp(rd, 0));
+                self.reloc(RelocKind::PageOff12, Sym::Static(st.0));
+                self.e(enc::add_imm(Sz::X, rd, rd, 0, false));
+                self.fin(r);
+            }
+            InstKind::PtrAdd { ptr, idx, scale, off } => self.ptr_add(i, r, *ptr, *idx, *scale, *off as i64),
+            InstKind::Load { ty, ptr, off } => {
+                let (base, o) = self.addr_of(*ptr, *off as i64, ty.bytes() as i64, S0);
+                self.release_dying(i, &[*ptr]);
+                let rt = if ty.is_float() { Rt::V(self.dst_f(i, r)) } else { Rt::X(self.dst_g(i, r)) };
+                self.mem(Ls::Ldr(mem_of(*ty)), rt, base, o);
+                self.fin(r);
+            }
+            InstKind::Store { ty, ptr, off, val } => {
+                // The value first: materializing a float constant goes through S0, which may
+                // then hold the base address.
+                let rt = if ty.is_float() { Rt::V(self.use_f(*val, F0)) } else { Rt::X(self.use_g(*val, S1)) };
+                let (base, o) = self.addr_of(*ptr, *off as i64, ty.bytes() as i64, S0);
+                self.mem(Ls::Str(mem_of(*ty)), rt, base, o);
+                self.release_dying(i, &[*ptr, *val]);
+            }
+            InstKind::MemCopy { dst, src, size } => {
+                self.mem_copy(*dst, Some(*src), *size);
+                self.release_dying(i, &[*dst, *src]);
+            }
+            InstKind::MemZero { dst, size } => {
+                self.mem_copy(*dst, None, *size);
+                self.release_dying(i, &[*dst]);
+            }
+            InstKind::BoundsCheck { idx, len } => {
+                // Trap unless idx < len (unsigned).
+                self.cmp_u64(*idx, *len);
+                self.branch(Label::Trap, BrKind::Cond(Cond::Hs));
+                self.release_dying(i, &[*idx, *len]);
+            }
+            InstKind::SliceCheck { lo, hi, len } => {
+                // Trap unless lo <= hi <= len (unsigned).
+                self.cmp_u64(*lo, *hi);
+                self.branch(Label::Trap, BrKind::Cond(Cond::Hi));
+                self.cmp_u64(*hi, *len);
+                self.branch(Label::Trap, BrKind::Cond(Cond::Hi));
+                self.release_dying(i, &[*lo, *hi, *len]);
+            }
+        }
+    }
+
+    /// The result `r` of instruction `i` is the address sp + `off`: kept as a rematerialized
+    /// location in Fast mode (unless it is computed into a local's home), else computed.
+    fn addr_value(&mut self, i: usize, r: ValueId, off: u32) {
+        if self.mode == Mode::Fast && self.coalesce[r.index()].is_none() {
+            self.loc[r.index()] = Loc::Addr(off);
+            self.owned[r.index()] = false;
+            return;
+        }
+        let rd = self.dst_g(i, r);
+        self.add_off(rd, X::Sp, off as i64);
+        self.fin(r);
+    }
+
+    fn ptr_add(&mut self, i: usize, r: ValueId, ptr: ValueId, idx: Option<ValueId>, scale: u32, off: i64) {
+        // A constant (or zero-scaled) index folds into the offset.
+        let (var, off) = match idx {
+            Some(_) if scale == 0 => (None, off),
+            Some(v) => match self.iconst_of(v) {
+                Some(k) => (None, off.wrapping_add((k as i64).wrapping_mul(scale as i64))),
+                None => (Some(v), off),
+            },
+            None => (None, off),
+        };
+        if var.is_none()
+            && let Loc::Addr(a) = self.loc[ptr.index()]
+        {
+            let o = a as i64 + off;
+            if (0..(1 << 24)).contains(&o) {
+                self.release_dying(i, &[ptr]);
+                if let Some(v) = idx {
+                    self.release_dying(i, &[v]);
+                }
+                return self.addr_value(i, r, o as u32);
+            }
+        }
+        let base = self.use_g_nz(ptr, S0);
+        let ri = var.map(|v| self.use_g(v, S1));
+        self.release_dying(i, &[ptr]);
+        if let Some(v) = idx {
+            self.release_dying(i, &[v]);
+        }
+        let rd = self.dst_g(i, r);
+        // Intermediates go to S0/AT; only the last instruction writes rd (which may share a
+        // register with an operand).
+        match ri {
+            Some(ri) => {
+                let tmp = if off == 0 { rd } else { S0 };
+                if scale.is_power_of_two() {
+                    self.e(enc::add_reg(Sz::X, tmp, base, ri, Shift::Lsl, scale.trailing_zeros()));
+                } else {
+                    self.mov_imm(Sz::X, AT, scale as u64);
+                    self.e(enc::madd(Sz::X, tmp, ri, AT, base));
+                }
+                if off != 0 {
+                    self.add_off(rd, S0, off);
+                }
+            }
+            None => self.add_off(rd, base, off),
+        }
+        self.fin(r);
+    }
+
+    /// `cmp a, b` as unsigned 64-bit values.
+    fn cmp_u64(&mut self, a: ValueId, b: ValueId) {
+        if let Some(k) = self.iconst_of(b)
+            && k < 4096
+        {
+            let ra = self.use_g_nz(a, S0);
+            self.e(enc::cmp_imm(Sz::X, ra, k as u32));
+        } else {
+            let ra = self.use_g(a, S0);
+            let rb = self.use_g(b, S1);
+            self.e(enc::cmp_reg(Sz::X, ra, rb));
+        }
+    }
+
+    /// `MemCopy` (src given) or `MemZero`: inline chunks up to `INLINE_MEM` bytes, else a
+    /// 16-byte `ldp`/`stp` loop through v30/v31 followed by the tail. Registers: S0 = source,
+    /// S1 = destination, S2 = loop counter, AT/S2 = data.
+    fn mem_copy(&mut self, dst: ValueId, src: Option<ValueId>, size: u32) {
+        if size == 0 {
+            return;
+        }
+        let (s_base, d_base);
+        if size <= INLINE_MEM {
+            s_base = match src {
+                Some(v) => self.use_g_nz(v, S0),
+                None => X::Zr,
+            };
+            d_base = self.use_g_nz(dst, S1);
+        } else {
+            s_base = match src {
+                Some(v) => self.own_g(v, S0),
+                None => X::Zr,
+            };
+            d_base = self.own_g(dst, S1);
+            let n = size / 16;
+            self.mov_imm(Sz::X, S2, n as u64);
+            let top = self.code.len();
+            match src {
+                Some(_) => {
+                    self.e(enc::pair(true, Idx::Post, Rt::V(F0), Rt::V(F1), s_base, 16));
+                    self.e(enc::pair(false, Idx::Post, Rt::V(F0), Rt::V(F1), d_base, 16));
+                }
+                None => self.e(enc::pair(false, Idx::Post, Rt::X(X::Zr), Rt::X(X::Zr), d_base, 16)),
+            }
+            self.e(enc::subs_imm(Sz::X, S2, S2, 1, false));
+            let back = (top as i64 - self.code.len() as i64) * 4;
+            self.e(enc::b_cond(Cond::Ne, back));
+        }
+        let start = if size <= INLINE_MEM { 0 } else { size / 16 * 16 };
+        let mut k = 0u32;
+        let rest = size - start;
+        while k < rest {
+            let left = rest - k;
+            let o = k as i64;
+            if left >= 16 {
+                match src {
+                    Some(_) => {
+                        self.e(enc::pair(true, Idx::Offset, Rt::X(AT), Rt::X(S2), s_base, o));
+                        self.e(enc::pair(false, Idx::Offset, Rt::X(AT), Rt::X(S2), d_base, o));
+                    }
+                    None => self.e(enc::pair(false, Idx::Offset, Rt::X(X::Zr), Rt::X(X::Zr), d_base, o)),
+                }
+                k += 16;
+                continue;
+            }
+            let m = if left >= 8 {
+                Mem::X
+            } else if left >= 4 {
+                Mem::W
+            } else if left >= 2 {
+                Mem::H
+            } else {
+                Mem::B
+            };
+            match src {
+                Some(_) => {
+                    self.e(enc::ls_uimm(Ls::Ldr(m), Rt::X(AT), s_base, o));
+                    self.e(enc::ls_uimm(Ls::Str(m), Rt::X(AT), d_base, o));
+                }
+                None => self.e(enc::ls_uimm(Ls::Str(m), Rt::X(X::Zr), d_base, o)),
+            }
+            k += m.bytes() as u32;
         }
     }
 
@@ -1197,8 +1806,18 @@ impl<'a> Cg<'a> {
     }
 }
 
+/// Whether `k` defines a value from a call's result registers while further results of
+/// that call are still unread: a call with several results, or a `CallResult`.
+fn reads_call_results(m: &Module, k: &InstKind) -> bool {
+    match k {
+        InstKind::Call { func, .. } => !m.funcs[func.index()].sig.rets.is_empty(),
+        InstKind::CallResult { .. } => true,
+        _ => false,
+    }
+}
+
 /// Compile one function.
-pub fn compile(m: &Module, f: &Func, mode: Mode) -> Result<FuncCode, String> {
+pub fn compile(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch) -> Result<FuncCode, String> {
     let nv = f.value_types.len();
     let nl = f.locals.len();
     let nparams = f.sig.params.len();
@@ -1206,42 +1825,55 @@ pub fn compile(m: &Module, f: &Func, mode: Mode) -> Result<FuncCode, String> {
         m,
         f,
         mode,
-        code: Vec::with_capacity(f.blocks.iter().map(|b| b.insts.len()).sum::<usize>() * 2 + 16),
+        code: reuse(&mut sc.code, 0, 0),
         err: None,
-        relocs: Vec::new(),
-        fixups: Vec::new(),
-        block_pos: vec![0; f.blocks.len()],
+        relocs: reuse(&mut sc.relocs, 0, (0, RelocKind::Branch26, Sym::Func(0))),
+        fixups: reuse(&mut sc.fixups, 0, (0, Label::Trap, BrKind::B)),
+        block_pos: reuse(&mut sc.block_pos, f.blocks.len(), 0),
         trap_used: false,
         outgoing: 0,
-        home: vec![Loc::Unset; nl],
+        home: reuse(&mut sc.home, nl, Loc::Unset),
+        slot_off: reuse(&mut sc.slot_off, 0, 0),
         slot_top: 0,
         slot_max: 0,
-        free_slots: Vec::new(),
+        free_slots: reuse(&mut sc.free_slots, 0, 0),
         used_callee_g: 0,
         used_callee_f: 0,
         pool_g: 0,
         pool_f: 0,
         free_g: 0,
         free_f: 0,
-        loc: vec![Loc::Unset; nv],
-        owned: vec![false; nv],
-        uses: vec![0; nv],
-        last_use: vec![0; nv],
-        def_pos: vec![0; nv],
-        crosses: vec![false; nv],
-        alias_ok: vec![false; nv],
-        coalesce: vec![None; nv],
-        hint: vec![None; nv],
+        loc: reuse(&mut sc.loc, nv, Loc::Unset),
+        owned: reuse(&mut sc.owned, nv, false),
+        uses: reuse(&mut sc.uses, nv, 0),
+        last_use: reuse(&mut sc.last_use, nv, 0),
+        def_pos: reuse(&mut sc.def_pos, nv, 0),
+        crosses: reuse(&mut sc.crosses, nv, false),
+        alias_ok: reuse(&mut sc.alias_ok, nv, false),
+        coalesce: reuse(&mut sc.coalesce, nv, None),
+        hint: reuse(&mut sc.hint, nv, None),
+        holder_g: [0; 32],
+        holder_f: [0; 32],
+        cur_block: 0,
+        nu_built: false,
+        use_off: reuse(&mut sc.use_off, nv, 0),
+        use_pos: std::mem::take(&mut sc.use_pos),
+        evictions: 0,
         gen_: 0,
-        tag_a: vec![(0, 0); nl],
-        tag_b: vec![(0, 0); nl],
-        alias_until: vec![(0, 0); nl],
+        tag_a: reuse(&mut sc.tag_a, nl, (0, 0)),
+        tag_b: reuse(&mut sc.tag_b, nl, (0, 0)),
+        alias_until: reuse(&mut sc.alias_until, nl, (0, 0)),
+        calls: std::mem::take(&mut sc.calls),
+        tys: std::mem::take(&mut sc.tys),
+        locs: std::mem::take(&mut sc.locs),
+        call_rets: Vec::new(),
+        ops: std::mem::take(&mut sc.ops),
     };
 
     // ---- function-wide pre-pass: calls, outgoing area, local weights.
     let mut has_calls = false;
     let mut outgoing = 0u32;
-    let mut depth = vec![0u32; f.blocks.len()];
+    let mut depth = reuse(&mut sc.depth, f.blocks.len(), 0u32);
     for (bi, blk) in f.blocks.iter().enumerate() {
         let targets: &[oir::BlockId] = match &blk.term {
             Term::Jump(t) => std::slice::from_ref(t),
@@ -1249,42 +1881,43 @@ pub fn compile(m: &Module, f: &Func, mode: Mode) -> Result<FuncCode, String> {
             _ => &[],
         };
         // Back edge t <= bi: every block in [t, bi] is inside a loop.
-        let mut spans = Vec::new();
         for t in targets {
             if t.index() <= bi {
-                spans.push(t.index());
+                for d in &mut depth[t.index()..=bi] {
+                    *d += 1;
+                }
             }
         }
-        for t in spans {
-            for d in &mut depth[t..=bi] {
-                *d += 1;
-            }
-        }
-        for inst in &blk.insts {
+        for inst in f.insts_of(blk) {
             let (sig, args, fixed) = match &inst.kind {
-                InstKind::Call { func, args } => (&m.funcs[func.index()].sig, args, args.len()),
+                InstKind::Call { func, args } => {
+                    let args = f.args(*args);
+                    (&m.funcs[func.index()].sig, args, args.len())
+                }
                 InstKind::CallExtern { ext, args, fixed } => {
                     let x = &m.externs[ext.index()];
-                    (&x.sig, args, if x.variadic { *fixed } else { args.len() })
+                    let args = f.args(*args);
+                    (&x.sig, args, if x.variadic { *fixed as usize } else { args.len() })
                 }
                 _ => continue,
             };
             has_calls = true;
-            let tys: Vec<Ty> = args.iter().map(|a| f.value_types[a.index()]).collect();
-            let (_, stack) = assign_args(&sig.params, &tys, fixed);
+            cg.tys.clear();
+            cg.tys.extend(args.iter().map(|a| f.value_types[a.index()]));
+            let stack = assign_args_into(sig, &cg.tys, fixed, &mut cg.locs);
             outgoing = outgoing.max(stack);
         }
     }
     cg.outgoing = align(outgoing, 16);
     cg.slot_top = cg.outgoing;
 
-    let mut weight = vec![0u64; nl];
+    let mut weight = reuse(&mut sc.weight, nl, 0u64);
     for w in &mut weight[..nparams] {
         *w += 1;
     }
     for (bi, blk) in f.blocks.iter().enumerate() {
         let w = 8u64.pow(depth[bi].min(5));
-        for inst in &blk.insts {
+        for inst in f.insts_of(blk) {
             if let InstKind::LocalGet(l) | InstKind::LocalSet(l, _) = inst.kind {
                 weight[l.index()] += w;
             }
@@ -1298,10 +1931,11 @@ pub fn compile(m: &Module, f: &Func, mode: Mode) -> Result<FuncCode, String> {
         // Leaf: caller-saved registers first (no save cost); keep some for values.
         (Mode::Fast, false) => (G_CALLER & 0x0e00 | G_CALLEE, F_CALLER & 0x01ff_0000, 10, 9),
     };
-    let mut order: Vec<usize> = (0..nl).filter(|&l| weight[l] >= 2).collect();
+    let mut order = reuse(&mut sc.order, 0, 0usize);
+    order.extend((0..nl).filter(|&l| weight[l] >= 2));
     order.sort_by(|&a, &b| weight[b].cmp(&weight[a]).then(a.cmp(&b)));
     let (mut ng, mut nf) = (0, 0);
-    for l in order {
+    for &l in &order {
         let t = f.locals[l];
         let take = |avail: &mut u32| {
             let r = avail.trailing_zeros() as u8;
@@ -1331,6 +1965,17 @@ pub fn compile(m: &Module, f: &Func, mode: Mode) -> Result<FuncCode, String> {
             cg.slot_top += 8;
         }
     }
+    // Stack slots (memory objects) above the local homes, each at its alignment.
+    let mut top = cg.slot_top as u64;
+    for sl in &f.slots {
+        let o = top.div_ceil(sl.align.max(1) as u64) * sl.align.max(1) as u64;
+        cg.slot_off.push(o.min(u32::MAX as u64) as u32);
+        top = o + sl.size as u64;
+    }
+    if top.div_ceil(16) * 16 >= FRAME_LIMIT as u64 {
+        return Err(format!("{}: stack frame of at least {} bytes exceeds the native backend's limit (16 MiB)", f.name, top.div_ceil(16) * 16));
+    }
+    cg.slot_top = align(top as u32, 8);
     cg.slot_max = cg.slot_top;
     let homes_end = cg.slot_top;
     let homes_g: u32 = cg.home.iter().filter_map(|h| if let Loc::G(r) = h { Some(1u32 << r) } else { None }).fold(0, |a, b| a | b);
@@ -1341,12 +1986,15 @@ pub fn compile(m: &Module, f: &Func, mode: Mode) -> Result<FuncCode, String> {
     }
 
     // ---- entry: parameters to their homes, zero-initialise locals that may be read first.
-    let ptys: Vec<Ty> = f.sig.params.iter().map(|p| p.ty).collect();
-    let (plocs, _) = assign_args(&f.sig.params, &ptys, ptys.len());
-    let mut read_first = vec![false; nl];
+    let mut ptys = std::mem::take(&mut cg.tys);
+    let mut plocs = std::mem::take(&mut cg.locs);
+    ptys.clear();
+    ptys.extend(f.sig.params.iter().map(|p| p.ty));
+    assign_args_into(&f.sig, &ptys, ptys.len(), &mut plocs);
+    let mut read_first = reuse(&mut sc.read_first, nl, false);
     {
-        let mut written = vec![false; nl];
-        for inst in &f.blocks[0].insts {
+        let mut written = reuse(&mut sc.written, nl, false);
+        for inst in f.block_insts(0) {
             match inst.kind {
                 InstKind::LocalGet(l) if !written[l.index()] => read_first[l.index()] = true,
                 InstKind::LocalSet(l, _) => written[l.index()] = true,
@@ -1355,7 +2003,7 @@ pub fn compile(m: &Module, f: &Func, mode: Mode) -> Result<FuncCode, String> {
         }
         // Reads in other blocks of locals never written in the entry block.
         for blk in &f.blocks[1..] {
-            for inst in &blk.insts {
+            for inst in f.insts_of(blk) {
                 if let InstKind::LocalGet(l) = inst.kind
                     && !written[l.index()]
                 {
@@ -1363,6 +2011,7 @@ pub fn compile(m: &Module, f: &Func, mode: Mode) -> Result<FuncCode, String> {
                 }
             }
         }
+        give(&mut sc.written, written);
     }
     for (k, pl) in plocs.iter().enumerate() {
         if weight[k] <= 1 {
@@ -1372,6 +2021,11 @@ pub fn compile(m: &Module, f: &Func, mode: Mode) -> Result<FuncCode, String> {
         let h = cg.home[k];
         match (*pl, h) {
             (ArgLoc::G(n), Loc::G(r)) => cg.e(enc::mov_reg(Sz::X, X::R(r), X::R(n))),
+            (ArgLoc::G(8), Loc::Slot(off)) => {
+                // `slot` may use x8 (AT) as its address temporary.
+                cg.e(enc::mov_reg(Sz::X, S1, AT));
+                cg.slot(false, Rt::X(S1), off);
+            }
             (ArgLoc::G(n), Loc::Slot(off)) => cg.slot(false, Rt::X(X::R(n)), off),
             (ArgLoc::F(n), Loc::F(r)) => cg.e(enc::fmov_reg(Fsz::D, V(r), V(n))),
             (ArgLoc::F(n), Loc::Slot(off)) => cg.slot(false, Rt::V(V(n)), off),
@@ -1394,6 +2048,8 @@ pub fn compile(m: &Module, f: &Func, mode: Mode) -> Result<FuncCode, String> {
             _ => cg.bug("parameter home mismatch"),
         }
     }
+    cg.tys = ptys;
+    cg.locs = plocs;
     for l in nparams..nl {
         if !read_first[l] {
             continue;
@@ -1415,9 +2071,11 @@ pub fn compile(m: &Module, f: &Func, mode: Mode) -> Result<FuncCode, String> {
         // Spill slots are block-local (values never cross blocks): reuse them per block.
         cg.free_slots.clear();
         cg.slot_top = homes_end;
+        cg.cur_block = bi;
+        cg.nu_built = false;
         let fused = cg.prepass(bi);
         let mut pending: Option<Cond> = None;
-        for (i, inst) in blk.insts.iter().enumerate() {
+        for (i, inst) in f.insts_of(blk).iter().enumerate() {
             if Some(i) == fused {
                 let c = match &inst.kind {
                     InstKind::Icmp { cc, ty, a, b } => {
@@ -1477,8 +2135,33 @@ pub fn compile(m: &Module, f: &Func, mode: Mode) -> Result<FuncCode, String> {
                     cg.branch(Label::Epilogue, BrKind::B);
                 }
             }
+            Term::RetN(a) => {
+                // Operands live in pool registers, slots or constants (argument-register
+                // hints are only given to call arguments and `Ret` values), so the result
+                // registers can be written in order.
+                let (mut ng, mut nf) = (0u8, 0u8);
+                for (&v, p) in f.args(*a).iter().zip(f.sig.results()) {
+                    if p.ty.is_float() {
+                        cg.place_f(v, V(nf));
+                        nf += 1;
+                    } else {
+                        cg.place_g(v, X::R(ng), p.ext);
+                        ng += 1;
+                    }
+                }
+                if next != nb {
+                    cg.branch(Label::Epilogue, BrKind::B);
+                }
+            }
             Term::Unreachable => cg.e(enc::brk(1)),
         }
+    }
+    // The frame limit is checked before reporting body errors: slots beyond it cannot be
+    // addressed, so their (refused) encodings would otherwise surface as internal errors.
+    // (Slots below the limit are always addressable; saves are added and checked below.)
+    if align(cg.slot_max, 16) >= FRAME_LIMIT {
+        let frame = align(cg.slot_max, 16);
+        return Err(format!("{}: stack frame of at least {frame} bytes exceeds the native backend's limit (16 MiB)", f.name));
     }
     if let Some(e) = cg.err {
         return Err(e);
@@ -1501,10 +2184,10 @@ pub fn compile(m: &Module, f: &Func, mode: Mode) -> Result<FuncCode, String> {
     }
     let save = 16 * pairs.len() as u32;
     let frame = align(save + cg.slot_max, 16);
-    if frame >= 1 << 24 {
+    if frame >= FRAME_LIMIT {
         return Err(format!("{}: stack frame of {frame} bytes exceeds the native backend's limit (16 MiB)", f.name));
     }
-    let mut pro = Vec::with_capacity(4 + pairs.len());
+    let mut pro = reuse(&mut sc.pro, 0, 0);
     let mut err = None;
     let mut p = |r: Result<u32, enc::EncError>| match r {
         Ok(w) => pro.push(w),
@@ -1521,7 +2204,7 @@ pub fn compile(m: &Module, f: &Func, mode: Mode) -> Result<FuncCode, String> {
     for (k, (a, b)) in pairs.iter().enumerate() {
         p(enc::pair(false, Idx::Offset, *a, *b, FP, -16 * (k as i64 + 1)));
     }
-    let mut epi = Vec::with_capacity(4 + pairs.len());
+    let mut epi = reuse(&mut sc.epi, 0, 0);
     let mut q = |r: Result<u32, enc::EncError>| match r {
         Ok(w) => epi.push(w),
         Err(e) => err = Some(e.to_string()),
@@ -1539,7 +2222,8 @@ pub fn compile(m: &Module, f: &Func, mode: Mode) -> Result<FuncCode, String> {
     // ---- assemble: prologue ++ body ++ epilogue ++ [trap], resolve branches.
     let base = pro.len();
     let body_len = cg.code.len();
-    let mut words = pro;
+    let mut words = reuse(&mut sc.words, 0, 0);
+    words.extend_from_slice(&pro);
     words.extend_from_slice(&cg.code);
     let epi_pos = words.len();
     words.extend_from_slice(&epi);
@@ -1547,7 +2231,7 @@ pub fn compile(m: &Module, f: &Func, mode: Mode) -> Result<FuncCode, String> {
     if cg.trap_used {
         words.push(enc::brk(1).expect("valid"));
     }
-    for (at, label, kind) in cg.fixups {
+    for &(at, label, kind) in &cg.fixups {
         let from = base + at;
         let to = match label {
             Label::Block(b) => base + cg.block_pos[b as usize] as usize,
@@ -1563,6 +2247,69 @@ pub fn compile(m: &Module, f: &Func, mode: Mode) -> Result<FuncCode, String> {
         words[from] = w.map_err(|e| format!("{}: {e} (function too large for a single-pass branch layout)", f.name))?;
     }
     debug_assert_eq!(epi_pos, base + body_len);
-    let relocs = cg.relocs.into_iter().map(|(off, k, s)| (off + 4 * base as u32, k, s)).collect();
-    Ok(FuncCode { words, relocs, unwind })
+    let mut relocs = reuse(&mut sc.out_relocs, 0, (0, RelocKind::Branch26, Sym::Func(0)));
+    relocs.extend(cg.relocs.iter().map(|&(off, k, s)| (off + 4 * base as u32, k, s)));
+    give(&mut sc.pro, pro);
+    give(&mut sc.epi, epi);
+    give(&mut sc.code, cg.code);
+    give(&mut sc.relocs, cg.relocs);
+    give(&mut sc.fixups, cg.fixups);
+    give(&mut sc.block_pos, cg.block_pos);
+    give(&mut sc.home, cg.home);
+    give(&mut sc.slot_off, cg.slot_off);
+    give(&mut sc.free_slots, cg.free_slots);
+    let evictions = cg.evictions;
+    give(&mut sc.loc, cg.loc);
+    give(&mut sc.owned, cg.owned);
+    give(&mut sc.uses, cg.uses);
+    give(&mut sc.last_use, cg.last_use);
+    give(&mut sc.def_pos, cg.def_pos);
+    give(&mut sc.crosses, cg.crosses);
+    give(&mut sc.alias_ok, cg.alias_ok);
+    give(&mut sc.coalesce, cg.coalesce);
+    give(&mut sc.hint, cg.hint);
+    give(&mut sc.use_off, cg.use_off);
+    give(&mut sc.use_pos, cg.use_pos);
+    give(&mut sc.tag_a, cg.tag_a);
+    give(&mut sc.tag_b, cg.tag_b);
+    give(&mut sc.alias_until, cg.alias_until);
+    give(&mut sc.calls, cg.calls);
+    give(&mut sc.tys, cg.tys);
+    give(&mut sc.locs, cg.locs);
+    give(&mut sc.ops, cg.ops);
+    give(&mut sc.depth, depth);
+    give(&mut sc.weight, weight);
+    give(&mut sc.order, order);
+    give(&mut sc.read_first, read_first);
+    check_relocs(&words, &relocs).map_err(|e| format!("{}: {e}", f.name))?;
+    Ok(FuncCode { words, relocs, unwind, evictions })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relocation_targets_are_checked() {
+        let adrp = 0x9000_0008; // adrp x8, 0
+        let ldr = 0xf940_0100; // ldr x0, [x8]
+        let add = 0x9100_0100; // add x0, x8, #0
+        let bl = 0x9400_0000;
+        let str_sp = 0xf900_07e9; // str x9, [sp, #8]
+        let ok = [
+            (0, RelocKind::Page21, Sym::Global(0)),
+            (4, RelocKind::PageOff12, Sym::Global(0)),
+            (8, RelocKind::PageOff12, Sym::Data(0)),
+            (12, RelocKind::Branch26, Sym::Func(0)),
+        ];
+        assert!(check_relocs(&[adrp, ldr, add, bl], &ok).is_ok());
+        // An eviction store between ADRP and the load it pairs with (the M3A bug this
+        // check was added for): the PageOff12 relocation lands on a store with an offset.
+        let bad = [(0, RelocKind::Page21, Sym::Global(0)), (4, RelocKind::PageOff12, Sym::Global(0))];
+        assert!(check_relocs(&[adrp, str_sp, ldr], &bad).is_err());
+        assert!(check_relocs(&[ldr], &[(0, RelocKind::Page21, Sym::Global(0))]).is_err());
+        assert!(check_relocs(&[adrp], &[(0, RelocKind::Branch26, Sym::Func(0))]).is_err());
+        assert!(check_relocs(&[0x9100_0500], &[(0, RelocKind::PageOff12, Sym::Data(0))]).is_err(), "nonzero addend");
+        assert!(check_relocs(&[], &[(0, RelocKind::Branch26, Sym::Func(0))]).is_err(), "out of range");
+    }
 }

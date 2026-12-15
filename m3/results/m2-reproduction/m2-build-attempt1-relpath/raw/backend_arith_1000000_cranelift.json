@@ -1,0 +1,43 @@
+{
+ "kind": "arith",
+ "size": 1000000,
+ "seed": 1,
+ "backend": "cranelift",
+ "modules": 1,
+ "funcs": 5441,
+ "blocks": 21509,
+ "oir_insts": 1048784,
+ "gen_ns": 43190209,
+ "verify_ns": 9470166,
+ "first_ns": 837009125,
+ "reps_ns": [
+  831953042,
+  835822625,
+  832299375
+ ],
+ "median_ns": 832299375,
+ "min_ns": 831953042,
+ "cv": 0.0021,
+ "ns_per_inst": 793.59,
+ "instructions_median": 12342887752,
+ "instructions_per_inst": 11768.8,
+ "codegen_ns": 762499396,
+ "object_ns": 1084875,
+ "translate_ns": 66831510,
+ "setup_ns": 1825375,
+ "alloc_bytes": 685609802,
+ "alloc_calls": 1057997,
+ "footprint_peak_before": 78676448,
+ "footprint_peak_after": 98271736,
+ "obj_bytes": 5975960,
+ "text_bytes": 5779260,
+ "process": {
+  "wall_s": 3.4,
+  "user_s": 3.38,
+  "sys_s": 0.02,
+  "max_rss_bytes": 101253120,
+  "peak_footprint_bytes": 98533880,
+  "instructions_retired": 49916532705,
+  "cycles_elapsed": 11527078306
+ }
+}

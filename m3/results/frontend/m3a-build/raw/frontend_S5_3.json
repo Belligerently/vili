@@ -1,0 +1,141 @@
+{
+ "file": "<repo>/work/m1bench/S5_synth_100k.odin",
+ "bytes": 1769319,
+ "lines": 118265,
+ "tokens": 594071,
+ "exprs": 264014,
+ "decls": 5503,
+ "oir_insts": 451027,
+ "oir_funcs": 5502,
+ "reps": 5,
+ "frontend_median_ns": 48636709,
+ "frontend_min_ns": 48253418,
+ "frontend_instructions_median": 835449792,
+ "frontend_alloc_bytes": 130925786,
+ "frontend_alloc_calls": 687560,
+ "footprint_peak_before": 3064240,
+ "footprint_peak_after_cold": 65389048,
+ "footprint_peak_end": 143573640,
+ "phases": {
+  "lex": {
+   "cold_ns": 13387166,
+   "cold_instructions": 96399108,
+   "alloc_bytes": 15923844,
+   "alloc_calls": 2,
+   "peak_live": 10615896,
+   "retained": 10615896,
+   "median_ns": 5701875,
+   "min_ns": 5629875,
+   "cv": 0.0108,
+   "instructions_median": 96627937,
+   "reps_ns": [
+    5701875,
+    5702584,
+    5629875,
+    5676417,
+    5817416
+   ]
+  },
+  "parse": {
+   "cold_ns": 25059750,
+   "cold_instructions": 249947629,
+   "alloc_bytes": 49777811,
+   "alloc_calls": 33164,
+   "peak_live": 35790897,
+   "retained": 23986594,
+   "median_ns": 14749459,
+   "min_ns": 14677291,
+   "cv": 0.0055,
+   "instructions_median": 245052514,
+   "reps_ns": [
+    14895083,
+    14749459,
+    14866125,
+    14746667,
+    14677291
+   ]
+  },
+  "check": {
+   "cold_ns": 24198250,
+   "cold_instructions": 332211201,
+   "alloc_bytes": 29452572,
+   "alloc_calls": 379325,
+   "peak_live": 13862628,
+   "retained": 13722564,
+   "median_ns": 18800958,
+   "min_ns": 18581167,
+   "cv": 0.0051,
+   "instructions_median": 321029135,
+   "reps_ns": [
+    18581167,
+    18679500,
+    18800958,
+    18815334,
+    18821708
+   ]
+  },
+  "lower": {
+   "cold_ns": 15475209,
+   "cold_instructions": 250226732,
+   "alloc_bytes": 47819691,
+   "alloc_calls": 264055,
+   "peak_live": 21149076,
+   "retained": 21104765,
+   "median_ns": 13264958,
+   "min_ns": 12902458,
+   "cv": 0.0244,
+   "instructions_median": 235062780,
+   "reps_ns": [
+    13893292,
+    13373458,
+    13179500,
+    12902458,
+    13264958
+   ]
+  },
+  "verify": {
+   "cold_ns": 2051459,
+   "cold_instructions": 35226707,
+   "alloc_bytes": 3875712,
+   "alloc_calls": 11016,
+   "peak_live": 208912,
+   "retained": 0,
+   "median_ns": 1810708,
+   "min_ns": 1773000,
+   "cv": 0.0148,
+   "instructions_median": 34260974,
+   "reps_ns": [
+    1844625,
+    1834292,
+    1810708,
+    1788959,
+    1773000
+   ]
+  },
+  "drop": {
+   "cold_ns": 1911375,
+   "cold_instructions": 21544592,
+   "alloc_bytes": 0,
+   "alloc_calls": 0,
+   "peak_live": 0,
+   "retained": -58813923,
+   "median_ns": 1109292,
+   "min_ns": 1098750,
+   "cv": 0.0165,
+   "instructions_median": 15133655,
+   "reps_ns": [
+    1108083,
+    1151667,
+    1109292,
+    1121625,
+    1098750
+   ]
+  }
+ },
+ "time_l": {
+  "real_s": 0.37,
+  "max_rss": 163168256,
+  "peak_footprint": 143573640,
+  "instructions": 5761107498
+ }
+}

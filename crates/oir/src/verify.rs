@@ -61,8 +61,14 @@ impl std::fmt::Display for VerifyError {
 pub fn verify_module(m: &Module) -> Result<(), Vec<VerifyError>> {
     let mut errs = Vec::new();
     let mut names = std::collections::HashSet::new();
-    let symbols =
-        m.funcs.iter().map(|f| &f.name).chain(m.externs.iter().map(|e| &e.name)).chain(m.globals.iter().map(|g| &g.name)).chain(m.data.iter().map(|d| &d.name));
+    let symbols = m
+        .funcs
+        .iter()
+        .map(|f| &f.name)
+        .chain(m.externs.iter().map(|e| &e.name))
+        .chain(m.globals.iter().map(|g| &g.name))
+        .chain(m.data.iter().map(|d| &d.name))
+        .chain(m.statics.iter().map(|s| &s.name));
     for name in symbols {
         if name.is_empty() || name.contains('\0') {
             errs.push(VerifyError { func: name.clone(), block: None, msg: "invalid symbol name (empty or contains NUL)".into() });
@@ -82,20 +88,59 @@ pub fn verify_module(m: &Module) -> Result<(), Vec<VerifyError>> {
             errs.push(VerifyError { func: g.name.clone(), block: None, msg: format!("global initialiser {:#x} not truncated to {}", g.init, g.ty.name()) });
         }
     }
+    for st in &m.statics {
+        let mut e = |msg: String| errs.push(VerifyError { func: st.name.clone(), block: None, msg });
+        if st.size > 1 << 31 {
+            e("static too large".into());
+        }
+        if !valid_align(st.align) {
+            e(format!("static alignment {} is not a power of two in 1..=16", st.align));
+        }
+        if st.init.len() > st.size as usize {
+            e("static initialiser longer than the static".into());
+        }
+        for &(off, target) in &st.relocs {
+            if off as u64 + 8 > st.size as u64 {
+                e(format!("relocation at +{off} outside the static"));
+            }
+            let ok = match target {
+                AddrOf::Data(d, _) => d.index() < m.data.len(),
+                AddrOf::Static(x, _) => x.index() < m.statics.len(),
+                AddrOf::Func(fi) => fi.index() < m.funcs.len(),
+            };
+            if !ok {
+                e(format!("relocation at +{off} to a missing item"));
+            }
+        }
+    }
     for f in &m.funcs {
         verify_func(m, f, &mut errs);
     }
     if errs.is_empty() { Ok(()) } else { Err(errs) }
 }
 
+fn valid_align(a: u32) -> bool {
+    a.is_power_of_two() && a <= 16
+}
+
 fn check_sig(sig: &Sig, who: &str, errs: &mut Vec<VerifyError>) {
     if sig.cc == CallConv::Odin && sig.params.last().map(|p| p.ty) != Some(Ty::Ptr) {
         errs.push(VerifyError { func: who.to_string(), block: None, msg: "odin convention requires a trailing ptr context parameter".into() });
     }
-    for p in sig.params.iter().chain(sig.ret.iter()) {
+    for p in sig.params.iter().chain(sig.results()) {
         if p.ext != Ext::None && !matches!(p.ty, Ty::I8 | Ty::I16) {
             errs.push(VerifyError { func: who.into(), block: None, msg: "extension on non-narrow type".into() });
         }
+    }
+    if !sig.rets.is_empty() && sig.ret.is_none() {
+        errs.push(VerifyError { func: who.into(), block: None, msg: "further results without a first result".into() });
+    }
+    let fl = sig.results().filter(|r| r.ty.is_float()).count();
+    if fl > 8 || sig.results().count() - fl > 8 {
+        errs.push(VerifyError { func: who.into(), block: None, msg: "more than 8 results of one register class".into() });
+    }
+    if sig.sret && sig.params.first().map(|p| p.ty) != Some(Ty::Ptr) {
+        errs.push(VerifyError { func: who.into(), block: None, msg: "indirect result address must be a ptr first parameter".into() });
     }
 }
 
@@ -112,6 +157,14 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
         err(None, "function has no blocks".into());
         return;
     }
+    for (i, sl) in f.slots.iter().enumerate() {
+        if sl.size > 1 << 31 {
+            err(None, format!("slot s{i} too large"));
+        }
+        if !valid_align(sl.align) {
+            err(None, format!("slot s{i} alignment {} is not a power of two in 1..=16", sl.align));
+        }
+    }
     if f.locals.len() < f.sig.params.len() {
         err(None, "fewer locals than parameters".into());
         return;
@@ -123,15 +176,16 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
     }
     let nvals = f.value_types.len();
     let mut defined_in: Vec<Option<u32>> = vec![None; nvals];
+    // Values usable so far in the current block: `live[v] == block index + 1` (one array
+    // per function, tagged by block, instead of a fresh array per block; M3A).
+    let mut live = vec![0u32; nvals];
     for (bi, b) in f.blocks.iter().enumerate() {
         let bi32 = bi as u32;
-        // Values usable so far in this block.
-        let mut live = vec![false; nvals];
         let ty_of = |v: ValueId| f.value_types.get(v.index()).copied();
         macro_rules! use_val {
             ($v:expr, $live:expr) => {{
                 let v: ValueId = $v;
-                if v.index() >= nvals || !$live[v.index()] {
+                if v.index() >= nvals || $live[v.index()] != bi32 + 1 {
                     err(Some(bi32), format!("use of {v} which is not defined earlier in this block"));
                     None
                 } else {
@@ -139,7 +193,27 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
                 }
             }};
         }
-        for inst in &b.insts {
+        macro_rules! expect_ty {
+            ($v:expr, $t:expr, $what:literal) => {{
+                if let Some(t) = use_val!($v, live)
+                    && t != $t
+                {
+                    err(Some(bi32), format!("{} has type {}, expected {}", $what, t.name(), $t.name()));
+                }
+            }};
+        }
+        let Some(insts) = f.get_insts(b) else {
+            err(Some(bi32), "instruction range out of bounds".into());
+            continue;
+        };
+        // Further results of the last call, still to be read with `CallResult`.
+        let mut pending: Vec<Ty> = Vec::new();
+        let mut next_idx = 1u32;
+        for inst in insts {
+            if !pending.is_empty() && !matches!(inst.kind, InstKind::CallResult { .. }) {
+                err(Some(bi32), "a call with further results must be followed by its call.result instructions".into());
+                pending.clear();
+            }
             let expect: Option<Ty> = match &inst.kind {
                 InstKind::Iconst { ty, imm } => {
                     if !(ty.is_int() || *ty == Ty::Ptr) {
@@ -258,6 +332,8 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
                         CastOp::FDemote => *from == Ty::F64 && *to == Ty::F32,
                         CastOp::SIntToF | CastOp::UIntToF => from.is_int() && to.is_float(),
                         CastOp::FToSInt | CastOp::FToUInt => from.is_float() && to.is_int(),
+                        CastOp::PtrToInt => *from == Ty::Ptr && *to == Ty::I64,
+                        CastOp::IntToPtr => *from == Ty::I64 && *to == Ty::Ptr,
                     };
                     if !ok {
                         err(Some(bi32), format!("invalid cast {op:?} {} -> {}", from.name(), to.name()));
@@ -270,6 +346,10 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
                         None
                     }
                     Some(callee) => {
+                        let args = f.get_args(*args).unwrap_or_else(|| {
+                            err(Some(bi32), format!("call @{}: argument range out of bounds", callee.name));
+                            &[]
+                        });
                         if args.len() != callee.sig.params.len() {
                             err(Some(bi32), format!("call @{}: wrong argument count", callee.name));
                         }
@@ -280,6 +360,8 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
                                 err(Some(bi32), format!("call @{}: argument type mismatch", callee.name));
                             }
                         }
+                        pending = callee.sig.rets.iter().rev().map(|r| r.ty).collect();
+                        next_idx = 1;
                         callee.sig.ret.map(|r| r.ty)
                     }
                 },
@@ -290,7 +372,12 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
                     }
                     Some(e) => {
                         let np = e.sig.params.len();
-                        let count_ok = if e.variadic { *fixed == np && args.len() >= np } else { *fixed == np && args.len() == np };
+                        let args = f.get_args(*args).unwrap_or_else(|| {
+                            err(Some(bi32), format!("call.extern @{}: argument range out of bounds", e.name));
+                            &[]
+                        });
+                        let fixed = *fixed as usize;
+                        let count_ok = if e.variadic { fixed == np && args.len() >= np } else { fixed == np && args.len() == np };
                         if !count_ok {
                             err(Some(bi32), format!("call.extern @{}: wrong argument count", e.name));
                         }
@@ -302,9 +389,79 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
                                 }
                             }
                         }
+                        pending = e.sig.rets.iter().rev().map(|r| r.ty).collect();
+                        next_idx = 1;
                         e.sig.ret.map(|r| r.ty)
                     }
                 },
+                InstKind::CallResult { idx } => match pending.pop() {
+                    Some(t) if *idx == next_idx => {
+                        next_idx += 1;
+                        Some(t)
+                    }
+                    _ => {
+                        err(Some(bi32), format!("call.result {idx} does not follow its call"));
+                        pending.clear();
+                        None
+                    }
+                },
+                InstKind::SlotAddr(sl) => {
+                    if sl.index() >= f.slots.len() {
+                        err(Some(bi32), format!("bad slot {sl}"));
+                    }
+                    Some(Ty::Ptr)
+                }
+                InstKind::StaticAddr(st) => {
+                    if st.index() >= m.statics.len() {
+                        err(Some(bi32), format!("bad static {st}"));
+                    }
+                    Some(Ty::Ptr)
+                }
+                InstKind::PtrAdd { ptr, idx, scale, .. } => {
+                    expect_ty!(*ptr, Ty::Ptr, "ptr.add base");
+                    if let Some(i) = idx {
+                        expect_ty!(*i, Ty::I64, "ptr.add index");
+                    }
+                    if *scale > 1 << 31 {
+                        err(Some(bi32), "ptr.add scale too large".into());
+                    }
+                    Some(Ty::Ptr)
+                }
+                InstKind::Load { ty, ptr, .. } => {
+                    expect_ty!(*ptr, Ty::Ptr, "load address");
+                    Some(*ty)
+                }
+                InstKind::Store { ty, ptr, val, .. } => {
+                    expect_ty!(*ptr, Ty::Ptr, "store address");
+                    expect_ty!(*val, *ty, "stored value");
+                    None
+                }
+                InstKind::MemCopy { dst, src, size } => {
+                    expect_ty!(*dst, Ty::Ptr, "mem.copy destination");
+                    expect_ty!(*src, Ty::Ptr, "mem.copy source");
+                    if *size > 1 << 31 {
+                        err(Some(bi32), "mem.copy size too large".into());
+                    }
+                    None
+                }
+                InstKind::MemZero { dst, size } => {
+                    expect_ty!(*dst, Ty::Ptr, "mem.zero destination");
+                    if *size > 1 << 31 {
+                        err(Some(bi32), "mem.zero size too large".into());
+                    }
+                    None
+                }
+                InstKind::BoundsCheck { idx, len } => {
+                    expect_ty!(*idx, Ty::I64, "check.bounds index");
+                    expect_ty!(*len, Ty::I64, "check.bounds length");
+                    None
+                }
+                InstKind::SliceCheck { lo, hi, len } => {
+                    expect_ty!(*lo, Ty::I64, "check.slice low");
+                    expect_ty!(*hi, Ty::I64, "check.slice high");
+                    expect_ty!(*len, Ty::I64, "check.slice length");
+                    None
+                }
             };
             match (inst.result, expect) {
                 (Some(r), Some(t)) => {
@@ -319,7 +476,7 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
                     if f.value_types[r.index()] != t {
                         err(Some(bi32), format!("{r} recorded type differs from instruction type"));
                     }
-                    live[r.index()] = true;
+                    live[r.index()] = bi32 + 1;
                 }
                 (None, Some(_)) if !matches!(inst.kind, InstKind::Call { .. } | InstKind::CallExtern { .. }) => {
                     err(Some(bi32), "instruction result discarded without a value id".into());
@@ -327,6 +484,9 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
                 (Some(r), None) => err(Some(bi32), format!("{r} defined by an instruction without a result")),
                 _ => {}
             }
+        }
+        if !pending.is_empty() {
+            err(Some(bi32), "a call with further results must be followed by its call.result instructions".into());
         }
         let nb = f.blocks.len();
         let check_block = |t: BlockId| t.index() < nb;
@@ -353,8 +513,21 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
             Term::Ret(v) => {
                 let vt = v.and_then(|v| use_val!(v, live));
                 let want = f.sig.ret.map(|r| r.ty);
-                if v.is_some() != want.is_some() || (vt.is_some() && vt != want) {
+                if v.is_some() != want.is_some() || (vt.is_some() && vt != want) || !f.sig.rets.is_empty() {
                     err(Some(bi32), "return type mismatch".into());
+                }
+            }
+            Term::RetN(a) => {
+                let vals = f.get_args(*a).unwrap_or(&[]);
+                if f.sig.rets.is_empty() || vals.len() != f.sig.results().count() {
+                    err(Some(bi32), "ret.n count mismatch".into());
+                }
+                for (&v, r) in vals.iter().zip(f.sig.results()) {
+                    if let Some(t) = use_val!(v, live)
+                        && t != r.ty
+                    {
+                        err(Some(bi32), "return type mismatch".into());
+                    }
                 }
             }
             Term::Unreachable => {}

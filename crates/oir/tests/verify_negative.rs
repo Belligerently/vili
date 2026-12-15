@@ -13,7 +13,7 @@ fn p(ty: Ty) -> AbiParam {
 /// `f(a: i32, b: f64, ctx: ptr) -> i64` (Odin convention), `main() -> i32` (C, exported),
 /// a variadic extern, a global and a data object.
 fn base() -> Module {
-    let fsig = Sig { params: vec![p(Ty::I32), p(Ty::F64), p(Ty::Ptr)], ret: Some(p(Ty::I64)), cc: CallConv::Odin };
+    let fsig = Sig::simple(vec![p(Ty::I32), p(Ty::F64), p(Ty::Ptr)], Some(p(Ty::I64)), CallConv::Odin);
     let mut b = FuncBuilder::new("f".into(), fsig, Linkage::Local);
     let tmp = b.new_local(Ty::I64);
     let a = b.ins(InstKind::LocalGet(LocalId(0)), Ty::I32);
@@ -36,26 +36,32 @@ fn base() -> Module {
     b.terminate(Term::Ret(Some(r)));
     let f = b.finish();
 
-    let mut m = FuncBuilder::new("main".into(), Sig { params: vec![], ret: Some(p(Ty::I32)), cc: CallConv::C }, Linkage::Export);
+    let mut m = FuncBuilder::new("main".into(), Sig::simple(vec![], Some(p(Ty::I32)), CallConv::C), Linkage::Export);
     let a = m.ins(InstKind::Iconst { ty: Ty::I32, imm: 7 }, Ty::I32);
     let x = m.ins(InstKind::Fconst { ty: Ty::F64, value: -1.5 }, Ty::F64);
     let ctx = m.ins(InstKind::Iconst { ty: Ty::Ptr, imm: 0 }, Ty::Ptr);
-    let r = m.call(InstKind::Call { func: FuncId(0), args: vec![a, x, ctx] }, Some(Ty::I64)).unwrap();
+    let r = m.call_func(FuncId(0), &[a, x, ctx], Some(Ty::I64)).unwrap();
     let fmt = m.ins(InstKind::DataAddr(DataId(0)), Ty::Ptr);
-    m.call(InstKind::CallExtern { ext: ExternId(0), args: vec![fmt, r], fixed: 1 }, Some(Ty::I32));
+    m.call_extern(ExternId(0), &[fmt, r], 1, Some(Ty::I32));
     let z = m.ins(InstKind::Iconst { ty: Ty::I32, imm: 0 }, Ty::I32);
     m.terminate(Term::Ret(Some(z)));
     Module {
         name: "base".into(),
         funcs: vec![f, m.finish()],
-        externs: vec![Extern { name: "printf".into(), sig: Sig { params: vec![p(Ty::Ptr)], ret: Some(p(Ty::I32)), cc: CallConv::C }, variadic: true }],
+        externs: vec![Extern { name: "printf".into(), sig: Sig::simple(vec![p(Ty::Ptr)], Some(p(Ty::I32)), CallConv::C), variadic: true }],
         globals: vec![Global { name: "g".into(), ty: Ty::I64, init: 5 }],
         data: vec![Data { name: "fmt".into(), bytes: b"%lld\n\0".to_vec() }],
+        statics: vec![],
     }
 }
 
 fn inst(m: &mut Module, f: usize, b: usize, i: usize) -> &mut InstKind {
-    &mut m.funcs[f].blocks[b].insts[i].kind
+    &mut m.funcs[f].block_insts_mut(b)[i].kind
+}
+
+/// Append call arguments to function `f`'s operand buffer.
+fn ops(m: &mut Module, f: usize, v: &[ValueId]) -> oir::Args {
+    m.funcs[f].push_args(v)
 }
 
 type Mutation = fn(&mut Module);
@@ -70,11 +76,11 @@ fn cases() -> Vec<(&'static str, Mutation, &'static str)> {
             "not defined earlier",
         ),
         ("cross-block value", |m| *inst(m, 0, 2, 0) = InstKind::Un { op: UnOp::Neg, ty: Ty::I64, a: ValueId(3) }, "not defined earlier"),
-        ("value defined twice", |m| m.funcs[0].blocks[1].insts[0].result = Some(ValueId(0)), "defined twice"),
-        ("result id out of range", |m| m.funcs[0].blocks[1].insts[0].result = Some(ValueId(500)), "out of range"),
+        ("value defined twice", |m| m.funcs[0].block_insts_mut(1)[0].result = Some(ValueId(0)), "defined twice"),
+        ("result id out of range", |m| m.funcs[0].block_insts_mut(1)[0].result = Some(ValueId(500)), "out of range"),
         ("recorded type differs", |m| m.funcs[0].value_types[0] = Ty::I64, "recorded type differs"),
-        ("discarded result", |m| m.funcs[0].blocks[0].insts[0].result = None, "discarded"),
-        ("result on void instruction", |m| m.funcs[0].blocks[0].insts[4].result = Some(ValueId(0)), "without a result"),
+        ("discarded result", |m| m.funcs[0].block_insts_mut(0)[0].result = None, "discarded"),
+        ("result on void instruction", |m| m.funcs[0].block_insts_mut(0)[4].result = Some(ValueId(0)), "without a result"),
         // --- types ---
         ("bin lhs type", |m| *inst(m, 0, 0, 3) = InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: ValueId(0), b: ValueId(2) }, "lhs type mismatch"),
         ("bin rhs type", |m| *inst(m, 0, 0, 3) = InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: ValueId(1), b: ValueId(0) }, "rhs type mismatch"),
@@ -127,25 +133,35 @@ fn cases() -> Vec<(&'static str, Mutation, &'static str)> {
         ("ext on wide type", |m| m.funcs[0].sig.params[0].ext = Ext::Sext, "extension on non-narrow"),
         ("ext on wide extern param", |m| m.externs[0].sig.params[0].ext = Ext::Zext, "extension on non-narrow"),
         ("extern not C", |m| m.externs[0].sig.cc = CallConv::Odin, "C convention"),
-        ("call bad function", |m| *inst(m, 1, 0, 3) = InstKind::Call { func: FuncId(9), args: vec![] }, "bad function"),
-        ("call arg count", |m| *inst(m, 1, 0, 3) = InstKind::Call { func: FuncId(0), args: vec![ValueId(0), ValueId(1)] }, "wrong argument count"),
-        ("call arg type", |m| *inst(m, 1, 0, 3) = InstKind::Call { func: FuncId(0), args: vec![ValueId(1), ValueId(1), ValueId(2)] }, "argument type mismatch"),
+        ("call bad function", |m| *inst(m, 1, 0, 3) = InstKind::Call { func: FuncId(9), args: ops(m, 1, &[]) }, "bad function"),
+        ("call arg count", |m| *inst(m, 1, 0, 3) = InstKind::Call { func: FuncId(0), args: ops(m, 1, &[ValueId(0), ValueId(1)]) }, "wrong argument count"),
+        (
+            "call arg type",
+            |m| *inst(m, 1, 0, 3) = InstKind::Call { func: FuncId(0), args: ops(m, 1, &[ValueId(1), ValueId(1), ValueId(2)]) },
+            "argument type mismatch",
+        ),
         ("call result type", |m| m.funcs[1].value_types[3] = Ty::I32, "recorded type differs"),
-        ("extern bad id", |m| *inst(m, 1, 0, 5) = InstKind::CallExtern { ext: ExternId(3), args: vec![], fixed: 0 }, "bad extern"),
+        (
+            "call args out of bounds",
+            |m| *inst(m, 1, 0, 3) = InstKind::Call { func: FuncId(0), args: oir::Args { start: 9999, len: 3 } },
+            "argument range out of bounds",
+        ),
+        ("block insts out of bounds", |m| m.funcs[1].blocks[0].insts = oir::InstRange { start: 1, len: 9999 }, "instruction range out of bounds"),
+        ("extern bad id", |m| *inst(m, 1, 0, 5) = InstKind::CallExtern { ext: ExternId(3), args: ops(m, 1, &[]), fixed: 0 }, "bad extern"),
         (
             "extern fixed count",
-            |m| *inst(m, 1, 0, 5) = InstKind::CallExtern { ext: ExternId(0), args: vec![ValueId(4), ValueId(3)], fixed: 2 },
+            |m| *inst(m, 1, 0, 5) = InstKind::CallExtern { ext: ExternId(0), args: ops(m, 1, &[ValueId(4), ValueId(3)]), fixed: 2 },
             "wrong argument count",
         ),
-        ("extern too few args", |m| *inst(m, 1, 0, 5) = InstKind::CallExtern { ext: ExternId(0), args: vec![], fixed: 1 }, "wrong argument count"),
+        ("extern too few args", |m| *inst(m, 1, 0, 5) = InstKind::CallExtern { ext: ExternId(0), args: ops(m, 1, &[]), fixed: 1 }, "wrong argument count"),
         (
             "unpromoted vararg",
             |m| {
                 *inst(m, 1, 0, 6) = InstKind::Iconst { ty: Ty::I8, imm: 0 };
                 m.funcs[1].value_types[6] = Ty::I8;
-                m.funcs[1].blocks[0].insts.swap(5, 6);
-                m.funcs[1].blocks[0].insts[6].kind = InstKind::CallExtern { ext: ExternId(0), args: vec![ValueId(4), ValueId(6)], fixed: 1 };
-                m.funcs[1].blocks[0].insts[6].result = Some(ValueId(5));
+                m.funcs[1].block_insts_mut(0).swap(5, 6);
+                m.funcs[1].block_insts_mut(0)[6].kind = InstKind::CallExtern { ext: ExternId(0), args: ops(m, 1, &[ValueId(4), ValueId(6)]), fixed: 1 };
+                m.funcs[1].block_insts_mut(0)[6].result = Some(ValueId(5));
                 m.funcs[1].blocks[0].term = Term::Ret(Some(ValueId(5)));
             },
             "argument 1 type mismatch",

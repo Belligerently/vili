@@ -2,7 +2,7 @@
 
 An independent Odin compiler written in Rust, designed for fast compilation, low memory consumption and original native code generation.
 
-> **Status: experimental, pre-alpha.** Vili compiles only a limited subset of the Odin language: single-file programs using scalar types. It cannot build real Odin programs or the Odin standard library. Do not use it for anything that matters.
+> **Status: experimental, pre-alpha.** Vili compiles only a subset of the Odin language: one package (a file or a directory) using scalars, pointers, arrays, slices, strings, structs, unions, enums, distinct types and bit_sets, without the Odin runtime. It cannot build real Odin programs or the Odin standard library. Do not use it for anything that matters.
 
 Vili is an independent implementation of the [Odin programming language](https://odin-lang.org). It is not a fork of Odin, not a new language, and not affiliated with or endorsed by the Odin project. The official Odin compiler is the reference for Vili's behaviour.
 
@@ -14,10 +14,10 @@ The official Odin compiler already has a fast, multithreaded frontend, and spend
 
 | Area | State |
 |---|---|
-| Language | M1 subset: one `package main` file; integer, float, bool and rune scalars; constants, locals and globals; procedures; `if`/`for`/`switch`; calls to C procedures from `foreign import "system:System"` (e.g. `printf`). Full contract: [docs/M1-SUBSET.md](docs/M1-SUBSET.md). |
-| Not yet supported | Structs, arrays, slices, strings, pointers, maps, `context`, `defer`, multiple returns, generics, packages and imports, `base:runtime`, `core:` libraries, and debug info, among much else. Anything outside the subset is rejected with an `unsupported` error rather than compiled. |
+| Language | The M1 scalar subset ([docs/M1-SUBSET.md](docs/M1-SUBSET.md)) plus, since M3B: pointers, fixed arrays, slices, strings, structs (`#packed`, `#align`, `#raw_union`), tagged unions and type switches, enums, distinct types, bit_sets, procedure groups, multiple and named results, aggregate parameters and results, `defer`, and one package made of several files. Calls to C through `foreign import`. Details: [docs/M3B-PROGRESS.md](docs/M3B-PROGRESS.md). |
+| Not yet supported | `import` and other packages, the runtime-backed features (`context` contents, maps, dynamic arrays, `any`, type information), polymorphism, procedure values, `when`, `using`, `base:runtime`, `core:` libraries and debug info, among much else. Anything outside the subset is rejected with an `unsupported` error rather than compiled. |
 | Runtime | *Subset mode*: Vili emits a C `main` directly. The real `base:runtime` is not compiled yet (planned for M4). |
-| Code generation | Original AArch64 backend (`native`), plus the temporary Cranelift backend kept for differential testing. |
+| Code generation | Original AArch64 backend (`native`), plus the temporary Cranelift backend kept for differential testing. Both use one shared Apple arm64 calling-convention component ([docs/ABI.md](docs/ABI.md)). |
 | Incremental compilation | Not implemented (planned for M7). |
 | Platform | macOS on Apple Silicon (arm64) only. |
 
@@ -73,7 +73,8 @@ cargo install --path crates/vili
 ## Usage
 
 ```sh
-vili build hello.odin -o hello --backend native   # compile and link an executable
+vili build hello.odin -o hello                    # compile and link an executable (native backend)
+vili build mypkg/ -o app                          # a directory: one package of several .odin files
 vili check hello.odin                             # parse and type-check only
 vili interp hello.odin                            # run in the OIR interpreter
 vili --backends                                   # list the compiled-in code generators
@@ -82,7 +83,7 @@ vili --help
 
 `--backend` selects the code generator explicitly. A backend that is not compiled in is an error, never a silent fallback.
 
-In the default build, `cranelift` is still the default backend: the M2 recommendation to make `native` the default awaits approval. Pass `--backend native` to use the original backend. A native-only build uses `native` by default.
+`native` is the default backend (since the M3 review). Pass `--backend cranelift` to use the temporary Cranelift backend in a build that includes it. A build without the native backend defaults to `cranelift`.
 
 A program inside the subset, for example:
 
@@ -122,9 +123,11 @@ Correctness rests on differential testing against the official compiler. The har
 
 ```sh
 cargo build --release
-./target/release/difftest corpus          # tests/odin: run, abi, reject and unsupported programs
-./target/release/difftest gen 2100 2026   # 2,100 generated programs
-bash m2/verify.sh                         # the full M2 verification suite (about 10 minutes)
+./target/release/difftest corpus          # tests/odin: run, abi, reject, unsupported and package programs
+./target/release/difftest gen 2100 2026   # 2,100 generated scalar programs
+./target/release/difftest sem 300 2026    # 300 generated programs over the M3B features
+./target/release/difftest layout 300 2026 # type-layout probes (sizes, alignments, offsets)
+bash m3/verify.sh                         # the full M3 verification suite (about an hour)
 ```
 
 See [tests/README.md](tests/README.md) and [m2/README.md](m2/README.md).
@@ -147,16 +150,17 @@ Method, raw data and reproduction commands: [m2/report/M2-GateB-report.md](m2/re
 
 ## Compatibility and limitations
 
-- Only the language subset in [docs/M1-SUBSET.md](docs/M1-SUBSET.md) is supported. Unsupported constructs are rejected, never miscompiled knowingly.
+- Only the language subset described above is supported. Unsupported constructs are rejected, never miscompiled knowingly.
+- Types larger than 2 GiB are refused (OIR sizes are 32-bit).
 - Diagnostics aim for the same position and category as the official compiler, not identical wording.
 - Behaviour is checked against one pinned official release, `dev-2026-12` (`709b1cf`).
 - No debug information (DWARF). The native backend emits compact unwind information only.
 - Only Apple Silicon macOS is supported, and Apple's linker is required.
-- Vili deliberately differs from the official compiler where the official compiler has a bug. Example: it zero-extends narrow unsigned results of exported `proc "c"` procedures, as the C ABI requires.
+- Vili deliberately differs from the official compiler where the official compiler has a bug. Examples: it zero-extends narrow unsigned results of exported `proc "c"` procedures, and passes small aggregates to C in 8-byte stack slots, as the C ABI requires (see [docs/ABI.md](docs/ABI.md)).
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md). M0–M2 are complete. The next milestones cover frontend architecture, the type system and aggregates, the real runtime, the standard library, native backend parity, incremental compilation, broader language coverage, optimized builds and more platforms. No release dates are planned.
+See [ROADMAP.md](ROADMAP.md). M0–M3 are complete, pending review of M3. The next milestones cover frontend architecture, the type system and aggregates, the real runtime, the standard library, native backend parity, incremental compilation, broader language coverage, optimized builds and more platforms. No release dates are planned.
 
 ## Project history and documents
 
@@ -165,6 +169,8 @@ See [ROADMAP.md](ROADMAP.md). M0–M2 are complete. The next milestones cover fr
 | [m0/report/](m0/report) | M0: benchmarks of the official compiler on this machine |
 | [m1/report/M1-report.md](m1/report/M1-report.md) | M1: the minimal end-to-end compiler |
 | [m2/report/M2-GateB-report.md](m2/report/M2-GateB-report.md) | M2: the original native backend and the Gate B assessment |
+| [m3/report/M3A-report.md](m3/report/M3A-report.md) | M3A: frontend architecture and backend efficiency (behavior-preserving) |
+| [m3/report/M3-report.md](m3/report/M3-report.md) | M3 (M3A and M3B): type system, memory operations and the shared ABI |
 | [docs/](docs) | Language subset, native backend design, provenance, progress logs |
 
 Milestones M0–M2 were completed before the project was named Vili. Their reports, progress logs and raw data use the earlier working name, `odinc`, for the compiler binary and crate. They are kept unchanged as historical records.

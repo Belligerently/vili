@@ -1,0 +1,25 @@
+# Official compiler dev-2026-12 (709b1cf), odin build cc_probe.odin -file -o:none -build-mode:llvm-ir
+# Extracted 'define' lines of the probe procedures from main.ll (attribute groups stripped).
+define dllexport [2 x i64] @two(i64 %0, ptr noalias nocapture nonnull %__.context_ptr) {
+define dllexport [2 x i64] @three(i64 %0, ptr noalias nocapture nonnull %__.context_ptr) {
+define dllexport i32 @take1(i32 %0, ptr noalias nocapture nonnull %__.context_ptr) {
+define dllexport i64 @take2([2 x i64] %0, ptr noalias nocapture nonnull %__.context_ptr) {
+define dllexport i64 @take3(ptr %0, ptr noalias nocapture nonnull %__.context_ptr) {
+define dllexport float @takeh2([2 x float] %0, ptr noalias nocapture nonnull %__.context_ptr) {
+define dllexport double @takeh4([4 x double] %0, ptr noalias nocapture nonnull %__.context_ptr) {
+define dllexport float @takem(i64 %0, ptr noalias nocapture nonnull %__.context_ptr) {
+define dllexport i32 @ret1(i32 %0, ptr noalias nocapture nonnull %__.context_ptr) {
+define dllexport [2 x i64] @ret2(i64 %0, ptr noalias nocapture nonnull %__.context_ptr) {
+define dllexport void @ret3(ptr noalias sret(%"main::S3") %agg.result, i64 %0, ptr noalias nocapture nonnull %__.context_ptr) {
+define dllexport [2 x float] @reth2(float %0, ptr noalias nocapture nonnull %__.context_ptr) {
+define dllexport [4 x double] @reth4(double %0, ptr noalias nocapture nonnull %__.context_ptr) {
+define dllexport void @retbig(ptr noalias sret(%"main::Big") %agg.result, i64 %0, ptr noalias nocapture nonnull %__.context_ptr) {
+define dllexport i64 @multi_agg(i64 %0, ptr noalias nonnull %1, ptr noalias nonnull %2, ptr noalias nocapture nonnull %__.context_ptr) {
+define dllexport i64 @str([2 x i64] %0, ptr noalias nocapture nonnull %__.context_ptr) {
+define dllexport [2 x i64] @slc([2 x i64] %0, ptr noalias nocapture nonnull %__.context_ptr) {
+define dllexport void @arr(ptr noalias sret([3 x i64]) %agg.result, ptr %0, ptr noalias nocapture nonnull %__.context_ptr) {
+define dllexport i64 @c_take2([2 x i64] %0) {
+define dllexport i64 @c_take3(ptr %0) {
+define dllexport void @c_ret3(ptr noalias sret(%"main::S3") %agg.result, i64 %0) {
+define dllexport [2 x i64] @c_two(i64 %0) {
+define dllexport i64 @c_str([2 x i64] %0) {

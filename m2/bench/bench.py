@@ -33,12 +33,14 @@ import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 ODIN = os.path.join(ROOT, "third_party", "odin-release", "odin-macos-arm64-nightly+2026-12-01", "odin")
-ODINC = os.path.join(ROOT, "target", "release", "vili")  # the compiler binary (named odinc before the Vili rename; result labels keep "odinc" so new runs stay comparable with the recorded data)
-DIFFTEST = os.path.join(ROOT, "target", "release", "difftest")
+# M3 additions (behaviour unchanged when unset): VILI_BIN / DIFFTEST_BIN select the binaries,
+# BENCH_RESULTS redirects the results directory so later milestones never overwrite m2/results.
+ODINC = os.environ.get("VILI_BIN") or os.path.join(ROOT, "target", "release", "vili")  # the compiler binary (named odinc before the Vili rename; result labels keep "odinc" so new runs stay comparable with the recorded data)
+DIFFTEST = os.environ.get("DIFFTEST_BIN") or os.path.join(ROOT, "target", "release", "difftest")
 WORK = os.path.join(ROOT, "work", "m2bench")
 QUICK = "--quick" in sys.argv
 # Quick (smoke-test) runs never write into the results directory.
-RESULTS = os.path.join(WORK, "quick") if QUICK else os.path.join(ROOT, "m2", "results")
+RESULTS = os.path.join(WORK, "quick") if QUICK else (os.environ.get("BENCH_RESULTS") or os.path.join(ROOT, "m2", "results"))
 RAW = os.path.join(RESULTS, "raw")
 SUMMARY = os.path.join(RESULTS, "summary.json")
 SECTIONS = [a for a in sys.argv[1:] if not a.startswith("--")] or ["backend", "e2e", "runtime"]

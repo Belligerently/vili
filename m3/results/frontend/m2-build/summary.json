@@ -1,0 +1,338 @@
+{
+ "label": "m2-build",
+ "date": "2026-12-14 16:41:41",
+ "vili": "<repo>/work/baseline-bin/vili",
+ "difftest": "<repo>/work/baseline-bin/difftest",
+ "vili_version": "vili 0.0.1 (experimental, pre-alpha; Odin subset mode; backends: cranelift, native, native-baseline)",
+ "procs": 5,
+ "workloads": {
+  "hello": {
+   "processes": 15,
+   "frontend_ns": 40249,
+   "frontend_cv": 0.1763113490165398,
+   "frontend_instructions": 228889,
+   "frontend_alloc_bytes": 44725,
+   "frontend_alloc_calls": 301,
+   "footprint_peak_end": 1933744,
+   "max_rss": 3358720,
+   "counts": {
+    "bytes": 147,
+    "lines": 10,
+    "tokens": 42,
+    "exprs": 5,
+    "decls": 3,
+    "oir_insts": 7,
+    "oir_funcs": 2
+   },
+   "phases": {
+    "lex": {
+     "median_ns": 8917,
+     "cv": 0.18039819973956073,
+     "instructions": 39145,
+     "alloc_bytes": 1296,
+     "alloc_calls": 2,
+     "peak_live": 864,
+     "retained": 864
+    },
+    "parse": {
+     "median_ns": 11375,
+     "cv": 0.18076639744955503,
+     "instructions": 54089,
+     "alloc_bytes": 4734,
+     "alloc_calls": 28,
+     "peak_live": 4177,
+     "retained": 3249
+    },
+    "check": {
+     "median_ns": 25959,
+     "cv": 0.1771507088292724,
+     "instructions": 146580,
+     "alloc_bytes": 37564,
+     "alloc_calls": 239,
+     "peak_live": 20377,
+     "retained": 15214
+    },
+    "lower": {
+     "median_ns": 1916,
+     "cv": 0.17874812081425545,
+     "instructions": 16920,
+     "alloc_bytes": 2171,
+     "alloc_calls": 28,
+     "peak_live": 2051,
+     "retained": 1790
+    },
+    "verify": {
+     "median_ns": 958,
+     "cv": 0.17166948231880752,
+     "instructions": 11133,
+     "alloc_bytes": 256,
+     "alloc_calls": 6,
+     "peak_live": 220,
+     "retained": 0
+    },
+    "drop": {
+     "median_ns": 3667,
+     "cv": 0.179549108464483,
+     "instructions": 30749,
+     "alloc_bytes": 0,
+     "alloc_calls": 0,
+     "peak_live": 0,
+     "retained": -20253
+    }
+   },
+   "retries": 2,
+   "vili_check": {
+    "real_s": 0.0,
+    "max_rss": 2539520,
+    "peak_footprint": 1360304,
+    "instructions": 18664636
+   }
+  },
+  "S3": {
+   "processes": 5,
+   "frontend_ns": 1276332,
+   "frontend_cv": 0.01550221918838364,
+   "frontend_instructions": 17504075,
+   "frontend_alloc_bytes": 1955539,
+   "frontend_alloc_calls": 22754,
+   "footprint_peak_end": 3768776,
+   "max_rss": 5210112,
+   "counts": {
+    "bytes": 17669,
+    "lines": 1197,
+    "tokens": 6011,
+    "exprs": 2655,
+    "decls": 58,
+    "oir_insts": 4538,
+    "oir_funcs": 57
+   },
+   "phases": {
+    "lex": {
+     "median_ns": 458875,
+     "cv": 0.014256579497590407,
+     "instructions": 4216628,
+     "alloc_bytes": 159012,
+     "alloc_calls": 2,
+     "peak_live": 106008,
+     "retained": 106008
+    },
+    "parse": {
+     "median_ns": 722459,
+     "cv": 0.027520377262775265,
+     "instructions": 8362888,
+     "alloc_bytes": 916373,
+     "alloc_calls": 8544,
+     "peak_live": 753617,
+     "retained": 631137
+    },
+    "check": {
+     "median_ns": 362958,
+     "cv": 0.013641125303008646,
+     "instructions": 5932604,
+     "alloc_bytes": 517141,
+     "alloc_calls": 10132,
+     "peak_live": 347298,
+     "retained": 337120
+    },
+    "lower": {
+     "median_ns": 153791,
+     "cv": 0.013430958801899213,
+     "instructions": 2543629,
+     "alloc_bytes": 448607,
+     "alloc_calls": 3183,
+     "peak_live": 258587,
+     "retained": 257880
+    },
+    "verify": {
+     "median_ns": 43542,
+     "cv": 0.025391396783801888,
+     "instructions": 662526,
+     "alloc_bytes": 73418,
+     "alloc_calls": 895,
+     "peak_live": 3280,
+     "retained": 0
+    },
+    "drop": {
+     "median_ns": 77875,
+     "cv": 0.02399429999028227,
+     "instructions": 1292629,
+     "alloc_bytes": 0,
+     "alloc_calls": 0,
+     "peak_live": 0,
+     "retained": -1226137
+    }
+   },
+   "retries": 0,
+   "vili_check": {
+    "real_s": 0.01,
+    "max_rss": 4489216,
+    "peak_footprint": 3326408,
+    "instructions": 38469177
+   }
+  },
+  "S4": {
+   "processes": 5,
+   "frontend_ns": 11287875,
+   "frontend_cv": 0.008159750321906935,
+   "frontend_instructions": 172784267,
+   "frontend_alloc_bytes": 19534370,
+   "frontend_alloc_calls": 223832,
+   "footprint_peak_end": 16138696,
+   "max_rss": 17547264,
+   "counts": {
+    "bytes": 175568,
+    "lines": 11840,
+    "tokens": 59471,
+    "exprs": 26414,
+    "decls": 553,
+    "oir_insts": 45127,
+    "oir_funcs": 552
+   },
+   "phases": {
+    "lex": {
+     "median_ns": 4079750,
+     "cv": 0.015389303164006574,
+     "instructions": 41667074,
+     "alloc_bytes": 1580112,
+     "alloc_calls": 2,
+     "peak_live": 1053408,
+     "retained": 1053408
+    },
+    "parse": {
+     "median_ns": 6323125,
+     "cv": 0.012651923656944371,
+     "instructions": 83339620,
+     "alloc_bytes": 9234143,
+     "alloc_calls": 84803,
+     "peak_live": 7549792,
+     "retained": 6365224
+    },
+    "check": {
+     "median_ns": 3095959,
+     "cv": 0.009509510008130136,
+     "instructions": 57876697,
+     "alloc_bytes": 5014796,
+     "alloc_calls": 98809,
+     "peak_live": 3397832,
+     "retained": 3329537
+    },
+    "lower": {
+     "median_ns": 1365750,
+     "cv": 0.010599506804189366,
+     "instructions": 25157152,
+     "alloc_bytes": 4561077,
+     "alloc_calls": 31402,
+     "peak_live": 2613536,
+     "retained": 2608869
+    },
+    "verify": {
+     "median_ns": 378917,
+     "cv": 0.013347726693221207,
+     "instructions": 6442258,
+     "alloc_bytes": 724354,
+     "alloc_calls": 8818,
+     "peak_live": 26128,
+     "retained": 0
+    },
+    "drop": {
+     "median_ns": 692667,
+     "cv": 0.0024895395536465603,
+     "instructions": 12656358,
+     "alloc_bytes": 0,
+     "alloc_calls": 0,
+     "peak_live": 0,
+     "retained": -12303630
+    }
+   },
+   "retries": 0,
+   "vili_check": {
+    "real_s": 0.03,
+    "max_rss": 16826368,
+    "peak_footprint": 15663560,
+    "instructions": 211349731
+   }
+  },
+  "S5": {
+   "processes": 5,
+   "frontend_ns": 119188583,
+   "frontend_cv": 0.003906554992277008,
+   "frontend_instructions": 1726211293,
+   "frontend_alloc_bytes": 192765871,
+   "frontend_alloc_calls": 2238910,
+   "footprint_peak_end": 148669016,
+   "max_rss": 193347584,
+   "counts": {
+    "bytes": 1769319,
+    "lines": 118265,
+    "tokens": 594071,
+    "exprs": 264014,
+    "decls": 5503,
+    "oir_insts": 451027,
+    "oir_funcs": 5502
+   },
+   "phases": {
+    "lex": {
+     "median_ns": 40792709,
+     "cv": 0.0009890385647403149,
+     "instructions": 419698990,
+     "alloc_bytes": 15923844,
+     "alloc_calls": 2,
+     "peak_live": 10615896,
+     "retained": 10615896
+    },
+    "parse": {
+     "median_ns": 66378666,
+     "cv": 0.0037816006557998675,
+     "instructions": 831592030,
+     "alloc_bytes": 93133836,
+     "alloc_calls": 847332,
+     "peak_live": 75899923,
+     "retained": 63186787
+    },
+    "check": {
+     "median_ns": 33192250,
+     "cv": 0.006145863004449707,
+     "instructions": 579982630,
+     "alloc_bytes": 47427897,
+     "alloc_calls": 990002,
+     "peak_live": 32458138,
+     "retained": 32029085
+    },
+    "lower": {
+     "median_ns": 16338292,
+     "cv": 0.020001429092803905,
+     "instructions": 251305700,
+     "alloc_bytes": 45031223,
+     "alloc_calls": 313555,
+     "peak_live": 25838184,
+     "retained": 25793917
+    },
+    "verify": {
+     "median_ns": 3868708,
+     "cv": 0.013716352947253926,
+     "instructions": 64003675,
+     "alloc_bytes": 7172915,
+     "alloc_calls": 88021,
+     "peak_live": 208912,
+     "retained": 0
+    },
+    "drop": {
+     "median_ns": 7501125,
+     "cv": 0.010321780323698269,
+     "instructions": 126418515,
+     "alloc_bytes": 0,
+     "alloc_calls": 0,
+     "peak_live": 0,
+     "retained": -121009789
+    }
+   },
+   "retries": 0,
+   "vili_check": {
+    "real_s": 0.17,
+    "max_rss": 142753792,
+    "peak_footprint": 141656640,
+    "instructions": 1973183672
+   }
+  }
+ }
+}

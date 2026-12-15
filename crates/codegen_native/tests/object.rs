@@ -9,11 +9,7 @@ use oir::*;
 
 fn module() -> verify::Verified {
     let mut m = Module { name: "t".into(), ..Default::default() };
-    m.externs.push(Extern {
-        name: "printf".into(),
-        sig: Sig { params: vec![AbiParam::new(Ty::Ptr)], ret: Some(AbiParam::new(Ty::I32)), cc: CallConv::C },
-        variadic: true,
-    });
+    m.externs.push(Extern { name: "printf".into(), sig: Sig::simple(vec![AbiParam::new(Ty::Ptr)], Some(AbiParam::new(Ty::I32)), CallConv::C), variadic: true });
     m.globals.push(Global { name: "g".into(), ty: Ty::I16, init: 7 });
     m.data.push(Data { name: "fmt".into(), bytes: b"%d %f\n\0".to_vec() });
 
@@ -21,7 +17,7 @@ fn module() -> verify::Verified {
     let mut params = vec![AbiParam { ty: Ty::I8, ext: Ext::Sext }, AbiParam::new(Ty::F32)];
     params.extend((0..10).map(|_| AbiParam::new(Ty::I64)));
     params.push(AbiParam::new(Ty::Ptr));
-    let sig = Sig { params, ret: Some(AbiParam { ty: Ty::I16, ext: Ext::Sext }), cc: CallConv::Odin };
+    let sig = Sig::simple(params, Some(AbiParam { ty: Ty::I16, ext: Ext::Sext }), CallConv::Odin);
     let mut b = FuncBuilder::new("f".into(), sig, Linkage::Local);
     let acc = b.new_local(Ty::I64);
     let i = b.new_local(Ty::I32);
@@ -49,7 +45,7 @@ fn module() -> verify::Verified {
     let fm = b.ins(InstKind::Bin { op: BinOp::FMul, ty: Ty::F64, a: fd, b: k }, Ty::F64);
     let fmt = b.ins(InstKind::DataAddr(DataId(0)), Ty::Ptr);
     let iv2 = b.ins(InstKind::LocalGet(i), Ty::I32);
-    b.call(InstKind::CallExtern { ext: ExternId(0), args: vec![fmt, iv2, fm], fixed: 1 }, Some(Ty::I32));
+    b.call_extern(ExternId(0), &[fmt, iv2, fm], 1, Some(Ty::I32));
     let g = b.ins(InstKind::GlobalGet(GlobalId(0)), Ty::I16);
     let one = b.ins(InstKind::Iconst { ty: Ty::I16, imm: 1 }, Ty::I16);
     let g2 = b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I16, a: g, b: one }, Ty::I16);
@@ -65,13 +61,13 @@ fn module() -> verify::Verified {
     b.terminate(Term::Ret(Some(r16)));
     m.funcs.push(b.finish());
 
-    let mut b = FuncBuilder::new("main".into(), Sig { params: vec![], ret: Some(AbiParam::new(Ty::I32)), cc: CallConv::C }, Linkage::Export);
+    let mut b = FuncBuilder::new("main".into(), Sig::simple(vec![], Some(AbiParam::new(Ty::I32)), CallConv::C), Linkage::Export);
     let mut args = vec![b.ins(InstKind::Iconst { ty: Ty::I8, imm: 0xfd }, Ty::I8), b.ins(InstKind::Fconst { ty: Ty::F32, value: 2.5 }, Ty::F32)];
     for k in 0..10 {
         args.push(b.ins(InstKind::Iconst { ty: Ty::I64, imm: 1000 + k }, Ty::I64));
     }
     args.push(b.ins(InstKind::Iconst { ty: Ty::Ptr, imm: 0 }, Ty::Ptr));
-    let r = b.call(InstKind::Call { func: FuncId(0), args }, Some(Ty::I16)).unwrap();
+    let r = b.call_func(FuncId(0), &args, Some(Ty::I16)).unwrap();
     let r32 = b.ins(InstKind::Cast { op: CastOp::Sext, from: Ty::I16, to: Ty::I32, a: r }, Ty::I32);
     b.terminate(Term::Ret(Some(r32)));
     m.funcs.push(b.finish());

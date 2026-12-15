@@ -1,0 +1,43 @@
+{
+ "kind": "call",
+ "size": 1000000,
+ "seed": 1,
+ "backend": "cranelift",
+ "modules": 1,
+ "funcs": 11753,
+ "blocks": 11753,
+ "oir_insts": 1234516,
+ "gen_ns": 32223125,
+ "verify_ns": 9337208,
+ "first_ns": 1272509875,
+ "reps_ns": [
+  1271431833,
+  1280889459,
+  1280757125
+ ],
+ "median_ns": 1280757125,
+ "min_ns": 1271431833,
+ "cv": 0.0035,
+ "ns_per_inst": 1037.46,
+ "instructions_median": 19194847328,
+ "instructions_per_inst": 15548.5,
+ "codegen_ns": 1214130395,
+ "object_ns": 2874333,
+ "translate_ns": 59903891,
+ "setup_ns": 3456583,
+ "alloc_bytes": 1300359489,
+ "alloc_calls": 2497037,
+ "footprint_peak_before": 57229768,
+ "footprint_peak_after": 89997816,
+ "obj_bytes": 9742600,
+ "text_bytes": 9215820,
+ "process": {
+  "wall_s": 5.16,
+  "user_s": 5.1,
+  "sys_s": 0.05,
+  "max_rss_bytes": 122175488,
+  "peak_footprint_bytes": 119521832,
+  "instructions_retired": 77344478475,
+  "cycles_elapsed": 17480311122
+ }
+}

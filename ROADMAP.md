@@ -7,8 +7,8 @@ Vili is developed in milestones. Each milestone ends with a written report and r
 | M0 | Reference benchmarking | Complete |
 | M1 | Minimal working compiler | Complete |
 | M2 | Original native backend | Complete |
-| M3A | Frontend architecture and targeted improvements | Planned |
-| M3B | Type system, memory operations and aggregate ABI | Planned |
+| M3A | Frontend architecture and targeted improvements | Done: acceptance criteria met, including timed benchmarks on AC power |
+| M3B | Type system, memory operations and aggregate ABI | Done; awaiting review |
 | M4 | Runtime compatibility | Planned |
 | M5 | Standard library compatibility | Planned |
 | M6 | Native backend feature parity | Planned |
@@ -48,11 +48,13 @@ An original AArch64 backend (`codegen_native`) that turns verified OIR into Mach
 - single-pass register allocation;
 - the Apple arm64 calling convention and compact unwind information.
 
-Testing covered differential, ABI, OIR-level and fuzz tests, plus benchmarks against Cranelift and the official compiler. Report: [m2/report/M2-GateB-report.md](m2/report/M2-GateB-report.md). Its recommendation (native as the long-term default, Cranelift kept temporarily as a test oracle) awaits approval.
+Testing covered differential, ABI, OIR-level and fuzz tests, plus benchmarks against Cranelift and the official compiler. Report: [m2/report/M2-GateB-report.md](m2/report/M2-GateB-report.md). Its recommendation was accepted at Gate B: the native backend is the intended long-term default for development builds, and Cranelift is kept as an independent reference until native reaches feature parity.
 
 ## Planned
 
 ### M3A — Frontend architecture and targeted improvements
+Status: implemented and verified (`m2/verify.sh` 27/27, behavior-preservation check with 0 differences). Report: [m3/report/M3A-report.md](m3/report/M3A-report.md). Timed on AC power at the gate: frontend on S5 119.2 → 48.5 ms, `vili build --backend native` on S5 196.1 → 105.1 ms, generated code unchanged (report §15).
+
 Prepare the frontend for the full language before it grows, as recommended in the M2 report (§28):
 - syntax trees stored in arenas;
 - interned type identifiers;
@@ -61,10 +63,12 @@ Prepare the frontend for the full language before it grows, as recommended in th
 - a more compact OIR representation.
 
 ### M3B — Type system, memory operations and aggregate ABI
+Status: implemented and verified; awaiting review. Report: [m3/report/M3-report.md](m3/report/M3-report.md).
 - Structs, arrays, slices, strings, pointers, enums, unions, `distinct` and `bit_set`.
 - Procedure groups, multiple results and `defer`.
-- The Odin calling convention with `context`.
+- The Odin calling convention with a trailing `context` pointer (a placeholder until the runtime exists).
 - The arm64 C ABI for aggregates (homogeneous float aggregates, indirect results), shared by both backends.
+- One package made of several files (no `import` yet).
 
 ### M4 — Runtime compatibility
 Compile the official `base:runtime` unmodified, including:

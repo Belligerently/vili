@@ -107,6 +107,11 @@ impl Host for LibcHost {
             }
             "putchar" => Ok(Some(sys::c_putchar(args[0].1 as u32 as i32) as u32 as Bits)),
             "exit" => Err(Stop::Exit(args[0].1 as u32 as i32)),
+            // `fflush(NULL)` flushes every stream; the interpreter has no `FILE *` values.
+            "fflush" if args[0].1 == 0 => {
+                sys::c_flush_stdout();
+                Ok(Some(0))
+            }
             other => Err(Stop::Error(format!("the interpreter cannot call foreign procedure '{other}'"))),
         }
     }

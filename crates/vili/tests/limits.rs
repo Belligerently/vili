@@ -62,8 +62,8 @@ fn frontend_worst_cases_fit_the_stack() {
             for (name, src, ok) in worst_cases() {
                 let r = (|| {
                     let ast = vili::parser::parse_file(&src).map_err(|d| d.msg)?;
-                    let ck = vili::check::check(&ast).map_err(|d| d.msg)?;
-                    let m = vili::lower::lower(&ast, &ck);
+                    let mut ck = vili::check::check(&ast).map_err(|d| d.msg)?;
+                    let m = vili::lower::lower(&ast, &mut ck);
                     oir::verify::verify_module(&m).map_err(|e| e[0].msg.clone())?;
                     let _ = oir::print::module_str(&m);
                     Ok::<(), String>(())

@@ -31,19 +31,33 @@ pub struct Stats {
     pub object_ns: u64,
     /// Bytes of machine code (the `__text` section).
     pub text_bytes: u64,
+    /// Values the register allocator evicted to stack slots (Fast mode).
+    pub evictions: u64,
 }
 
 /// [`compile`], also returning [`Stats`].
+///
+/// Functions are compiled one at a time into reused buffers and appended to the object
+/// immediately (M3A). `codegen_ns` and `object_ns` are the summed per-function code
+/// generation and object-writing times.
 pub fn compile_with_stats(m: &oir::verify::Verified, mode: Mode) -> Result<(Vec<u8>, Stats), String> {
     let m: &oir::Module = m;
-    let t0 = std::time::Instant::now();
-    let code = m.funcs.iter().map(|f| func::compile(m, f, mode)).collect::<Result<Vec<_>, _>>()?;
-    let t1 = std::time::Instant::now();
-    let obj = macho::write(m, &code)?;
-    let stats = Stats {
-        codegen_ns: (t1 - t0).as_nanos() as u64,
-        object_ns: t1.elapsed().as_nanos() as u64,
-        text_bytes: code.iter().map(|c| c.words.len() as u64 * 4).sum(),
-    };
-    Ok((obj, stats))
+    let mut scratch = func::Scratch::default();
+    let mut w = macho::Writer::new(m);
+    let (mut codegen_ns, mut object_ns, mut text_bytes, mut evictions) = (0u64, 0u64, 0u64, 0u64);
+    for f in &m.funcs {
+        let t0 = std::time::Instant::now();
+        let c = func::compile(m, f, mode, &mut scratch)?;
+        let t1 = std::time::Instant::now();
+        w.add_func(&c);
+        text_bytes += c.words.len() as u64 * 4;
+        evictions += c.evictions as u64;
+        scratch.recycle(c);
+        object_ns += t1.elapsed().as_nanos() as u64;
+        codegen_ns += (t1 - t0).as_nanos() as u64;
+    }
+    let t2 = std::time::Instant::now();
+    let obj = w.finish()?;
+    object_ns += t2.elapsed().as_nanos() as u64;
+    Ok((obj, Stats { codegen_ns, object_ns, text_bytes, evictions }))
 }

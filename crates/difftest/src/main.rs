@@ -1,10 +1,13 @@
 //! Differential testing against the pinned official Odin compiler.
 //!
 //! ```text
-//! difftest corpus [FILTER]   run/, abi/, reject/ and unsupported/ under tests/odin
+//! difftest corpus [FILTER]   run/, abi/, reject/, unsupported/ and package/ under tests/odin
 //! difftest gen N [SEED]      N generated programs (official vs each vili backend vs interp)
 //! difftest fuzz N [SEED]     lexer/parser/checker robustness fuzzing (in-process)
 //! difftest abi N [SEED]      randomized C <-> Odin ABI matrix with embedded-literal oracle
+//! difftest sem N [SEED]      generated programs over the M3B features (pointers, slices, strings, groups, defer, ...)
+//! difftest sem-emit K [SEED]  print one generated program of K snippets (M3B benchmark workloads)
+//! difftest layout N [SEED]   random type declarations: size/align/offset probes and value round trips
 //! difftest enc N [SEED]      native encoder vs llvm-mc and the clang assembler (bytes)
 //! difftest oir N [SEED]      random OIR modules: interpreter vs every backend, minimized
 //! difftest unwind            libunwind recovers callee-saved registers through each backend's frames
@@ -20,9 +23,12 @@
 mod abigen;
 mod bench;
 mod encval;
+mod frontbench;
 mod fuzz;
+mod layoutgen;
 mod oirgen;
 mod progen;
+mod semgen;
 mod unwind;
 
 use std::collections::BTreeMap;
@@ -124,6 +130,40 @@ pub fn official_build(env: &Env, src: &Path, extra_key: &[u8]) -> Result<PathBuf
     }
     std::fs::rename(&tmp, &exe).unwrap();
     Ok(exe)
+}
+
+/// Build the package in directory `dir` with the official compiler (`odin build DIR`,
+/// cached by the contents of its files); returns the executable or the error text.
+pub fn official_build_dir(env: &Env, dir: &Path) -> Result<PathBuf, String> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok().map(|e| e.path())).collect();
+    files.sort();
+    let mut key_bytes = dir.file_name().unwrap().as_encoded_bytes().to_vec();
+    for f in &files {
+        key_bytes.extend(f.file_name().unwrap().as_encoded_bytes());
+        key_bytes.extend(std::fs::read(f).unwrap_or_default());
+    }
+    let key = fnv(&key_bytes) ^ 0x7061_636b; // "pack"
+    let exe = env.work.join("ref").join(format!("{key:016x}"));
+    if exe.exists() {
+        return Ok(exe);
+    }
+    let tmp = env.work.join("ref").join(format!("{key:016x}.tmp{}", std::process::id()));
+    let out = Command::new(&env.odin).arg("build").arg(dir).arg("-o:none").arg(format!("-out:{}", tmp.display())).output().unwrap();
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr));
+    }
+    std::fs::rename(&tmp, &exe).unwrap();
+    Ok(exe)
+}
+
+/// The file name and position of the first diagnostic in `text`.
+fn first_diag_file(text: &str) -> Option<(String, u32, u32)> {
+    // "Error:" or "Syntax Error:".
+    let line = text.lines().find(|l| l.contains(") Error:") || l.contains(") Syntax Error:"))?;
+    let open = line[..line.find(") ")?].rfind('(')?;
+    let name = Path::new(&line[..open]).file_name()?.to_string_lossy().to_string();
+    let (l, c) = first_diag(line).map(|(l, c, _)| (l, c))?;
+    Some((name, l, c))
 }
 
 pub fn vili(env: &Env, args: &[&str]) -> std::process::Output {
@@ -289,6 +329,57 @@ fn corpus(env: &Env, filter: &str) -> bool {
     );
     report("unsupported (refused, never miscompiled)", &t, &mut summary);
 
+    // Packages (M3B minimal multi-file support): each directory is one package.
+    let mut pkgs: Vec<PathBuf> =
+        std::fs::read_dir(base.join("package")).map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_dir()).collect()).unwrap_or_default();
+    pkgs.retain(|p| p.to_string_lossy().contains(filter));
+    pkgs.sort();
+    let t = parallel(
+        &pkgs,
+        |p| p.file_name().unwrap().to_string_lossy().into(),
+        |p| {
+            let name = p.file_name().unwrap().to_string_lossy().to_string();
+            if name.starts_with("reject_") {
+                let expect = std::fs::read_to_string(p.join("EXPECT")).map_err(|_| "missing EXPECT file")?;
+                let want_cat = expect.trim().to_string();
+                let off = Command::new(&env.odin).arg("check").arg(p).output().unwrap();
+                if off.status.success() {
+                    return Err("official compiler accepts the package".into());
+                }
+                let off_text = String::from_utf8_lossy(&off.stderr).to_string() + &String::from_utf8_lossy(&off.stdout);
+                let want = first_diag_file(&off_text).ok_or_else(|| format!("cannot parse official diagnostic: {off_text}"))?;
+                let ours = vili(env, &["check", p.to_str().unwrap()]);
+                if ours.status.success() {
+                    return Err("vili accepts the package".into());
+                }
+                let our_text = String::from_utf8_lossy(&ours.stderr).to_string();
+                let got = first_diag_file(&our_text).ok_or_else(|| format!("cannot parse vili diagnostic: {our_text}"))?;
+                let cat = first_diag(&our_text).and_then(|d| d.2).unwrap_or_default();
+                if got != want || cat != want_cat {
+                    return Err(format!("official {want:?} [{want_cat}] vs vili {got:?} [{cat}]: {}", our_text.trim()));
+                }
+                return Ok(());
+            }
+            let ref_exe = official_build_dir(env, p).map_err(|e| format!("official build failed: {e}"))?;
+            let expect = run_exe(&ref_exe, &[]);
+            let mut errs = Vec::new();
+            for backend in &env.backends {
+                let exe = env.work.join("out").join(format!("pkg_{name}.{backend}"));
+                abigen::vili_build(env, p, &exe, backend)?;
+                let got = run_exe(&exe, &[]);
+                if got != expect {
+                    errs.push(format!("{backend} differs\n  official: {}\n  {backend}: {}", show(&expect), show(&got)));
+                }
+            }
+            let interp = run_exe(&env.vili, &["interp", p.to_str().unwrap()]);
+            if interp != expect {
+                errs.push(format!("interpreter differs\n  official: {}\n  interp:   {}", show(&expect), show(&interp)));
+            }
+            if errs.is_empty() { Ok(()) } else { Err(errs.join("\n")) }
+        },
+    );
+    report("package (directories: official vs each vili backend vs interpreter; reject_*: file + position + category)", &t, &mut summary);
+
     let fails: usize = summary.values().map(|(_, f)| f).sum();
     let passes: usize = summary.values().map(|(p, _)| p).sum();
     println!("== TOTAL: {passes} passed, {fails} failed");
@@ -296,8 +387,12 @@ fn corpus(env: &Env, filter: &str) -> bool {
 }
 
 fn main() {
-    let env = Env::new();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // In-process frontend measurement needs neither the vili binary nor the official compiler.
+    if args.first().map(String::as_str) == Some("frontend") {
+        std::process::exit(if frontbench::run(&args[1..]) { 0 } else { 1 });
+    }
+    let env = Env::new();
     let ok = match args.first().map(String::as_str) {
         Some("corpus") => corpus(&env, args.get(1).map_or("", String::as_str)),
         Some("gen") => {
@@ -313,15 +408,42 @@ fn main() {
             let seed = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
             oirgen::run(&env, n, seed)
         }
+        Some("oirmem") => {
+            let n = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(100);
+            let seed = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
+            oirgen::run_mem(&env, n, seed)
+        }
         Some("enc") => {
             let n = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(20_000);
             let seed = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
             encval::run(&env, n, seed)
         }
+        Some("sem-emit") => {
+            let n = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(50);
+            let seed = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
+            print!("{}", semgen::sized(seed, Some(n)));
+            true
+        }
+        Some("sem") => {
+            let n = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(50);
+            let seed = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
+            semgen::run(&env, n, seed)
+        }
+        Some("layout") => {
+            let n = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(50);
+            let seed = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
+            layoutgen::run(&env, n, seed)
+        }
         Some("abi") => {
             let n = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(50);
             let seed = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
             abigen::run(&env, n, seed)
+        }
+        Some("fuzz-dump") => {
+            let n = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(5_000);
+            let seed = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
+            let dir = args.get(3).map_or_else(|| env.work.join("fuzz-dump"), PathBuf::from);
+            fuzz::dump(&env, n, seed, &dir)
         }
         Some("fuzz") => {
             let n = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(20_000);
@@ -330,7 +452,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: difftest (corpus [FILTER] | gen N [SEED] | fuzz N [SEED] | abi N [SEED] | enc N [SEED] | oir N [SEED] | unwind | bench KIND SIZE SEED BACKEND REPS [OBJ] | bench-check KIND SIZE SEED)"
+                "usage: difftest (corpus [FILTER] | gen N [SEED] | fuzz N [SEED] | fuzz-dump N [SEED] [DIR] | abi N [SEED] | enc N [SEED] | oir N [SEED] | unwind | bench KIND SIZE SEED BACKEND REPS [OBJ] | bench-check KIND SIZE SEED | frontend FILE [REPS])"
             );
             std::process::exit(2);
         }

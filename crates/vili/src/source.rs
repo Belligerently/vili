@@ -22,20 +22,55 @@ impl Span {
 }
 
 pub struct SourceFile {
+    /// The file, or for a package the directory.
     pub path: String,
     pub text: String,
     line_starts: Vec<u32>,
+    /// For a package: (offset, path) of each file in `text`, in order (M3B).
+    parts: Vec<(u32, String)>,
 }
 
 impl SourceFile {
     pub fn new(path: String, text: String) -> SourceFile {
+        let parts = vec![(0, path.clone())];
+        Self::with_parts(path, text, parts)
+    }
+
+    /// The files of one package, concatenated in order (each followed by a newline);
+    /// diagnostics name the file and position within it.
+    pub fn package(dir: String, files: Vec<(String, String)>) -> SourceFile {
+        let mut text = String::new();
+        let mut parts = Vec::new();
+        for (path, t) in files {
+            parts.push((text.len() as u32, path));
+            text.push_str(&t);
+            text.push('\n');
+        }
+        Self::with_parts(dir, text, parts)
+    }
+
+    fn with_parts(path: String, text: String, parts: Vec<(u32, String)>) -> SourceFile {
         let mut line_starts = vec![0u32];
         for (i, b) in text.bytes().enumerate() {
             if b == b'\n' {
                 line_starts.push(i as u32 + 1);
             }
         }
-        SourceFile { path, text, line_starts }
+        SourceFile { path, text, line_starts, parts }
+    }
+
+    /// Offsets where each file of the package begins (for `parser::parse_package`).
+    pub fn file_starts(&self) -> Vec<u32> {
+        self.parts.iter().map(|p| p.0).collect()
+    }
+
+    /// The file containing `offset` and the 1-based line and column within it.
+    pub fn locate(&self, offset: u32) -> (&str, u32, u32) {
+        let k = self.parts.partition_point(|p| p.0 <= offset).max(1) - 1;
+        let (start, path) = (&self.parts[k].0, &self.parts[k].1);
+        let (l, c) = self.line_col(offset);
+        let (l0, _) = self.line_col(*start);
+        (path, l - l0 + 1, c)
     }
 
     /// 1-based line and column (column counts bytes, like the official compiler for ASCII).
@@ -99,8 +134,8 @@ impl Diag {
         Diag { span, cat, msg: msg.into() }
     }
     pub fn render(&self, file: &SourceFile) -> String {
-        let (l, c) = file.line_col(self.span.lo);
-        format!("{}({}:{}) Error: [{}] {}", file.path, l, c, self.cat.name(), self.msg)
+        let (path, l, c) = file.locate(self.span.lo);
+        format!("{path}({l}:{c}) Error: [{}] {}", self.cat.name(), self.msg)
     }
 }
 
@@ -111,3 +146,19 @@ impl fmt::Display for Diag {
 }
 
 pub type PResult<T> = Result<T, Diag>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_positions_name_the_file() {
+        let f = SourceFile::package("pkg".into(), vec![("a.odin".into(), "package p\nx :: 1".into()), ("b.odin".into(), "package p\n\n  y :: 2\n".into())]);
+        assert_eq!(f.file_starts(), vec![0, 17]);
+        assert_eq!(f.locate(10), ("a.odin", 2, 1));
+        let y = f.text.find("y ::").unwrap() as u32;
+        assert_eq!(f.locate(y), ("b.odin", 3, 3));
+        let single = SourceFile::new("s.odin".into(), "a\nbc".into());
+        assert_eq!(single.locate(3), ("s.odin", 2, 2));
+    }
+}

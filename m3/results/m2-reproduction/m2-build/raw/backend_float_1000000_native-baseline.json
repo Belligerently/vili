@@ -1,0 +1,43 @@
+{
+ "kind": "float",
+ "size": 1000000,
+ "seed": 1,
+ "backend": "native-baseline",
+ "modules": 1,
+ "funcs": 8298,
+ "blocks": 81819,
+ "oir_insts": 1074372,
+ "gen_ns": 37816125,
+ "verify_ns": 11515125,
+ "first_ns": 74357708,
+ "reps_ns": [
+  68749708,
+  64121000,
+  63916000
+ ],
+ "median_ns": 64121000,
+ "min_ns": 63916000,
+ "cv": 0.034,
+ "ns_per_inst": 59.68,
+ "instructions_median": 1129092884,
+ "instructions_per_inst": 1050.9,
+ "codegen_ns": 58405167,
+ "object_ns": 5623375,
+ "translate_ns": 0,
+ "setup_ns": 0,
+ "alloc_bytes": 207103357,
+ "alloc_calls": 317052,
+ "footprint_peak_before": 72942048,
+ "footprint_peak_after": 135725584,
+ "obj_bytes": 14002520,
+ "text_bytes": 13371228,
+ "process": {
+  "wall_s": 0.34,
+  "user_s": 0.3,
+  "sys_s": 0.03,
+  "max_rss_bytes": 164151296,
+  "peak_footprint_bytes": 142197288,
+  "instructions_retired": 5112553729,
+  "cycles_elapsed": 1081083785
+ }
+}

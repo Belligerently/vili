@@ -1,0 +1,21 @@
+== st63.odin: official dev-2026-12 (odin build -file -o:none), then run
+-9223372036854775808
+== vili check
+m3/robustness-probes/size-overflow/st63.odin(8:1) Error: [unsupported] Type '[288230376151711744]u64' is larger than 2147483647 bytes, which Vili does not support yet
+
+== st64.odin: official dev-2026-12 (odin build -file -o:none), then run
+src/llvm_backend_general.cpp(3530): Assertion Failure: `offset >= prev_offset` 
+This is a compiler error. Please report this.
+== vili check
+m3/robustness-probes/size-overflow/st64.odin(8:1) Error: [unsupported] Type '[288230376151711744]u64' is larger than 2147483647 bytes, which Vili does not support yet
+
+== un63.odin: official dev-2026-12 (odin build -file -o:none), then run
+16
+== vili check
+m3/robustness-probes/size-overflow/un63.odin(8:1) Error: [unsupported] Type '[576460752303423488][16]u8' is larger than 2147483647 bytes, which Vili does not support yet
+
+== sz63.odin: official dev-2026-12 (odin build -file -o:none), then run
+-9223372036854775808
+== vili check
+m3/robustness-probes/size-overflow/sz63.odin(11:31) Error: [unsupported] Type '[576460752303423488][16]u8' is larger than 2147483647 bytes, which Vili does not support yet
+
