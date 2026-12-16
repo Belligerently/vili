@@ -21,6 +21,10 @@ impl<'a> Checker<'a> {
                 self.out.set_call(e.id, CallTarget::Builtin(b));
                 return self.builtin_call(e, b, callee, args, hint);
             }
+            OpKind::RecordTemplate(i) => {
+                let t = self.instantiate_record(i, args, callee.span)?;
+                return Ok(Operand { ty: t, val: None, kind: OpKind::TypeExpr(t), addr: false });
+            }
             OpKind::ProcRef => {}
             OpKind::Value if matches!(self.base_kind(cop.ty), Some(TypeKind::Proc(_))) => {}
             _ => return err(at(callee.span), Category::InvalidOp, format!("'{}' is not a procedure", self.text(callee))),
@@ -43,6 +47,9 @@ impl<'a> Checker<'a> {
             self.context_call(e)?;
         }
         self.reach_proc(pid);
+        if let Some((_, d)) = self.out.procs[pid].deferred {
+            self.reach_proc(d);
+        }
         self.out.set_call(e.id, CallTarget::Proc(pid));
         let cv = self.callee_view(pid);
         self.check_args(e, callee, &cv, args)?;
@@ -70,6 +77,7 @@ impl<'a> Checker<'a> {
             defaults: if info.defaults.len() == n { info.defaults.clone() } else { vec![None; n] },
             variadic: info.variadic,
             c_vararg: sig.variadic,
+            c_vararg_elem: None,
             consts: vec![false; n],
         };
         self.out.set_call(e.id, CallTarget::Indirect(bt));
@@ -103,27 +111,31 @@ impl<'a> Checker<'a> {
     /// `check_call_arguments_proc_group`, simplified): every argument must be assignable to
     /// the parameter; exact type matches score higher than conversions of untyped constants.
     fn resolve_group(&mut self, callee: &Expr, pids: &[usize], args: &'a [ExprId]) -> PResult<usize> {
-        let mut ops = Vec::new();
+        // M5: named arguments (`loc=loc`), `..spread` and variadic members, matched per
+        // member as upstream `check_call_arguments_proc_group` does.
+        let mut gargs: Vec<GroupArg> = Vec::new();
         for &a in args {
             let ae = self.ex(a);
-            if matches!(ae.kind, ExprKind::FieldValue { .. } | ExprKind::Spread(_)) {
-                // Named arguments: only templates (whose parameters are matched by name).
-                if pids.iter().any(|&p| !self.out.procs[p].poly) {
-                    return err(at(ae.span), Category::Unsupported, "named or spread arguments in procedure group calls are not supported by Vili yet");
-                }
-                continue;
-            }
-            let o = self.expr(ae, None)?;
+            let (name, spread, x) = match ae.kind {
+                ExprKind::FieldValue { field, value } => (Some(self.text(self.ex(field))), false, value),
+                ExprKind::Spread(x) => (None, true, x),
+                _ => (None, false, a),
+            };
+            let xe = self.ex(x);
+            let o = self.expr(xe, None)?;
             let is_type = matches!(o.kind, OpKind::TypeExpr(_));
             let ty = match o.kind {
                 OpKind::TypeExpr(t) => t,
                 _ => {
-                    self.expect_value(ae, &o)?;
+                    self.expect_value(xe, &o)?;
                     o.ty
                 }
             };
-            ops.push(ArgInfo { ty, val: o.val.clone(), is_type, span: ae.span, expr: a });
+            gargs.push(GroupArg { name, spread, info: ArgInfo { ty, val: o.val.clone(), is_type, span: xe.span, expr: x } });
         }
+        let ops: Vec<&ArgInfo> = gargs.iter().map(|g| &g.info).collect();
+        // Scores are scaled by 4 so that a variadic element can rank just below a direct match
+        // (upstream `assign_score_function`).
         let mut best: Vec<(usize, u32)> = Vec::new();
         for &pid in pids {
             if self.out.procs[pid].poly {
@@ -134,24 +146,7 @@ impl<'a> Checker<'a> {
                 }
                 continue;
             }
-            let p = &self.out.procs[pid];
-            let fits = ops.len() == args.len() && args.len() <= p.params.len() && p.defaults[args.len()..].iter().all(Option::is_some);
-            if !fits || p.c_vararg || p.variadic.is_some() {
-                continue;
-            }
-            let params = p.params.clone();
-            let mut score = 0u32;
-            let mut ok = true;
-            for (a, &pt) in ops.iter().zip(&params) {
-                match self.arg_score(a, pt) {
-                    Some(s) => score += s,
-                    None => {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-            if ok {
+            if let Some(score) = self.group_member_score(pid, &gargs) {
                 best.push((pid, score));
             }
         }
@@ -172,6 +167,53 @@ impl<'a> Checker<'a> {
             );
         }
         Ok(top[0])
+    }
+
+    /// How well the arguments of a group call fit the non-polymorphic member `pid`, or `None`.
+    fn group_member_score(&self, pid: usize, gargs: &[GroupArg]) -> Option<u32> {
+        let p = &self.out.procs[pid];
+        if p.c_vararg {
+            return None;
+        }
+        let n = p.params.len();
+        let elem = |t: TypeId| match self.base_kind(t) {
+            Some(TypeKind::Slice(e)) => e,
+            _ => t,
+        };
+        let mut filled = vec![false; n];
+        let (mut pos, mut score, mut named_seen) = (0usize, 0u32, false);
+        for g in gargs {
+            if let Some(name) = &g.name {
+                named_seen = true;
+                let i = p.param_names.iter().position(|n| n == name)?;
+                if filled[i] {
+                    return None;
+                }
+                filled[i] = true;
+                score += if Some(i) == p.variadic { self.arg_score(&g.info, elem(p.params[i]))? * 4 - 1 } else { self.arg_score(&g.info, p.params[i])? * 4 };
+                continue;
+            }
+            if named_seen || pos >= n {
+                return None;
+            }
+            if Some(pos) == p.variadic {
+                filled[pos] = true;
+                if g.spread {
+                    score += self.arg_score(&g.info, p.params[pos])? * 4;
+                    pos += 1;
+                } else {
+                    score += self.arg_score(&g.info, elem(p.params[pos]))? * 4 - 1;
+                }
+                continue;
+            }
+            if g.spread {
+                return None;
+            }
+            score += self.arg_score(&g.info, p.params[pos])? * 4;
+            filled[pos] = true;
+            pos += 1;
+        }
+        (0..n).all(|i| filled[i] || p.defaults[i].is_some() || Some(i) == p.variadic).then_some(score)
     }
 
     /// The operand of `size_of`/`align_of`/`len`...: a type or a value.
@@ -200,7 +242,15 @@ impl<'a> Checker<'a> {
         }
         if matches!(
             b,
-            Builtin::RawData | Builtin::Min | Builtin::Max | Builtin::Abs | Builtin::Clamp | Builtin::TypeOf | Builtin::TypeidOf | Builtin::TypeInfoOf
+            Builtin::RawData
+                | Builtin::Min
+                | Builtin::Max
+                | Builtin::Abs
+                | Builtin::Clamp
+                | Builtin::TypeOf
+                | Builtin::TypeidOf
+                | Builtin::TypeInfoOf
+                | Builtin::Component(_)
         ) {
             return self.builtin_m4(e, b, callee, args);
         }
@@ -254,6 +304,12 @@ impl<'a> Checker<'a> {
             }
             Builtin::Len | Builtin::Cap => {
                 let o = self.expr(a0, None)?;
+                // `len([N]T)` / `len([Enum]T)` of an array type (upstream allows a type).
+                if let OpKind::TypeExpr(t) = o.kind
+                    && let Some(TypeKind::Array { len, .. } | TypeKind::EnumArray { len, .. }) = self.base_kind(t)
+                {
+                    return Ok(untyped(len));
+                }
                 self.expect_value(a0, &o)?;
                 if o.ty == TypeId::UNTYPED_STRING {
                     let Some(ConstVal::Str(s)) = &o.val else { unreachable!() };
@@ -271,15 +327,22 @@ impl<'a> Checker<'a> {
                     _ => o.ty,
                 };
                 match self.base_kind(t) {
-                    Some(TypeKind::Array { len, .. }) => Ok(untyped(len)),
+                    Some(TypeKind::Array { len, .. } | TypeKind::EnumArray { len, .. }) => Ok(untyped(len)),
                     Some(TypeKind::Slice(_)) | Some(TypeKind::DynArray(_)) | Some(TypeKind::Map { .. }) => Ok(Operand::value(int, None)),
-                    _ if t.core() == Core::String && b == Builtin::Len => {
+                    _ if matches!(t.core(), Core::String | Core::String16) && b == Builtin::Len => {
                         if let Some(ConstVal::Str(s)) = &o.val {
                             return Ok(untyped(s.len() as u64));
                         }
                         Ok(Operand::value(int, None))
                     }
-                    _ if t.core() == Core::Cstring => err(at(a0.span), Category::Unsupported, "'len' of a cstring is not supported by Vili yet"),
+                    // `runtime.cstring_len` (upstream `lb_build_builtin_proc`), M5.
+                    _ if matches!(t.core(), Core::Cstring | Core::Cstring16) && b == Builtin::Len => {
+                        if self.prog.runtime.is_none() {
+                            return err(at(a0.span), Category::Unsupported, "'len' of a cstring needs the runtime ('--runtime')");
+                        }
+                        self.runtime_proc(if t.core() == Core::Cstring { "cstring_len" } else { "cstring16_len" }, a0.span)?;
+                        Ok(Operand::value(int, None))
+                    }
                     _ => err(at(e.span), Category::InvalidOp, format!("Invalid argument for '{name}': '{}' of type '{}'", self.text(a0), self.tname(o.ty))),
                 }
             }
@@ -291,12 +354,20 @@ impl<'a> Checker<'a> {
             | Builtin::TypeOf
             | Builtin::TypeidOf
             | Builtin::TypeInfoOf
+            | Builtin::Component(_)
             | Builtin::Intr(_) => unreachable!(),
             Builtin::Card => {
                 let o = self.expr(a0, None)?;
                 self.expect_value(a0, &o)?;
                 if o.ty.core() != Core::BitSet {
                     return err(at(a0.span), Category::InvalidOp, format!("Expected a bit_set for 'card', got '{}'", self.tname(o.ty)));
+                }
+                if self.out.tt.is_wide_bit_set(o.ty) {
+                    return err(
+                        at(a0.span),
+                        Category::Unsupported,
+                        "operations on bit_sets of more than 64 bits are not supported by Vili yet (only copies, transmutes and 'for in')",
+                    );
                 }
                 if let Some(ConstVal::Int(v)) = &o.val {
                     let n = v.to_i128().map_or(0, |v| (v as u128 as u64).count_ones());
@@ -326,4 +397,11 @@ impl<'a> Checker<'a> {
         let sym = self.out.tt.names.lookup(name)?;
         st.fields.iter().position(|f| f.name == sym && name != "_").map(|i| (i as u32, st.fields[i].ty))
     }
+}
+
+/// An argument of a procedure-group call (M5).
+struct GroupArg {
+    name: Option<String>,
+    spread: bool,
+    info: ArgInfo,
 }

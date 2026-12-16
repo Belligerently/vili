@@ -20,17 +20,77 @@ fn wide_bits(v: &BigInt) -> u128 {
 }
 
 impl<'a> Lower<'a> {
-    fn halves(&mut self, v: V) -> (ValueId, ValueId) {
+    pub(super) fn halves(&mut self, v: V) -> (ValueId, ValueId) {
         let V::M(p) = v else { unreachable!("a 128-bit integer is a memory value") };
         (self.load(Ty::I64, p, 0), self.load(Ty::I64, p, 8))
     }
 
-    fn wide(&mut self, lo: ValueId, hi: ValueId) -> V {
+    pub(super) fn wide(&mut self, lo: ValueId, hi: ValueId) -> V {
         let s = self.raw_temp(16, 16);
         let a = self.slot_addr(s);
         self.store_at(Ty::I64, a, 0, lo);
         self.store_at(Ty::I64, a, 8, hi);
         V::M(a)
+    }
+
+    /// `count_ones`/`count_zeros`/`count_trailing_zeros`/`count_leading_zeros`/`byte_swap`
+    /// of a 128-bit integer (M5), from its 64-bit halves.
+    pub(super) fn wide_bit_intrinsic(&mut self, i: crate::check::intrinsics::Intr, v: V) -> V {
+        use crate::check::intrinsics::Intr;
+        if i == Intr::ByteSwap {
+            return self.bswap_wide(v);
+        }
+        if i == Intr::ReverseBits {
+            // The reversed halves, exchanged.
+            let (lo, hi) = self.halves(v);
+            let (nlo, nhi) = (self.reverse_bits(Ty::I64, hi), self.reverse_bits(Ty::I64, lo));
+            return self.wide(nlo, nhi);
+        }
+        let (lo, hi) = self.halves(v);
+        let un = |s: &mut Self, op: UnOp, a: ValueId| s.b.ins(InstKind::Un { op, ty: Ty::I64, a }, Ty::I64);
+        let zero = self.iconst(Ty::I64, 0);
+        let n = match i {
+            Intr::CountOnes | Intr::CountZeros => {
+                let (a, b) = (self.popcount(lo), self.popcount(hi));
+                let ones = self.bin64(BinOp::Add, a, b);
+                if i == Intr::CountOnes {
+                    ones
+                } else {
+                    let all = self.iconst(Ty::I64, 128);
+                    self.bin64(BinOp::Sub, all, ones)
+                }
+            }
+            // ctz = ctz(lo) + (lo == 0 ? ctz(hi) : 0); clz likewise from the high half
+            // (a zero half counts 64).
+            Intr::CountTrailingZeros | Intr::CountLeadingZeros => {
+                let (first, second, op) = if i == Intr::CountTrailingZeros { (lo, hi, UnOp::Ctz) } else { (hi, lo, UnOp::Clz) };
+                let a = un(self, op, first);
+                let b = un(self, op, second);
+                let z = self.cmp64(IntCC::Eq, first, zero);
+                let z = self.bool64(z);
+                let mask = self.bin64(BinOp::Sub, zero, z);
+                let b = self.bin64(BinOp::And, b, mask);
+                self.bin64(BinOp::Add, a, b)
+            }
+            _ => unreachable!("not a bit intrinsic"),
+        };
+        self.wide(n, zero)
+    }
+
+    /// `intrinsics.reverse_bits` of a scalar integer of OIR type `ty` (M5): the bits of
+    /// each byte reversed by three mask-and-shift steps, then the bytes reversed (`Bswap`).
+    pub(super) fn reverse_bits(&mut self, ty: Ty, x: ValueId) -> ValueId {
+        let mut x = x;
+        for (shift, mask) in [(1u64, 0x5555_5555_5555_5555u64), (2, 0x3333_3333_3333_3333), (4, 0x0f0f_0f0f_0f0f_0f0f)] {
+            let m = self.iconst(ty, mask);
+            let s = self.iconst(ty, shift);
+            let hi = self.b.ins(InstKind::Bin { op: BinOp::LShr, ty, a: x, b: s }, ty);
+            let hi = self.b.ins(InstKind::Bin { op: BinOp::And, ty, a: hi, b: m }, ty);
+            let lo = self.b.ins(InstKind::Bin { op: BinOp::And, ty, a: x, b: m }, ty);
+            let lo = self.b.ins(InstKind::Bin { op: BinOp::Shl, ty, a: lo, b: s }, ty);
+            x = self.b.ins(InstKind::Bin { op: BinOp::Or, ty, a: hi, b: lo }, ty);
+        }
+        if ty.bits() > 8 { self.b.ins(InstKind::Un { op: UnOp::Bswap, ty, a: x }, ty) } else { x }
     }
 
     fn bin64(&mut self, op: BinOp, a: ValueId, b: ValueId) -> ValueId {
@@ -94,6 +154,24 @@ impl<'a> Lower<'a> {
 
     /// `a op b` on 128-bit integers of type `t` (shift amounts of type `rt`).
     pub(super) fn wide_arith(&mut self, op: BinaryOp, t: TypeId, rt: TypeId, a: V, b: V) -> V {
+        // Division (M5): the runtime's compiler-rt procedures, as LLVM lowers it. `%%` is
+        // upstream's `((a % b) + b) % b` for signed operands (`lb_emit_arith`).
+        if matches!(op, BinaryOp::Quo | BinaryOp::Mod | BinaryOp::ModMod) {
+            let (q, m) = if t.signed() { ("divti3", "modti3") } else { ("udivti3", "umodti3") };
+            let call = |s: &mut Self, name: &str, a: V, b: V| s.runtime_call(name, vec![a, b]).swap_remove(0).0;
+            return match op {
+                BinaryOp::Quo => call(self, q, a, b),
+                BinaryOp::Mod => call(self, m, a, b),
+                _ if !t.signed() => call(self, m, a, b),
+                _ => {
+                    let b2 = self.copy_wide(b);
+                    let r = call(self, m, a, b);
+                    let s = self.wide_arith(BinaryOp::Add, t, t, r, b2);
+                    let b3 = self.copy_wide(b2);
+                    call(self, m, s, b3)
+                }
+            };
+        }
         let (al, ah) = self.halves(a);
         let (lo, hi) = match op {
             BinaryOp::Shl | BinaryOp::Shr => {
@@ -225,10 +303,32 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// A conversion between integer types where at least one is 128-bit.
+    /// A fresh copy of a 128-bit value (its memory may be reused by a call's result).
+    fn copy_wide(&mut self, v: V) -> V {
+        let (lo, hi) = self.halves(v);
+        self.wide(lo, hi)
+    }
+
+    /// A conversion between integer types where at least one is 128-bit (M5: or between a
+    /// 128-bit integer and a float, through the runtime's compiler-rt procedures).
     pub(super) fn wide_convert(&mut self, from: TypeId, to: TypeId, v: V) -> V {
         if is_wide(from) && is_wide(to) {
             return v;
+        }
+        if is_wide(from) && to.is_float() {
+            let name = if from.signed() { "floattidf" } else { "floattidf_unsigned" };
+            return self.runtime_call(name, vec![v]).swap_remove(0).0;
+        }
+        if is_wide(to) && (from.is_float() || from.core() == Core::F16) {
+            let x = Self::scalar(v);
+            let d = if from.core() == Core::F16 {
+                let f = self.runtime_call("f16_to_f32", vec![V::S(x)]).swap_remove(0).0;
+                self.convert(TypeId::F32, TypeId::F64, Self::scalar(f))
+            } else {
+                self.convert(from, TypeId::F64, x)
+            };
+            let name = if to.signed() { "fixdfti" } else { "fixunsdfti" };
+            return self.runtime_call(name, vec![V::S(d)]).swap_remove(0).0;
         }
         if is_wide(from) {
             let (lo, _) = self.halves(v);

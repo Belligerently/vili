@@ -22,6 +22,18 @@ impl StaticInit<'_> {
             e = self.f.expr(x);
         }
         if let Some(v) = self.ck.const_of(e.id).cloned() {
+            // A constant of a variant type stored in a union (M5): the value, then the
+            // variant's tag. As upstream's constant path, a nil value of a `#shared_nil`
+            // union keeps its tag (only run-time stores make it nil).
+            if t.core() == Core::Union {
+                let vt = self.ck.ty(e.id);
+                let vt = if vt.is_untyped() { vt.default_type() } else { vt };
+                if vt.core() != Core::Union {
+                    self.scalar(&v, vt, off, st);
+                    self.union_tag(t, vt, off, st);
+                    return;
+                }
+            }
             return self.scalar(&v, t, off, st);
         }
         match e.kind {
@@ -59,7 +71,7 @@ impl StaticInit<'_> {
                             self.fill(ve, s.fields[idx].ty, off + offs[idx] as u32, st);
                         }
                     }
-                    TypeKind::Array { elem, .. } | TypeKind::Simd { elem, .. } => {
+                    TypeKind::Array { elem, .. } | TypeKind::Simd { elem, .. } | TypeKind::EnumArray { elem, .. } => {
                         let es = self.tt.layout(elem).expect("checked layout").size as u32;
                         for (k, &el) in elems.iter().enumerate() {
                             let (idx, ve) = match self.f.expr(el).kind {
@@ -68,7 +80,10 @@ impl StaticInit<'_> {
                                 }
                                 _ => (k, self.f.expr(el)),
                             };
-                            self.fill(ve, elem, off + idx as u32 * es, st);
+                            let n = self.ck.field_ranges.get(&self.ck.key(el.0)).copied().unwrap_or(1);
+                            for j in 0..n {
+                                self.fill(ve, elem, off + (idx as u32 + j) * es, st);
+                            }
                         }
                     }
                     k => unreachable!("static compound literal of {k:?}"),
@@ -78,10 +93,51 @@ impl StaticInit<'_> {
         }
     }
 
+    /// Write the tag of variant `vt` into the union of type `t` at `off` (as
+    /// `Lower::union_tag` / `variant_tag`).
+    fn union_tag(&mut self, t: TypeId, vt: TypeId, off: u32, st: &mut oir::Static) {
+        let tb = self.tt.union_tag_bytes(t).expect("checked layout") as usize;
+        if tb == 0 {
+            return; // a single-pointer union: the pointer is the tag
+        }
+        let Some(TypeKind::Union(u)) = self.tt.base(t).map(|b| self.tt.kind(b).clone()) else { unreachable!() };
+        let max = u.variants.iter().map(|&x| self.tt.layout(x).expect("checked layout").size).max().unwrap_or(0) as usize;
+        let i = u.variants.iter().position(|&x| x == vt).or_else(|| u.variants.iter().position(|&x| self.tt.variant_matches(x, vt))).expect("variant") as u64;
+        let tag = if u.no_nil { i } else { i + 1 };
+        let at = off as usize + max.next_multiple_of(tb);
+        st.init[at..at + tb].copy_from_slice(&tag.to_le_bytes()[..tb]);
+    }
+
     fn scalar(&mut self, v: &ConstVal, t: TypeId, off: u32, st: &mut oir::Static) {
         let size = self.tt.layout(t).expect("checked layout").size as usize;
         let at = off as usize;
+        // A scalar constant of an array or `#simd` type (M5): the element value in every
+        // element.
+        if let Some(TypeKind::Array { len, elem } | TypeKind::Simd { len, elem }) = self.tt.base(t).map(|b| self.tt.kind(b).clone())
+            && !matches!(v, ConstVal::Str(_))
+        {
+            let es = self.tt.layout(elem).expect("checked layout").size as u32;
+            for k in 0..len as u32 {
+                self.scalar(v, elem, off + k * es, st);
+            }
+            return;
+        }
+        // An endian-specific constant (M5): the native bytes, reversed for big-endian.
+        if t.is_endian() && !matches!(v, ConstVal::Str(_)) {
+            self.scalar(v, t.native(), off, st);
+            if matches!(t.core(), crate::types::Core::EndianInt(_, crate::types::Endian::Big) | crate::types::Core::EndianFloat(_, crate::types::Endian::Big)) {
+                st.init[at..at + size].reverse();
+            }
+            return;
+        }
         match v {
+            ConstVal::Str(s) if matches!(t.core(), Core::String16 | Core::Cstring16) => {
+                let id = intern_str16(self.m, self.strings, s);
+                st.relocs.push((off, AddrOf::Data(id, 0)));
+                if t.core() == Core::String16 {
+                    st.init[at + 8..at + 16].copy_from_slice(&(utf16_units(s).len() as u64).to_le_bytes());
+                }
+            }
             ConstVal::Str(s) => {
                 let id = intern_str(self.m, self.strings, s);
                 st.relocs.push((off, AddrOf::Data(id, 0)));
@@ -93,7 +149,18 @@ impl StaticInit<'_> {
                 let bytes: [u8; 16] = match (v, t.core()) {
                     (ConstVal::Float(f), Core::F32) => {
                         let mut b = [0; 16];
-                        b[..4].copy_from_slice(&(f.to_f64() as f32).to_bits().to_le_bytes());
+                        b[..4].copy_from_slice(&crate::floatbits::f64_to_f32(f.to_f64()).to_bits().to_le_bytes());
+                        b
+                    }
+                    // `f16` (M5): its binary16 bits.
+                    (ConstVal::Float(f), Core::F16) => {
+                        let mut b = [0; 16];
+                        b[..2].copy_from_slice(&crate::floatbits::f64_to_f16(f.to_f64()).to_le_bytes());
+                        b
+                    }
+                    (ConstVal::Int(i), Core::F16) => {
+                        let mut b = [0; 16];
+                        b[..2].copy_from_slice(&crate::floatbits::f64_to_f16(i.to_i128().expect("int constant") as f64).to_le_bytes());
                         b
                     }
                     (ConstVal::Float(f), _) => {

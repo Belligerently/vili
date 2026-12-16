@@ -37,6 +37,7 @@ pub mod intrinsics;
 pub mod maps;
 mod orexpr;
 mod poly;
+mod poly_record;
 mod scope;
 mod stmt;
 pub mod typeinfo;
@@ -45,6 +46,16 @@ mod typeres;
 use consteval::{fold_arith, fold_compare};
 
 type Scope = FxHashMap<Sym, SymId>;
+
+/// A polymorphic procedure literal declared in a procedure body (M5).
+#[derive(Clone)]
+struct NestedTemplate {
+    lit: u32,
+    name: Name,
+    file: usize,
+    /// The enclosing scopes without their variables (procedures do not capture).
+    scopes: Vec<Scope>,
+}
 
 pub type SymId = usize;
 
@@ -92,6 +103,9 @@ pub enum SymKind {
     Intrinsics,
     /// The `base:builtin` pseudo-package.
     BuiltinPkg,
+    /// A polymorphic record type `Name :: struct($T: typeid) {...}` (M5): index into
+    /// `Checker::record_templates`; `Name(args)` instantiates it.
+    RecordTemplate(usize),
     /// Resolution in progress (used to detect cycles).
     InProgress,
 }
@@ -123,6 +137,8 @@ pub enum Builtin {
     /// `typeid_of(T)` (M4).
     TypeidOf,
     TypeInfoOf,
+    /// `real`, `imag`, `jmag`, `kmag` (M5): component 0..4 of a complex or quaternion.
+    Component(u8),
     /// A `base:intrinsics` procedure (M4).
     Intr(intrinsics::Intr),
 }
@@ -133,6 +149,15 @@ pub enum Cc {
     /// `"contextless"`: the Odin rules without the `context` parameter (M4).
     Contextless,
     C,
+}
+
+/// Which values a `deferred_*` procedure receives (M5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeferKind {
+    In,
+    Out,
+    InOut,
+    None,
 }
 
 #[derive(Clone, Debug)]
@@ -165,6 +190,8 @@ pub struct ProcInfo {
     pub variadic: Option<usize>,
     /// The procedure's type (M4: procedure values).
     pub ty: TypeId,
+    /// `@(deferred_*=P)` (M5): after each call, `P` runs when the caller's scope closes.
+    pub deferred: Option<(DeferKind, usize)>,
     /// The instance context its body is checked and lowered in (see [`Checked::inst`]).
     pub inst: u32,
     /// A non-"odin" procedure that needs a `context`: it creates one on entry (M4).
@@ -240,6 +267,10 @@ pub enum Selection {
     /// A field the compiler defines at byte offset `off`: `allocator` of a dynamic array
     /// or map (upstream `lookup_field_with_selection`).
     Builtin { off: u32, deref: bool },
+    /// A field promoted through a `using` pointer field (M5, `using arena: ^Arena`): the
+    /// pointer at byte `ptr_off` of `x`'s struct is loaded, and the field is at `off` in
+    /// the struct it points to.
+    UsingPtr { ptr_off: u32, off: u32, deref: bool },
 }
 
 pub struct Checked {
@@ -301,13 +332,23 @@ pub struct Checked {
     /// Field index of each `name = value` element of a struct compound literal, keyed by
     /// the element's id.
     pub field_elems: FxHashMap<u64, u32>,
+    /// M5: the number of consecutive indices a ranged array-literal element (`lo..=hi = v`)
+    /// covers, starting at its `field_elems` index; absent for a single index.
+    pub field_ranges: FxHashMap<u64, u32>,
     /// Variables whose address is taken (`&x`): they live in memory.
     pub addr_taken: FxHashSet<SymId>,
+    /// Element types of typed `#c_vararg ..T` parameters, by procedure (M5).
+    pub c_vararg_elems: FxHashMap<usize, TypeId>,
     /// The variable a type-switch clause declares, keyed by the clause's span start.
     pub clause_syms: FxHashMap<u64, SymId>,
     /// Type assertions used in the two-value form `v, ok := u.(T)`, and map indexes in
     /// the form `v, ok := m[k]`.
     pub ok_asserts: FxHashSet<u64>,
+    /// M5: `for a, b in f()` over a call whose last result is a boolean (the iterator
+    /// form), keyed by the iterated expression.
+    pub iter_calls: FxHashSet<u64>,
+    /// M5: the iterated expressions of `#reverse for` loops.
+    pub reverse_loops: FxHashSet<u64>,
     /// Map index expressions `m[k]` (M4).
     pub map_index: FxHashSet<u64>,
     /// The location passed to `runtime.__dynamic_map_set` for each map insertion target.
@@ -329,6 +370,8 @@ enum OpKind {
     Value,
     NoValue,
     TypeExpr(TypeId),
+    /// A polymorphic record type before instantiation (M5).
+    RecordTemplate(usize),
     ProcRef,
     Builtin(Builtin),
     /// Several results of one call.
@@ -389,41 +432,9 @@ fn at(span: Span) -> Span {
 }
 
 const UNSUPPORTED_BUILTINS: &[&str] = &[
-    "complex32",
-    "complex64",
-    "complex128",
-    "quaternion64",
-    "quaternion128",
-    "quaternion256",
-    "i16le",
-    "i32le",
-    "i64le",
-    "i128le",
-    "u16le",
-    "u32le",
-    "u64le",
-    "u128le",
-    "i16be",
-    "i32be",
-    "i64be",
-    "i128be",
-    "u16be",
-    "u32be",
-    "u64be",
-    "u128be",
-    "f16le",
-    "f32le",
-    "f64le",
-    "f16be",
-    "f32be",
-    "f64be",
     "swizzle",
     "complex",
     "quaternion",
-    "real",
-    "imag",
-    "jmag",
-    "kmag",
     "conj",
     "expand_values",
     "soa_zip",
@@ -436,7 +447,6 @@ const UNSUPPORTED_BUILTINS: &[&str] = &[
     "copy",
     "panic",
     "assert",
-    "unreachable",
 ];
 
 const NO_SYM: u32 = u32::MAX;
@@ -559,7 +569,19 @@ pub struct ProgramInfo {
 
 impl ProgramInfo {
     pub fn of(p: &crate::loader::Program) -> ProgramInfo {
-        let library = p.packages.iter().map(|k| p.options.odin_root.canonicalize().is_ok_and(|r| k.dir.starts_with(r))).collect();
+        // Library packages: those of the `base:`, `core:` and `vendor:` collections, other
+        // than the initial package (M5: before, any package under the Odin root was one,
+        // so an initial package such as `tests/issues/X` was resolved on demand and its
+        // `main` was never declared).
+        let root = p.options.odin_root.canonicalize().ok();
+        let library = p
+            .packages
+            .iter()
+            .map(|k| {
+                k.kind != crate::loader::PackageKind::Init
+                    && root.as_ref().is_some_and(|r| ["base", "core", "vendor"].iter().any(|c| k.dir.starts_with(r.join(c))))
+            })
+            .collect();
         let pkg_dirs = p.packages.iter().map(|k| k.dir.to_string_lossy().to_string()).collect();
         ProgramInfo { imports: p.imports.clone(), library, runtime: p.runtime, source: Some(Rc::new(p.source.clone())), pkg_dirs }
     }
@@ -583,9 +605,17 @@ pub fn check_program(file: &File, prog: &ProgramInfo) -> PResult<Checked> {
         work: Vec::new(),
         file_asserts: Vec::new(),
         foreign_syms: FxHashMap::default(),
+        in_progress_decls: FxHashMap::default(),
+        reresolving: Vec::new(),
         intrinsic_syms: FxHashMap::default(),
         poly_instances: FxHashMap::default(),
         instantiating: false,
+        record_templates: Vec::new(),
+        record_instances: FxHashMap::default(),
+        record_instance_of: FxHashMap::default(),
+        record_body: false,
+        nested_templates: FxHashMap::default(),
+        foreign_links: FxHashMap::default(),
         next_inst: 1,
         deferred_lits: Vec::new(),
         poly_score: 0,
@@ -621,9 +651,13 @@ pub fn check_program(file: &File, prog: &ProgramInfo) -> PResult<Checked> {
             main_proc: 0,
             selections: FxHashMap::default(),
             field_elems: FxHashMap::default(),
+            field_ranges: FxHashMap::default(),
             addr_taken: FxHashSet::default(),
+            c_vararg_elems: FxHashMap::default(),
             clause_syms: FxHashMap::default(),
             ok_asserts: FxHashSet::default(),
+            iter_calls: FxHashSet::default(),
+            reverse_loops: FxHashSet::default(),
             map_index: FxHashSet::default(),
             map_locs: FxHashMap::default(),
             type_info_types: FxHashSet::default(),
@@ -668,12 +702,30 @@ struct Checker<'a> {
     file_asserts: Vec<usize>,
     /// Foreign-block items by symbol: (declaration, item path), resolved on demand.
     foreign_syms: FxHashMap<SymId, (usize, Vec<usize>)>,
+    /// The declaration of each package-level symbol being resolved (M5: a type alias
+    /// referred to from inside its own value, see `Checker::reresolve_alias`).
+    in_progress_decls: FxHashMap<SymId, usize>,
+    /// Type aliases being re-resolved (`Checker::reresolve_alias`), to detect real cycles.
+    reresolving: Vec<SymId>,
     /// Symbols of the `base:intrinsics` procedures used so far (M4).
     intrinsic_syms: FxHashMap<Sym, SymId>,
     /// Instances of polymorphic procedures by (template, bindings) (M4).
     poly_instances: FxHashMap<(usize, String), usize>,
     /// A template's signature is being resolved for an instance.
     instantiating: bool,
+    /// Polymorphic record types (M5) and their instances.
+    record_templates: Vec<poly_record::RecordTemplate>,
+    record_instances: FxHashMap<(usize, String), TypeId>,
+    /// For each record instance: its template and bindings.
+    record_instance_of: FxHashMap<TypeId, (usize, poly::Bindings)>,
+    /// The next type literal is the body of a record instance (its parameters are bound).
+    record_body: bool,
+    /// M5: polymorphic procedures declared inside a procedure body, by template id: the
+    /// scopes (constants, types, procedures) they see and the file they are declared in.
+    nested_templates: FxHashMap<usize, NestedTemplate>,
+    /// Procedure type of each foreign link name declared so far (M5: a redeclaration must
+    /// have an identical type, upstream `check_foreign_procedure`).
+    foreign_links: FxHashMap<String, TypeId>,
     /// The next instance context id.
     next_inst: u32,
     /// Per open block: named local procedures whose bodies are checked at its end.
@@ -890,7 +942,15 @@ impl<'a> Checker<'a> {
         let Some(rt) = self.prog.runtime else {
             return err(at(span), Category::Unsupported, format!("'{name}' needs base:runtime (compile with --runtime)"));
         };
-        let s = self.file.names.lookup(name).and_then(|n| self.pkg_scopes[rt].get(&n).copied());
+        // The runtime's `@(private="file")` helpers count too: Vili's generated code calls
+        // some (`f16_to_f32`) where upstream's LLVM backend needs no call (M5).
+        let s = self.file.names.lookup(name).and_then(|n| {
+            self.pkg_scopes[rt].get(&n).copied().or_else(|| {
+                (0..self.file_scopes.len())
+                    .filter(|&fi| self.file.file_pkg.get(fi).is_some_and(|&p| p as usize == rt))
+                    .find_map(|fi| self.file_scopes[fi].get(&n).copied())
+            })
+        });
         let Some(s) = s else {
             return err(at(span), Category::Undeclared, format!("runtime procedure '{name}' is missing"));
         };

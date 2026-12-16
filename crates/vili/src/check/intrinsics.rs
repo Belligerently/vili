@@ -25,6 +25,7 @@ pub enum Intr {
     CountTrailingZeros,
     CountLeadingZeros,
     ByteSwap,
+    ReverseBits,
     Trap,
     DebugTrap,
     Expect,
@@ -42,9 +43,39 @@ pub enum Intr {
     TypeIsProc,
     TypeIsStruct,
     TypeIsUnion,
+    /// `constant_log2(N)` (M5).
+    ConstantLog2,
+    /// `type_is_superset_of(Super, Sub)` (M5).
+    TypeIsSupersetOf,
     TypeIsEnum,
     TypeBitSetUnderlyingType,
     TypeIsInternallyPointerLike,
+    TypeIsOrdered,
+    /// M5: upstream `is_type_comparable` / `is_type_simple_compare`.
+    TypeIsComparable,
+    TypeIsSimpleCompare,
+    /// M5: further upstream type predicates.
+    TypeIsEndianPlatform,
+    TypeIsEndianLittle,
+    TypeIsEndianBig,
+    TypeIsAny,
+    TypeIsBitSet,
+    TypeIsCstring,
+    TypeIsCstring16,
+    TypeIsString16,
+    TypeIsDynamicArray,
+    TypeIsEnumeratedArray,
+    TypeIsMap,
+    TypeIsMultiPointer,
+    TypeIsTypeid,
+    TypeIsSimdVector,
+    TypeIsNamed,
+    TypeIsComplex,
+    TypeIsQuaternion,
+    TypeIsMatrix,
+    TypeIsRune,
+    TypeIntegerToUnsigned,
+    TypeIntegerToSigned,
     // Map support (constant data and generated procedures; `check/maps.rs`).
     TypeMapInfo,
     TypeMapCellInfo,
@@ -109,6 +140,7 @@ const TABLE: &[(&str, Intr)] = &[
     ("count_trailing_zeros", Intr::CountTrailingZeros),
     ("count_leading_zeros", Intr::CountLeadingZeros),
     ("byte_swap", Intr::ByteSwap),
+    ("reverse_bits", Intr::ReverseBits),
     ("trap", Intr::Trap),
     ("expect", Intr::Expect),
     ("sqrt", Intr::Sqrt),
@@ -124,9 +156,35 @@ const TABLE: &[(&str, Intr)] = &[
     ("type_is_proc", Intr::TypeIsProc),
     ("type_is_struct", Intr::TypeIsStruct),
     ("type_is_union", Intr::TypeIsUnion),
+    ("constant_log2", Intr::ConstantLog2),
+    ("type_is_superset_of", Intr::TypeIsSupersetOf),
     ("type_is_enum", Intr::TypeIsEnum),
     ("type_bit_set_underlying_type", Intr::TypeBitSetUnderlyingType),
     ("type_is_internally_pointer_like", Intr::TypeIsInternallyPointerLike),
+    ("type_is_ordered", Intr::TypeIsOrdered),
+    ("type_is_comparable", Intr::TypeIsComparable),
+    ("type_is_simple_compare", Intr::TypeIsSimpleCompare),
+    ("type_is_endian_platform", Intr::TypeIsEndianPlatform),
+    ("type_is_endian_little", Intr::TypeIsEndianLittle),
+    ("type_is_endian_big", Intr::TypeIsEndianBig),
+    ("type_is_any", Intr::TypeIsAny),
+    ("type_is_bit_set", Intr::TypeIsBitSet),
+    ("type_is_cstring", Intr::TypeIsCstring),
+    ("type_is_cstring16", Intr::TypeIsCstring16),
+    ("type_is_string16", Intr::TypeIsString16),
+    ("type_is_dynamic_array", Intr::TypeIsDynamicArray),
+    ("type_is_enumerated_array", Intr::TypeIsEnumeratedArray),
+    ("type_is_map", Intr::TypeIsMap),
+    ("type_is_multi_pointer", Intr::TypeIsMultiPointer),
+    ("type_is_typeid", Intr::TypeIsTypeid),
+    ("type_is_simd_vector", Intr::TypeIsSimdVector),
+    ("type_is_named", Intr::TypeIsNamed),
+    ("type_is_complex", Intr::TypeIsComplex),
+    ("type_is_quaternion", Intr::TypeIsQuaternion),
+    ("type_is_matrix", Intr::TypeIsMatrix),
+    ("type_is_rune", Intr::TypeIsRune),
+    ("type_integer_to_unsigned", Intr::TypeIntegerToUnsigned),
+    ("type_integer_to_signed", Intr::TypeIntegerToSigned),
     ("type_map_info", Intr::TypeMapInfo),
     ("type_map_cell_info", Intr::TypeMapCellInfo),
     ("type_hasher_proc", Intr::TypeHasherProc),
@@ -220,10 +278,18 @@ impl<'a> Checker<'a> {
             | Intr::CountTrailingZeros
             | Intr::CountLeadingZeros
             | Intr::ByteSwap
+            | Intr::ReverseBits
             | Intr::Sqrt
             | Intr::HasTargetFeature => 1,
             Intr::MemCopy | Intr::MemCopyNonOverlapping => 3,
-            Intr::UnalignedStore | Intr::VolatileStore | Intr::OverflowAdd | Intr::OverflowSub | Intr::OverflowMul | Intr::Expect | Intr::MemZero => 2,
+            Intr::UnalignedStore
+            | Intr::VolatileStore
+            | Intr::OverflowAdd
+            | Intr::OverflowSub
+            | Intr::OverflowMul
+            | Intr::Expect
+            | Intr::MemZero
+            | Intr::TypeIsSupersetOf => 2,
             _ => 1,
         };
         if args.len() != want {
@@ -281,7 +347,7 @@ impl<'a> Checker<'a> {
                 }
                 Ok(Operand { ty: TypeId::INVALID, val: None, kind: OpKind::Tuple(vec![t, TypeId::BOOL].into()), addr: false })
             }
-            Intr::CountOnes | Intr::CountZeros | Intr::CountTrailingZeros | Intr::CountLeadingZeros | Intr::ByteSwap | Intr::Sqrt
+            Intr::Sqrt
                 if {
                     let a = arg(self, 0);
                     let o = self.expr(a, None)?;
@@ -290,19 +356,25 @@ impl<'a> Checker<'a> {
             {
                 no_wide(arg(self, 0).span, &format!("'{name}'"))
             }
-            Intr::CountOnes | Intr::CountZeros | Intr::CountTrailingZeros | Intr::CountLeadingZeros | Intr::ByteSwap | Intr::Sqrt => {
+            Intr::CountOnes | Intr::CountZeros | Intr::CountTrailingZeros | Intr::CountLeadingZeros | Intr::ByteSwap | Intr::ReverseBits | Intr::Sqrt => {
                 let a = arg(self, 0);
                 let o = self.expr(a, None)?;
                 self.expect_value(a, &o)?;
                 let t = if o.ty.is_untyped() { self.default_type_of(a, &o)? } else { o.ty };
                 self.convert(a, &o, t, "intrinsic argument")?;
+                // The `count_*` family and `reverse_bits` take any integer-like type: integer,
+                // boolean, enum or bit_set (upstream `is_type_integer_like`, M5).
+                let integer_like = t.is_integer() || t.is_boolean() || matches!(t.core(), Core::Enum | Core::BitSet);
                 let ok = match i {
                     Intr::Sqrt => t.is_float(),
                     Intr::ByteSwap => t.is_integer() || t.is_float(),
-                    _ => t.is_integer(),
+                    _ => integer_like,
                 };
                 if !ok {
                     return err(at(a.span), Category::TypeMismatch, format!("'{name}' does not accept '{}'", self.tname(t)));
+                }
+                if self.out.tt.is_wide_bit_set(t) {
+                    return no_wide(a.span, &format!("'{name}' of a 128-bit bit_set"));
                 }
                 let val = match (&o.val, i) {
                     (Some(ConstVal::Int(v)), Intr::CountOnes | Intr::CountZeros | Intr::CountTrailingZeros | Intr::CountLeadingZeros) => {
@@ -356,6 +428,52 @@ impl<'a> Checker<'a> {
                 self.out.set_ty(a.id, t);
                 Ok(Operand::value(rt, None))
             }
+            Intr::TypeIntegerToUnsigned | Intr::TypeIntegerToSigned => {
+                // Upstream: the basic type next to the given one (`i32` <-> `u32`,
+                // `int` <-> `uint`, `i16le` <-> `u16le`); `rune` and `uintptr` have none.
+                let a = arg(self, 0);
+                let o = self.expr(a, None)?;
+                let OpKind::TypeExpr(t) = o.kind else {
+                    return err(at(a.span), Category::TypeMismatch, format!("Expected a type for '{name}'"));
+                };
+                let to_unsigned = i == Intr::TypeIntegerToUnsigned;
+                let flip = |x: IntTy| -> Option<IntTy> {
+                    use IntTy::*;
+                    Some(match (x, to_unsigned) {
+                        (I8, true) => U8,
+                        (I16, true) => U16,
+                        (I32, true) => U32,
+                        (I64, true) => U64,
+                        (I128, true) => U128,
+                        (Int, true) => Uint,
+                        (U8, false) => I8,
+                        (U16, false) => I16,
+                        (U32, false) => I32,
+                        (U64, false) => I64,
+                        (U128, false) => I128,
+                        (Uint, false) => Int,
+                        _ => return None,
+                    })
+                };
+                let base_is_basic = self.base_kind(t).is_none();
+                let r = match t.core() {
+                    Core::Int(x) if base_is_basic => flip(x).map(TypeId::int),
+                    Core::EndianInt(x, e) if base_is_basic => flip(x).map(|y| TypeId::predeclared(Core::EndianInt(y, e).tag())),
+                    _ => None,
+                };
+                let Some(r) = r else {
+                    if base_is_basic
+                        && matches!(t.core(), Core::Int(IntTy::Rune | IntTy::Uintptr))
+                        && t.core() == Core::Int(if to_unsigned { IntTy::Rune } else { IntTy::Uintptr })
+                    {
+                        let which = if to_unsigned { "an unsigned" } else { "a signed" };
+                        return err(at(a.span), Category::TypeMismatch, format!("Type {} does not have {which} integer mapping for '{name}'", self.tname(t)));
+                    }
+                    let want = if to_unsigned { "a signed" } else { "an unsigned" };
+                    return err(at(a.span), Category::TypeMismatch, format!("Expected {want} integer type for '{name}', got {}", self.tname(t)));
+                };
+                Ok(Operand { ty: r, val: None, kind: OpKind::TypeExpr(r), addr: false })
+            }
             Intr::TypeBitSetUnderlyingType => {
                 // Upstream `bit_set_to_int`: the written underlying type, else the unsigned
                 // integer of the bit_set's size.
@@ -379,6 +497,23 @@ impl<'a> Checker<'a> {
                 };
                 Ok(Operand { ty: u, val: None, kind: OpKind::TypeExpr(u), addr: false })
             }
+            Intr::ConstantLog2 => {
+                // Upstream `big_int_log2`: the bit length of the magnitude, minus one.
+                let a = arg(self, 0);
+                let o = self.expr(a, None)?;
+                let v = self.out.const_of(a.id).cloned().or(o.val.clone());
+                match v {
+                    Some(ConstVal::Int(n)) if o.ty.is_integer() => {
+                        let log2 = n.bits() as i128 - 1;
+                        Ok(Operand::value(TypeId::UNTYPED_INT, Some(ConstVal::Int(BigInt::from_i128(log2)))))
+                    }
+                    _ => err(at(a.span), Category::TypeMismatch, format!("Expected a constant integer for '{name}'")),
+                }
+            }
+            Intr::TypeIsSupersetOf => {
+                let v = self.type_is_superset_of(arg(self, 0), arg(self, 1))?;
+                Ok(Operand::value(TypeId::UNTYPED_BOOL, Some(ConstVal::Bool(v))))
+            }
             Intr::HasTargetFeature => {
                 let a = arg(self, 0);
                 let o = self.expr(a, None)?;
@@ -395,9 +530,11 @@ impl<'a> Checker<'a> {
                 let c = t.core();
                 let kind = self.base_kind(t);
                 let v = match i {
-                    Intr::TypeIsInteger => t.is_integer(),
-                    Intr::TypeIsUnsigned => t.is_unsigned_int(),
-                    Intr::TypeIsFloat => t.is_float(),
+                    // Upstream `is_type_integer`/`is_type_float` include the endian-specific
+                    // types and `f16` (M5).
+                    Intr::TypeIsInteger => t.is_integer() || matches!(c, Core::EndianInt(..)),
+                    Intr::TypeIsUnsigned => t.is_unsigned_int() || matches!(c, Core::EndianInt(i, _) if !i.signed()),
+                    Intr::TypeIsFloat => t.is_any_float(),
                     Intr::TypeIsBoolean => t.is_boolean(),
                     Intr::TypeIsString => matches!(c, Core::String | Core::Cstring | Core::String16 | Core::Cstring16),
                     Intr::TypeIsPointer => matches!(c, Core::Pointer | Core::Rawptr),
@@ -409,6 +546,43 @@ impl<'a> Checker<'a> {
                     Intr::TypeIsEnum => c == Core::Enum,
                     // Upstream `is_type_internally_pointer_like`: pointers, multi-pointers,
                     // cstrings, rawptr and procedures.
+                    // Upstream `is_type_ordered` (M5): of the core type (an enum's is its
+                    // integer base), integers, runes, floats, strings, `rawptr`, pointers and
+                    // multi-pointers.
+                    Intr::TypeIsComparable => self.out.tt.comparable(t),
+                    // Upstream `is_type_endian_*`: of the core type (an enum's base integer,
+                    // a bit_set's integer, `uintptr` for pointers); basic types without an
+                    // explicit byte order are platform (little-endian here).
+                    Intr::TypeIsEndianPlatform => self.endian_class(t) == Some(None),
+                    Intr::TypeIsEndianLittle => matches!(self.endian_class(t), Some(None | Some(crate::types::Endian::Little))),
+                    Intr::TypeIsEndianBig => self.endian_class(t) == Some(Some(crate::types::Endian::Big)),
+                    Intr::TypeIsAny => c == Core::Any,
+                    Intr::TypeIsBitSet => c == Core::BitSet,
+                    Intr::TypeIsCstring => c == Core::Cstring,
+                    Intr::TypeIsCstring16 => c == Core::Cstring16,
+                    Intr::TypeIsString16 => c == Core::String16,
+                    Intr::TypeIsDynamicArray => c == Core::DynArray,
+                    Intr::TypeIsEnumeratedArray => c == Core::EnumArray,
+                    Intr::TypeIsMap => c == Core::Map,
+                    Intr::TypeIsMultiPointer => c == Core::MultiPointer,
+                    Intr::TypeIsTypeid => c == Core::Typeid,
+                    Intr::TypeIsSimdVector => c == Core::Simd,
+                    // Upstream `is_type_named`: a basic or declared type (not a literal).
+                    Intr::TypeIsNamed => matches!(self.out.tt.kind(t), TypeKind::Predeclared | TypeKind::Named { .. }),
+                    Intr::TypeIsComplex => matches!(c, Core::Complex(_)),
+                    Intr::TypeIsQuaternion => matches!(c, Core::Quaternion(_)),
+                    // Vili has no matrix types.
+                    Intr::TypeIsMatrix => false,
+                    // Upstream `is_type_rune`: the base type is `rune`.
+                    Intr::TypeIsRune => !matches!(kind, Some(TypeKind::Enum(_))) && c == Core::Int(IntTy::Rune),
+                    Intr::TypeIsSimpleCompare => self.out.tt.simple_compare(t),
+                    Intr::TypeIsOrdered => {
+                        t.is_integer()
+                            || t.is_any_float()
+                            || matches!(c, Core::EndianInt(..) | Core::Enum | Core::Pointer | Core::MultiPointer | Core::Rawptr)
+                            || matches!(c, Core::String | Core::Cstring | Core::String16 | Core::Cstring16 | Core::UntypedString | Core::UntypedRune)
+                            || matches!(c, Core::UntypedInt | Core::UntypedFloat)
+                    }
                     Intr::TypeIsInternallyPointerLike => {
                         matches!(c, Core::Pointer | Core::MultiPointer | Core::Cstring | Core::Rawptr | Core::Proc) || matches!(kind, Some(TypeKind::Proc(_)))
                     }
@@ -591,5 +765,68 @@ impl<'a> Checker<'a> {
         self.convert(b, &ob, t, "intrinsic argument")
             .map_err(|_| Diag::new(at(b.span), Category::TypeMismatch, format!("'{name}' expects arguments of the same type")))?;
         Ok(t)
+    }
+}
+
+impl<'a> Checker<'a> {
+    /// Upstream `type_is_superset_of`: identical types, or enums whose every member of `sub`
+    /// is a member of `sup` with the same value (and the same backing type), or unions of
+    /// the same kind whose variants of `sub` are a prefix of those of `sup`.
+    fn type_is_superset_of(&mut self, a: &'a Expr, b: &'a Expr) -> PResult<bool> {
+        let sup = self.resolve_type(a)?;
+        let sub = self.resolve_type(b)?;
+        if self.out.tt.identical(sup, sub) {
+            return Ok(true);
+        }
+        let (bsup, bsub) = (self.out.tt.base(sup).unwrap_or(sup), self.out.tt.base(sub).unwrap_or(sub));
+        if self.out.tt.identical(bsup, bsub) {
+            return Ok(true);
+        }
+        match (self.out.tt.kind(bsup).clone(), self.out.tt.kind(bsub).clone()) {
+            (TypeKind::Enum(x), TypeKind::Enum(y)) => {
+                if y.fields.len() > x.fields.len() || !self.out.tt.identical(x.base, y.base) {
+                    return Ok(false);
+                }
+                Ok(y.fields.iter().all(|m| x.fields.contains(m)))
+            }
+            (TypeKind::Union(x), TypeKind::Union(y)) => {
+                if y.variants.len() > x.variants.len() || x.no_nil != y.no_nil || x.shared_nil != y.shared_nil {
+                    return Ok(false);
+                }
+                Ok(y.variants.iter().zip(x.variants.iter()).all(|(&v, &w)| self.out.tt.identical(v, w)))
+            }
+            (k1, k2) if std::mem::discriminant(&k1) == std::mem::discriminant(&k2) => err(
+                at(a.span),
+                Category::TypeMismatch,
+                format!("'type_is_superset_of' expects types of the same kind and either an enum or union, got {} vs {}", self.tname(sup), self.tname(sub)),
+            ),
+            _ => err(
+                at(a.span),
+                Category::TypeMismatch,
+                format!("'type_is_superset_of' expects types of the same kind, got {} vs {}", self.tname(sup), self.tname(sub)),
+            ),
+        }
+    }
+}
+
+impl<'a> Checker<'a> {
+    /// The byte order class of `t` for the `type_is_endian_*` predicates: None when they
+    /// are all false (not a basic type, bit_set or pointer), `Some(None)` for the
+    /// platform's order, `Some(Some(e))` for an explicit one.
+    fn endian_class(&self, t: TypeId) -> Option<Option<crate::types::Endian>> {
+        let t = match self.base_kind(t) {
+            Some(TypeKind::Enum(e)) => e.base,
+            _ => t,
+        };
+        match t.core() {
+            Core::EndianInt(_, e) | Core::EndianFloat(_, e) => Some(Some(e)),
+            Core::BitSet => match self.base_kind(t) {
+                Some(TypeKind::BitSet { underlying: Some(u), .. }) => self.endian_class(u),
+                _ => Some(None),
+            },
+            Core::Pointer | Core::MultiPointer => Some(None),
+            _ if self.base_kind(t).is_none() => Some(None),
+            _ => None,
+        }
     }
 }

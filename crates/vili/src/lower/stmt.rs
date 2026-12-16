@@ -19,10 +19,8 @@ impl<'a> Lower<'a> {
         let depth = self.defers.len();
         let ds = self.defers.pop().unwrap();
         if self.b.is_open() {
-            for &d in ds.iter().rev() {
-                self.defers.push(Vec::new());
-                self.stmt(self.st(d));
-                self.close_scope();
+            for d in ds.iter().rev() {
+                self.run_deferred(d);
             }
         }
         // A context replaced in this scope reverts at its end.
@@ -109,14 +107,33 @@ impl<'a> Lower<'a> {
         let saved = std::mem::take(&mut self.defers);
         for (i, scope) in saved.iter().enumerate().skip(depth).rev() {
             self.defers = saved[..i].to_vec();
-            for &d in scope.iter().rev() {
+            for d in scope.iter().rev() {
                 self.ensure_open();
-                self.defers.push(Vec::new());
-                self.stmt(self.st(d));
-                self.close_scope();
+                self.run_deferred(d);
             }
         }
         self.defers = saved;
+    }
+
+    /// Run one deferred statement or `deferred_*` call (in a scope of its own).
+    fn run_deferred(&mut self, d: &Deferred) {
+        match d {
+            Deferred::Stmt(s) => {
+                self.defers.push(Vec::new());
+                self.stmt(self.st(*s));
+                self.close_scope();
+            }
+            Deferred::Call(pid, vals) => {
+                let mut args = Vec::with_capacity(vals.len());
+                let mut tys = Vec::with_capacity(vals.len());
+                for &(s, t) in vals {
+                    let p = self.slot_addr(s);
+                    args.push(self.load_mem(p, t));
+                    tys.push(t);
+                }
+                self.call_with(CallKind::Direct(*pid), args, tys);
+            }
+        }
     }
 
     pub(super) fn stmt(&mut self, s: &'a Stmt) {
@@ -216,6 +233,33 @@ impl<'a> Lower<'a> {
                     self.store_place(p, t, v);
                 }
             }
+            // `x &&= y` (M5): as upstream `lb_build_assign_stmt`, the short-circuit value of
+            // `x && y`, then a store to `x` (whose address is evaluated after the value).
+            StmtKind::Assign { lhs, op: Some(op @ (BinaryOp::CmpAnd | BinaryOp::CmpOr)), rhs, .. } => {
+                let target = self.ex(self.ls(lhs)[0]);
+                let r = self.ex(self.ls(rhs)[0]);
+                let t = self.ty(target);
+                let ty = self.sty(t);
+                let res = self.b.new_local(ty);
+                let lv = self.expr(target);
+                self.b.ins_void(InstKind::LocalSet(res, lv));
+                let rhs_b = self.b.new_block();
+                let done = self.b.new_block();
+                let (then_, else_) = if op == BinaryOp::CmpAnd { (rhs_b, done) } else { (done, rhs_b) };
+                self.b.terminate(Term::Br { cond: lv, then_, else_ });
+                self.b.switch_to(rhs_b);
+                let rv = self.val_as(r, t);
+                let rv = Self::scalar(rv);
+                self.b.ins_void(InstKind::LocalSet(res, rv));
+                self.jump(done);
+                self.b.switch_to(done);
+                let v = self.local_get(res, ty);
+                if self.writes_context(target) {
+                    self.context_for_write();
+                }
+                let p = self.place(target);
+                self.store_place(p, t, V::S(v));
+            }
             StmtKind::Assign { lhs, op: Some(op), rhs, .. } => {
                 let target = self.ex(self.ls(lhs)[0]);
                 if self.writes_context(target) {
@@ -237,7 +281,9 @@ impl<'a> Lower<'a> {
                     (self.place(target), b)
                 };
                 let a = self.load_place(p, t);
-                let v = if is_wide(t) {
+                let v = if t.is_endian() && !matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+                    self.endian_arith(op, t, a, b)
+                } else if is_wide(t) {
                     self.wide_arith(op, t, rt, a, b)
                 } else if is_wide(rt) {
                     let n = self.shift_amount(rt, b);
@@ -297,9 +343,7 @@ impl<'a> Lower<'a> {
                 self.close_scope();
             }
             StmtKind::ForRange { label, var, lo, hi, inclusive, body } => self.range_loop(label, var, self.ex(lo), self.ex(hi), inclusive, body),
-            StmtKind::ForIn { label, vals, by_ref, second_ref, x, body, reverse: false } => {
-                self.for_in(label, self.ls(vals), (by_ref, second_ref), self.ex(x), body)
-            }
+            StmtKind::ForIn { label, vals, by_ref, second_ref, x, body, .. } => self.for_in(label, self.ls(vals), (by_ref, second_ref), self.ex(x), body),
             StmtKind::Switch { label, init, tag, clauses, .. } => {
                 self.defers.push(Vec::new());
                 if let Some(i) = init {
@@ -310,7 +354,7 @@ impl<'a> Lower<'a> {
             }
             StmtKind::TypeSwitch { label, by_ref, x, clauses, .. } => self.type_switch(label, by_ref, self.ex(x), self.ls(clauses)),
             StmtKind::Defer(d) => {
-                self.defers.last_mut().expect("defer inside a scope").push(d);
+                self.defers.last_mut().expect("defer inside a scope").push(Deferred::Stmt(d));
             }
             StmtKind::Return(vs) => {
                 let es = self.exprs(vs);
@@ -378,7 +422,9 @@ impl<'a> Lower<'a> {
             // Static locals are globals; attributed constants are hints.
             StmtKind::Attributed { stmt, .. } if matches!(self.st(stmt).kind, StmtKind::Const { .. }) => self.stmt(self.st(stmt)),
             StmtKind::Attributed { stmt, .. } if matches!(self.st(stmt).kind, StmtKind::Var { .. }) => {}
-            StmtKind::ForIn { reverse: true, .. } | StmtKind::Using(_) | StmtKind::Unroll(_) | StmtKind::Attributed { .. } => {
+            // Run as an ordinary loop (see the checker).
+            StmtKind::Unroll(inner) => self.stmt(self.st(inner)),
+            StmtKind::Using(_) | StmtKind::Attributed { .. } => {
                 guard::fail(s.span.lo, "Vili cannot lower this statement yet".into());
             }
         }
@@ -469,8 +515,11 @@ impl<'a> Lower<'a> {
         let data = self.load(Ty::Ptr, sp, 0);
         let count = self.load(Ty::I64, sp, 8);
         let (data_l, count_l) = (self.local_of(data), self.local_of(count));
+        // `#reverse` (M5, upstream `lb_build_range_string`): from the end, decoding the rune
+        // that ends at the offset.
+        let reverse = self.ck.reverse_loops.contains(&self.ck.key(x.id.0));
         let z = self.iconst(Ty::I64, 0);
-        let off_l = self.local_of(z);
+        let off_l = self.local_of(if reverse { count } else { z });
         let rune_t = TypeId::int(IntTy::Rune);
         let rune_l = self.b.new_local(Ty::I32);
         let width_l = self.b.new_local(Ty::I64);
@@ -480,13 +529,18 @@ impl<'a> Lower<'a> {
         self.jump(head);
         self.b.switch_to(head);
         let off = self.local_get(off_l, Ty::I64);
-        let n = self.local_get(count_l, Ty::I64);
-        let c = self.b.ins(InstKind::Icmp { cc: IntCC::Slt, ty: Ty::I64, a: off, b: n }, Ty::I8);
+        let c = if reverse {
+            let z = self.iconst(Ty::I64, 0);
+            self.b.ins(InstKind::Icmp { cc: IntCC::Sgt, ty: Ty::I64, a: off, b: z }, Ty::I8)
+        } else {
+            let n = self.local_get(count_l, Ty::I64);
+            self.b.ins(InstKind::Icmp { cc: IntCC::Slt, ty: Ty::I64, a: off, b: n }, Ty::I8)
+        };
         self.b.terminate(Term::Br { cond: c, then_: body_b, else_: done });
         self.b.switch_to(body_b);
         let off = self.local_get(off_l, Ty::I64);
         let d = self.local_get(data_l, Ty::Ptr);
-        let p = self.b.ins(InstKind::PtrAdd { ptr: d, idx: Some(off), scale: 1, off: 0 }, Ty::Ptr);
+        let p = self.b.ins(InstKind::PtrAdd { ptr: d, idx: Some(off), scale: 1, off: if reverse { -1 } else { 0 } }, Ty::Ptr);
         let byte = self.load(Ty::I8, p, 0);
         let byte_l = self.local_of(byte);
         let lim = self.iconst(Ty::I8, 0x80);
@@ -502,11 +556,16 @@ impl<'a> Lower<'a> {
         self.b.switch_to(decode);
         let off = self.local_get(off_l, Ty::I64);
         let d = self.local_get(data_l, Ty::Ptr);
-        let p = self.b.ins(InstKind::PtrAdd { ptr: d, idx: Some(off), scale: 1, off: 0 }, Ty::Ptr);
-        let n = self.local_get(count_l, Ty::I64);
-        let rest = self.b.ins(InstKind::Bin { op: BinOp::Sub, ty: Ty::I64, a: n, b: off }, Ty::I64);
-        let s = self.make_string(p, rest);
-        let pid = *self.ck.runtime_procs.get("string_decode_rune").expect("checked: runtime.string_decode_rune");
+        let s = if reverse {
+            self.make_string(d, off)
+        } else {
+            let p = self.b.ins(InstKind::PtrAdd { ptr: d, idx: Some(off), scale: 1, off: 0 }, Ty::Ptr);
+            let n = self.local_get(count_l, Ty::I64);
+            let rest = self.b.ins(InstKind::Bin { op: BinOp::Sub, ty: Ty::I64, a: n, b: off }, Ty::I64);
+            self.make_string(p, rest)
+        };
+        let decode = if reverse { "string_decode_last_rune" } else { "string_decode_rune" };
+        let pid = *self.ck.runtime_procs.get(decode).expect("checked: runtime string decoder");
         let res = self.call_with(CallKind::Direct(pid), vec![s], vec![TypeId::STRING]);
         let r = Self::scalar(res[0].0);
         self.b.ins_void(InstKind::LocalSet(rune_l, r));
@@ -515,10 +574,16 @@ impl<'a> Lower<'a> {
         self.jump(decoded);
         self.b.switch_to(decoded);
         let off = self.local_get(off_l, Ty::I64);
-        self.b.ins_void(InstKind::LocalSet(idx_l, off));
         let w = self.local_get(width_l, Ty::I64);
-        let next = self.b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: off, b: w }, Ty::I64);
-        self.b.ins_void(InstKind::LocalSet(off_l, next));
+        if reverse {
+            let next = self.b.ins(InstKind::Bin { op: BinOp::Sub, ty: Ty::I64, a: off, b: w }, Ty::I64);
+            self.b.ins_void(InstKind::LocalSet(off_l, next));
+            self.b.ins_void(InstKind::LocalSet(idx_l, next));
+        } else {
+            self.b.ins_void(InstKind::LocalSet(idx_l, off));
+            let next = self.b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: off, b: w }, Ty::I64);
+            self.b.ins_void(InstKind::LocalSet(off_l, next));
+        }
         self.defers.push(Vec::new());
         if let Some(n0) = names.first()
             && let Some((var, _)) = self.sym_var(n0)
@@ -541,8 +606,119 @@ impl<'a> Lower<'a> {
         self.b.switch_to(done);
     }
 
+    /// `for e in s` over a bit_set (M5), as upstream: the set is read once and masked to its
+    /// range; each iteration takes the lowest remaining member (`count_trailing_zeros` plus
+    /// the lower bound) and clears it. The set is kept as two 64-bit words, the second
+    /// zero for sets of at most 64 bits.
+    pub(super) fn for_in_bit_set(&mut self, label: Option<Name>, names: &'a [Name], x: &'a Expr, body: Block) {
+        let t = self.ty(x);
+        let Some(TypeKind::BitSet { elem, lo, hi, .. }) = self.base_kind(t) else { unreachable!("checked bit_set") };
+        let v = self.val(x);
+        let (w0, w1) = if self.agg(t) {
+            let p = self.mem_of(v, t);
+            (self.load(Ty::I64, p, 0), self.load(Ty::I64, p, 8))
+        } else {
+            let w = self.widen_i64(t, Self::scalar(v));
+            (w, self.iconst(Ty::I64, 0))
+        };
+        let nbits = (hi - lo + 1) as u32;
+        let m0 = if nbits >= 64 { u64::MAX } else { (1u64 << nbits) - 1 };
+        let m1 = if nbits >= 128 {
+            u64::MAX
+        } else if nbits > 64 {
+            (1u64 << (nbits - 64)) - 1
+        } else {
+            0
+        };
+        let bin = |s: &mut Self, op: BinOp, a: ValueId, b: ValueId| s.b.ins(InstKind::Bin { op, ty: Ty::I64, a, b }, Ty::I64);
+        let (m0, m1) = (self.iconst(Ty::I64, m0), self.iconst(Ty::I64, m1));
+        let (w0, w1) = (bin(self, BinOp::And, w0, m0), bin(self, BinOp::And, w1, m1));
+        let (l0, l1) = (self.local_of(w0), self.local_of(w1));
+        let (head, body_b, done) = (self.b.new_block(), self.b.new_block(), self.b.new_block());
+        self.jump(head);
+        self.b.switch_to(head);
+        let (w0, w1) = (self.local_get(l0, Ty::I64), self.local_get(l1, Ty::I64));
+        let any = bin(self, BinOp::Or, w0, w1);
+        let z = self.iconst(Ty::I64, 0);
+        let c = self.b.ins(InstKind::Icmp { cc: IntCC::Ne, ty: Ty::I64, a: any, b: z }, Ty::I8);
+        self.b.terminate(Term::Br { cond: c, then_: body_b, else_: done });
+        self.b.switch_to(body_b);
+        let (w0, w1) = (self.local_get(l0, Ty::I64), self.local_get(l1, Ty::I64));
+        // k = ctz(w0) + (w0 == 0 ? ctz(w1) : 0) (a zero word counts 64).
+        let c0 = self.b.ins(InstKind::Un { op: UnOp::Ctz, ty: Ty::I64, a: w0 }, Ty::I64);
+        let c1 = self.b.ins(InstKind::Un { op: UnOp::Ctz, ty: Ty::I64, a: w1 }, Ty::I64);
+        let z = self.iconst(Ty::I64, 0);
+        let is0 = self.b.ins(InstKind::Icmp { cc: IntCC::Eq, ty: Ty::I64, a: w0, b: z }, Ty::I8);
+        let is0 = self.b.ins(InstKind::Cast { op: CastOp::Zext, from: Ty::I8, to: Ty::I64, a: is0 }, Ty::I64);
+        let zmask = bin(self, BinOp::Sub, z, is0);
+        let hi_part = bin(self, BinOp::And, c1, zmask);
+        let k = bin(self, BinOp::Add, c0, hi_part);
+        // Clear the member: w0 &= w0 - 1; w1 &= (w1 - 1) | ~zmask.
+        let one = self.iconst(Ty::I64, 1);
+        let d0 = bin(self, BinOp::Sub, w0, one);
+        let n0 = bin(self, BinOp::And, w0, d0);
+        let d1 = bin(self, BinOp::Sub, w1, one);
+        let keep = self.b.ins(InstKind::Un { op: UnOp::Not, ty: Ty::I64, a: zmask }, Ty::I64);
+        let d1 = bin(self, BinOp::Or, d1, keep);
+        let n1 = bin(self, BinOp::And, w1, d1);
+        self.b.ins_void(InstKind::LocalSet(l0, n0));
+        self.b.ins_void(InstKind::LocalSet(l1, n1));
+        let lov = self.iconst(Ty::I64, lo as u64);
+        let val = bin(self, BinOp::Add, k, lov);
+        self.defers.push(Vec::new());
+        if let Some(n0) = names.first()
+            && let Some((var, _)) = self.sym_var(n0)
+        {
+            let em = self.mt(elem);
+            let ev = self.convert(TypeId::int(IntTy::Int), em, val);
+            self.store_place(Place::Var(var), elem, V::S(ev));
+        }
+        let depth = self.defers.len();
+        self.targets.push(Target { label: label.map(|l| l.sym), brk: done, cont: Some(head), unlabeled: true, defer_depth: depth });
+        self.scoped(body.stmts);
+        self.targets.pop();
+        self.close_scope();
+        self.jump(head);
+        self.b.switch_to(done);
+    }
+
+    /// `for a, b in next(&it)` (M5): call, stop when the last result is false, else bind the
+    /// other results and run the body (upstream `lb_build_range_tuple`).
+    pub(super) fn for_in_iter(&mut self, label: Option<Name>, names: &'a [Name], x: &'a Expr, body: Block) {
+        let (head, body_b, done) = (self.b.new_block(), self.b.new_block(), self.b.new_block());
+        self.jump(head);
+        self.b.switch_to(head);
+        let vals = self.multi(x);
+        let (ok, _) = *vals.last().expect("a tuple");
+        let kept = self.keep(&vals[..vals.len() - 1]);
+        let tys: Vec<TypeId> = vals.iter().map(|v| v.1).collect();
+        let c = Self::scalar(ok);
+        self.b.terminate(Term::Br { cond: c, then_: body_b, else_: done });
+        self.b.switch_to(body_b);
+        self.defers.push(Vec::new());
+        for ((n, k), &t) in names.iter().zip(kept).zip(&tys) {
+            let v = self.restore(k);
+            if let Some((var, _)) = self.sym_var(n) {
+                self.store_place(Place::Var(var), t, v);
+            }
+        }
+        let depth = self.defers.len();
+        self.targets.push(Target { label: label.map(|l| l.sym), brk: done, cont: Some(head), unlabeled: true, defer_depth: depth });
+        self.scoped(body.stmts);
+        self.targets.pop();
+        self.close_scope();
+        self.jump(head);
+        self.b.switch_to(done);
+    }
+
     pub(super) fn for_in(&mut self, label: Option<Name>, names: &'a [Name], (by_ref, second_ref): (bool, bool), x: &'a Expr, body: Block) {
+        if self.ck.iter_calls.contains(&self.ck.key(x.id.0)) {
+            return self.for_in_iter(label, names, x, body);
+        }
         let xt = self.ty(x);
+        if xt.core() == Core::BitSet {
+            return self.for_in_bit_set(label, names, x, body);
+        }
         if matches!(xt.core(), Core::String | Core::UntypedString) {
             return self.for_in_string(label, names, x, body);
         }
@@ -588,24 +764,37 @@ impl<'a> Lower<'a> {
         let live = (dynamic || via_ptr && len_const.is_none()).then(|| self.local_of(xp));
         let base_l = self.local_of(base);
         let len_l = self.local_of(n);
+        // `#reverse` (M5, upstream `lb_build_range_indexed`): the index starts at the length,
+        // read once, and is decremented before each iteration until it is negative.
+        let reverse = self.ck.reverse_loops.contains(&self.ck.key(x.id.0));
         let z = self.iconst(Ty::I64, 0);
-        let idx = self.local_of(z);
+        let idx = self.local_of(if reverse { n } else { z });
         let head = self.b.new_block();
         let body_b = self.b.new_block();
         let post = self.b.new_block();
         let done = self.b.new_block();
         self.jump(head);
         self.b.switch_to(head);
-        let i = self.local_get(idx, Ty::I64);
-        let n = match live {
-            Some(l) => {
-                let p = self.local_get(l, Ty::Ptr);
-                self.load(Ty::I64, p, 8)
-            }
-            None => self.local_get(len_l, Ty::I64),
-        };
-        let c = self.b.ins(InstKind::Icmp { cc: IntCC::Slt, ty: Ty::I64, a: i, b: n }, Ty::I8);
-        self.b.terminate(Term::Br { cond: c, then_: body_b, else_: done });
+        if reverse {
+            let i = self.local_get(idx, Ty::I64);
+            let one = self.iconst(Ty::I64, 1);
+            let i1 = self.b.ins(InstKind::Bin { op: BinOp::Sub, ty: Ty::I64, a: i, b: one }, Ty::I64);
+            self.b.ins_void(InstKind::LocalSet(idx, i1));
+            let z = self.iconst(Ty::I64, 0);
+            let c = self.b.ins(InstKind::Icmp { cc: IntCC::Slt, ty: Ty::I64, a: i1, b: z }, Ty::I8);
+            self.b.terminate(Term::Br { cond: c, then_: done, else_: body_b });
+        } else {
+            let i = self.local_get(idx, Ty::I64);
+            let n = match live {
+                Some(l) => {
+                    let p = self.local_get(l, Ty::Ptr);
+                    self.load(Ty::I64, p, 8)
+                }
+                None => self.local_get(len_l, Ty::I64),
+            };
+            let c = self.b.ins(InstKind::Icmp { cc: IntCC::Slt, ty: Ty::I64, a: i, b: n }, Ty::I8);
+            self.b.terminate(Term::Br { cond: c, then_: body_b, else_: done });
+        }
         self.b.switch_to(body_b);
         self.defers.push(Vec::new());
         let i = self.local_get(idx, Ty::I64);
@@ -642,10 +831,12 @@ impl<'a> Lower<'a> {
         self.close_scope();
         self.jump(post);
         self.b.switch_to(post);
-        let i = self.local_get(idx, Ty::I64);
-        let one = self.iconst(Ty::I64, 1);
-        let i1 = self.b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: i, b: one }, Ty::I64);
-        self.b.ins_void(InstKind::LocalSet(idx, i1));
+        if !reverse {
+            let i = self.local_get(idx, Ty::I64);
+            let one = self.iconst(Ty::I64, 1);
+            let i1 = self.b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: i, b: one }, Ty::I64);
+            self.b.ins_void(InstKind::LocalSet(idx, i1));
+        }
         self.b.terminate(Term::Jump(head));
         self.b.switch_to(done);
     }

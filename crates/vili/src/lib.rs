@@ -8,6 +8,7 @@ pub mod abi;
 pub mod ast;
 pub mod bignum;
 pub mod check;
+pub mod floatbits;
 pub mod host;
 pub mod intern;
 pub mod lexer;

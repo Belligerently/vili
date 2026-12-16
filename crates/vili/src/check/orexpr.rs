@@ -21,7 +21,7 @@ impl<'a> Checker<'a> {
     fn or_split(&mut self, x: &'a Expr, name: &str, hint: Option<TypeId>) -> PResult<(Vec<TypeId>, TypeId)> {
         let inner = strip_parens(self.file, x);
         let op = self.expr(x, hint)?;
-        let (lhs, rhs) = if matches!(inner.kind, ExprKind::TypeAssert { .. }) || self.is_map_index(inner) {
+        let (lhs, rhs) = if matches!(inner.kind, ExprKind::TypeAssert { .. } | ExprKind::MaybeUnwrap(_)) || self.is_map_index(inner) {
             self.out.ok_asserts.insert(self.out.key(inner.id.0));
             (vec![op.ty], TypeId::BOOL)
         } else {
@@ -87,7 +87,12 @@ impl<'a> Checker<'a> {
             );
         }
         let base = |s: &Self, t: TypeId| s.out.tt.base(t).unwrap_or(t);
-        let ok = rhs == end || (rhs.is_boolean() && end.is_boolean()) || base(self, rhs) == base(self, end) && !matches!(rhs.core(), Core::Union);
+        // Upstream: `check_is_assignable_to` (M5: an `Allocator_Error` returned as an
+        // `os.Error` union).
+        let ok = rhs == end
+            || (rhs.is_boolean() && end.is_boolean())
+            || base(self, rhs) == base(self, end) && !matches!(rhs.core(), Core::Union)
+            || self.implicitly(rhs, end);
         if !ok {
             return err(
                 at(e.span),
@@ -116,7 +121,11 @@ impl<'a> Checker<'a> {
     /// Does `e` never return (a call of a diverging procedure)?
     fn is_diverging(&self, e: &Expr) -> bool {
         let e = strip_parens(self.file, e);
-        matches!(self.out.call(e.id), Some(CallTarget::Proc(p)) if self.out.procs[p].diverging)
+        match self.out.call(e.id) {
+            Some(CallTarget::Proc(p)) => self.out.procs[p].diverging,
+            Some(CallTarget::Builtin(Builtin::Intr(super::intrinsics::Intr::Trap))) => true,
+            _ => false,
+        }
     }
 
     pub(super) fn or_branch(&mut self, e: &Expr, x: ExprId, is_continue: bool, label: Option<Name>) -> PResult<Operand> {

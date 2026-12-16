@@ -100,9 +100,25 @@ impl IntTy {
 
 /// The core class of a type: what its underlying (base) type is. Integer types carry their
 /// width and signedness; every other class is a single tag.
+/// Byte order of an endian-specific type (`i32le`, `f64be`, ...; M5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Endian {
+    Little,
+    Big,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Core {
     Int(IntTy),
+    /// `i16le` ... `u128be` (M5): an integer stored in the given byte order. Deliberately not
+    /// `Int`, so no integer operation applies to it without handling the byte order.
+    EndianInt(IntTy, Endian),
+    /// `f16le` ... `f64be` (M5): a float of the given width (16, 32 or 64) and byte order.
+    EndianFloat(u8, Endian),
+    /// `complex32`, `complex64`, `complex128` (M5): the total width in bits.
+    Complex(u8),
+    /// `quaternion64`, `quaternion128`, `quaternion256` (M5): the total width in bits.
+    Quaternion(u16),
     Bool,
     F32,
     F64,
@@ -142,6 +158,8 @@ pub enum Core {
     Map,
     DynArray,
     Simd,
+    /// `[Enum]T` (M5).
+    EnumArray,
 }
 
 const INT_TYS: [IntTy; 14] = [
@@ -161,7 +179,7 @@ const INT_TYS: [IntTy; 14] = [
     IntTy::U128,
 ];
 const TAG_BOOL: u8 = 14;
-const TAGS: [Core; 34] = [
+const TAGS: [Core; 35] = [
     Core::Bool,
     Core::F32,
     Core::F64,
@@ -196,19 +214,71 @@ const TAGS: [Core; 34] = [
     Core::Map,
     Core::DynArray,
     Core::Simd,
+    Core::EnumArray,
 ];
-/// Number of predeclared types: the integer types and `Bool` ..= `B64` in tag order.
-pub const NUM_PREDECLARED: usize = 36;
+/// The M5 predeclared types, after `B64` in tag order.
+const EXTRA: [Core; 28] = [
+    Core::EndianInt(IntTy::I16, Endian::Little),
+    Core::EndianInt(IntTy::I32, Endian::Little),
+    Core::EndianInt(IntTy::I64, Endian::Little),
+    Core::EndianInt(IntTy::I128, Endian::Little),
+    Core::EndianInt(IntTy::U16, Endian::Little),
+    Core::EndianInt(IntTy::U32, Endian::Little),
+    Core::EndianInt(IntTy::U64, Endian::Little),
+    Core::EndianInt(IntTy::U128, Endian::Little),
+    Core::EndianInt(IntTy::I16, Endian::Big),
+    Core::EndianInt(IntTy::I32, Endian::Big),
+    Core::EndianInt(IntTy::I64, Endian::Big),
+    Core::EndianInt(IntTy::I128, Endian::Big),
+    Core::EndianInt(IntTy::U16, Endian::Big),
+    Core::EndianInt(IntTy::U32, Endian::Big),
+    Core::EndianInt(IntTy::U64, Endian::Big),
+    Core::EndianInt(IntTy::U128, Endian::Big),
+    Core::EndianFloat(16, Endian::Little),
+    Core::EndianFloat(32, Endian::Little),
+    Core::EndianFloat(64, Endian::Little),
+    Core::EndianFloat(16, Endian::Big),
+    Core::EndianFloat(32, Endian::Big),
+    Core::EndianFloat(64, Endian::Big),
+    Core::Complex(32),
+    Core::Complex(64),
+    Core::Complex(128),
+    Core::Quaternion(64),
+    Core::Quaternion(128),
+    Core::Quaternion(256),
+];
+/// Tags: the integer types, `Bool` ..= `B64` (`TAGS[..NUM_BASIC_TAGS]`), the M5 types
+/// (`EXTRA`), then the compound core classes (`TAGS[NUM_BASIC_TAGS..]`).
+const NUM_BASIC_TAGS: usize = 22;
+const TAG_EXTRA: u8 = TAG_BOOL + NUM_BASIC_TAGS as u8;
+const TAG_COMPOUND: u8 = TAG_EXTRA + EXTRA.len() as u8;
+/// Number of predeclared types: the integer types, `Bool` ..= `B64` and the M5 types, in tag
+/// order.
+pub const NUM_PREDECLARED: usize = TAG_COMPOUND as usize;
 
 impl Core {
     pub(crate) fn tag(self) -> u8 {
         match self {
             Core::Int(i) => i as u8,
-            c => TAG_BOOL + TAGS.iter().position(|&x| x == c).unwrap() as u8,
+            Core::EndianInt(..) | Core::EndianFloat(..) | Core::Complex(_) | Core::Quaternion(_) => {
+                TAG_EXTRA + EXTRA.iter().position(|&x| x == self).expect("a predeclared M5 type") as u8
+            }
+            c => {
+                let p = TAGS.iter().position(|&x| x == c).unwrap();
+                if p < NUM_BASIC_TAGS { TAG_BOOL + p as u8 } else { TAG_COMPOUND + (p - NUM_BASIC_TAGS) as u8 }
+            }
         }
     }
     fn from_tag(t: u8) -> Core {
-        if t < TAG_BOOL { Core::Int(INT_TYS[t as usize]) } else { TAGS[(t - TAG_BOOL) as usize] }
+        if t < TAG_BOOL {
+            Core::Int(INT_TYS[t as usize])
+        } else if t < TAG_EXTRA {
+            TAGS[(t - TAG_BOOL) as usize]
+        } else if t < TAG_COMPOUND {
+            EXTRA[(t - TAG_EXTRA) as usize]
+        } else {
+            TAGS[NUM_BASIC_TAGS + (t - TAG_COMPOUND) as usize]
+        }
     }
 }
 
@@ -252,6 +322,14 @@ impl TypeId {
 
     pub const fn int(i: IntTy) -> TypeId {
         TypeId::predeclared(i as u8)
+    }
+    /// A predeclared M5 type (`Core::EndianInt`, `EndianFloat`, `Complex`, `Quaternion`).
+    pub fn extra(c: Core) -> TypeId {
+        TypeId::predeclared(c.tag())
+    }
+    /// The predeclared M5 types with their names.
+    pub fn extra_types() -> impl Iterator<Item = (&'static str, TypeId)> {
+        EXTRA.iter().map(|&c| (Self::extra(c).predeclared_name().unwrap(), Self::extra(c)))
     }
     pub(crate) fn new(index: usize, core: Core) -> TypeId {
         assert!(index < 1 << 24, "type table full");
@@ -298,6 +376,21 @@ impl TypeId {
             Core::Cstring16 => "cstring16",
             Core::String16 => "string16",
             Core::F16 => "f16",
+            Core::EndianInt(i, e) => endian_int_name(i, e),
+            Core::EndianFloat(b, e) => match (b, e) {
+                (16, Endian::Little) => "f16le",
+                (32, Endian::Little) => "f32le",
+                (64, Endian::Little) => "f64le",
+                (16, Endian::Big) => "f16be",
+                (32, Endian::Big) => "f32be",
+                _ => "f64be",
+            },
+            Core::Complex(32) => "complex32",
+            Core::Complex(64) => "complex64",
+            Core::Complex(_) => "complex128",
+            Core::Quaternion(64) => "quaternion64",
+            Core::Quaternion(128) => "quaternion128",
+            Core::Quaternion(_) => "quaternion256",
             Core::B8 => "b8",
             Core::B16 => "b16",
             Core::B32 => "b32",
@@ -316,6 +409,34 @@ impl TypeId {
     }
     pub fn is_numeric(self) -> bool {
         self.is_integer() || self.is_float()
+    }
+    /// An endian-specific integer or float (`i32be`, `f64le`, ...; M5).
+    pub fn is_endian(self) -> bool {
+        matches!(self.core(), Core::EndianInt(..) | Core::EndianFloat(..))
+    }
+    /// A complex or quaternion type (M5).
+    pub fn is_complex_like(self) -> bool {
+        matches!(self.core(), Core::Complex(_) | Core::Quaternion(_))
+    }
+    /// The platform-order type of an endian-specific type (`i32be` -> `i32`); otherwise the
+    /// type itself (named types keep their name).
+    pub fn native(self) -> TypeId {
+        match self.core() {
+            Core::EndianInt(i, _) => TypeId::int(i),
+            Core::EndianFloat(16, _) => TypeId::F16,
+            Core::EndianFloat(32, _) => TypeId::F32,
+            Core::EndianFloat(_, _) => TypeId::F64,
+            _ => self,
+        }
+    }
+    /// Integers and floats of every representation, `f16` and endian types included (the
+    /// operand classes of upstream's numeric conversions).
+    pub fn is_number(self) -> bool {
+        self.is_numeric() || matches!(self.core(), Core::F16 | Core::EndianInt(..) | Core::EndianFloat(..))
+    }
+    /// A float of any width or byte order (upstream `is_type_float`).
+    pub fn is_any_float(self) -> bool {
+        self.is_float() || matches!(self.core(), Core::F16 | Core::EndianFloat(..))
     }
     pub fn is_boolean(self) -> bool {
         matches!(self.core(), Core::Bool | Core::UntypedBool | Core::B8 | Core::B16 | Core::B32 | Core::B64)
@@ -354,6 +475,14 @@ impl TypeId {
             },
             Core::Bool | Core::UntypedBool | Core::B8 => oir::Ty::I8,
             Core::B16 | Core::F16 => oir::Ty::I16,
+            // Endian types hold their stored bytes: a big-endian value is the byte-swapped
+            // integer (floats: of their bits).
+            Core::EndianInt(i, _) => TypeId::int(i).oir(),
+            Core::EndianFloat(16, _) => oir::Ty::I16,
+            Core::EndianFloat(32, Endian::Little) => oir::Ty::F32,
+            Core::EndianFloat(64, Endian::Little) => oir::Ty::F64,
+            Core::EndianFloat(32, _) => oir::Ty::I32,
+            Core::EndianFloat(_, _) => oir::Ty::I64,
             Core::B32 => oir::Ty::I32,
             Core::B64 | Core::Typeid => oir::Ty::I64,
             Core::Cstring16 => oir::Ty::Ptr,
@@ -370,6 +499,68 @@ impl TypeId {
             Core::Int(i) => i.signed(),
             Core::UntypedInt | Core::UntypedRune => true,
             _ => false,
+        }
+    }
+}
+
+fn endian_int_name(i: IntTy, e: Endian) -> &'static str {
+    let le = e == Endian::Little;
+    match i {
+        IntTy::I16 => {
+            if le {
+                "i16le"
+            } else {
+                "i16be"
+            }
+        }
+        IntTy::I32 => {
+            if le {
+                "i32le"
+            } else {
+                "i32be"
+            }
+        }
+        IntTy::I64 => {
+            if le {
+                "i64le"
+            } else {
+                "i64be"
+            }
+        }
+        IntTy::I128 => {
+            if le {
+                "i128le"
+            } else {
+                "i128be"
+            }
+        }
+        IntTy::U16 => {
+            if le {
+                "u16le"
+            } else {
+                "u16be"
+            }
+        }
+        IntTy::U32 => {
+            if le {
+                "u32le"
+            } else {
+                "u32be"
+            }
+        }
+        IntTy::U64 => {
+            if le {
+                "u64le"
+            } else {
+                "u64be"
+            }
+        }
+        _ => {
+            if le {
+                "u128le"
+            } else {
+                "u128be"
+            }
         }
     }
 }
@@ -414,9 +605,13 @@ mod tests {
             assert_eq!(c.tag() as usize, t.index());
             assert!(t.is_predeclared());
         }
-        assert_eq!(named.len() + INT_TYS.len(), NUM_PREDECLARED);
-        for c in TAGS {
-            assert_eq!(Core::from_tag(c.tag()), c);
+        assert_eq!(named.len() + INT_TYS.len() + EXTRA.len(), NUM_PREDECLARED);
+        for c in TAGS.iter().chain(&EXTRA) {
+            assert_eq!(Core::from_tag(c.tag()), *c);
+        }
+        for (name, t) in TypeId::extra_types() {
+            assert!(t.is_predeclared(), "{name}");
+            assert_eq!(t.core().tag() as usize, t.index());
         }
         let p = TypeId::new(1000, Core::Pointer);
         assert_eq!((p.index(), p.core()), (1000, Core::Pointer));
@@ -455,7 +650,7 @@ impl FVal {
     pub fn to_f32(&self) -> f32 {
         match self {
             FVal::Exact(r) => r.to_f32(),
-            FVal::F64(f) => *f as f32,
+            FVal::F64(f) => crate::floatbits::f64_to_f32(*f),
         }
     }
     pub fn is_zero(&self) -> bool {

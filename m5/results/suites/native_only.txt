@@ -1,0 +1,7 @@
+# native-only check 2026-12-16 15:08 (after the step-7 fixes)
+cargo build --release -p vili --no-default-features --features native --target-dir target/native-only
+deps: cfg-if codegen_native crc32fast equivalent foldhash hashbrown indexmap memchr object oir vili 
+target/native-only/release/vili:
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)
+stdout+stderr+exit vs official -o:none: hello: same; p03_containers: same; p11_strings_builder: same; p12_parse_numbers: same; RS2_fmt_builder.odin: same;
+--backend cranelift: vili: backend 'cranelift' is not available in this build (available: native, native-baseline); use 'check' or 'interp' to run without a backend

@@ -192,6 +192,13 @@ impl<'a> Lower<'a> {
             },
             (false, true) => cast(self, if from.signed() { CastOp::SIntToF } else { CastOp::UIntToF }),
             (true, false) => cast(self, if to.signed() { CastOp::FToSInt } else { CastOp::FToUInt }),
+            // Upstream `lb_emit_conv`: a boolean converts to an integer or another boolean as
+            // `v != 0`, and an integer to a boolean likewise (M5: `bool(256)` is true).
+            (false, false) if (from.is_boolean() || to.is_boolean()) && from != to => {
+                let z = self.iconst(ft, 0);
+                let ne = self.b.ins(InstKind::Icmp { cc: IntCC::Ne, ty: ft, a: v, b: z }, Ty::I8);
+                if tt == Ty::I8 { ne } else { self.b.ins(InstKind::Cast { op: CastOp::Zext, from: Ty::I8, to: tt, a: ne }, tt) }
+            }
             (false, false) => {
                 if ft.bits() == tt.bits() {
                     v

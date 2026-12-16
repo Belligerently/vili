@@ -256,15 +256,27 @@ impl Loader {
             vec![canon.clone()]
         };
         let mut texts = Vec::new();
+        let named_files = !files.is_empty();
+        let mut excluded_pkg_name: Option<String> = None;
         for p in files.drain(..) {
             let t = std::fs::read_to_string(&p).map_err(|e| io_err(&p, e))?;
             if canon.is_dir() && !tags_include(&scan_file_tags(&t), &self.opts) {
+                if excluded_pkg_name.is_none() {
+                    excluded_pkg_name = package_name_of(&t);
+                }
                 continue;
             }
             texts.push((p, t));
         }
         if texts.is_empty() {
-            return Err(io_err(path, "no .odin files for this target in the directory"));
+            // Upstream (`parse_import`) refuses a directory only when no file survives the
+            // file-name filter (`_linux`, `_amd64`, ...). Files excluded by `#+build` tags
+            // still make a package, which then declares nothing (M5: `core:sync` imports
+            // the amd64-only `core:sys/valgrind` on every target).
+            match (named_files, excluded_pkg_name) {
+                (true, Some(name)) => texts.push((canon.join("(no files for this target)"), format!("package {name}\n"))),
+                _ => return Err(io_err(path, "no .odin files for this target in the directory")),
+            }
         }
         let mut starts = Vec::new();
         for (p, t) in texts {
@@ -344,6 +356,19 @@ pub fn load(path: &Path, opts: &LoadOptions) -> Result<Program, String> {
     let source = SourceFile::package(path.display().to_string(), l.parts);
     debug_assert_eq!(source.text, l.text);
     Ok(Program { source, ast: l.ast, packages: l.packages, imports: l.imports, runtime, options: l.opts })
+}
+
+/// The name in a file's `package` clause (the first line starting with `package`, after
+/// comments and file tags).
+fn package_name_of(text: &str) -> Option<String> {
+    text.lines().map(str::trim).find_map(|l| {
+        let rest = l.strip_prefix("package")?;
+        if !rest.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let name: String = rest.trim().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        (!name.is_empty()).then_some(name)
+    })
 }
 
 #[cfg(test)]

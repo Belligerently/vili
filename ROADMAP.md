@@ -7,15 +7,20 @@ Vili is developed in milestones. Each milestone ends with a written report and r
 | M0 | Reference benchmarking | Complete |
 | M1 | Minimal working compiler | Complete |
 | M2 | Original native backend | Complete |
-| M3A | Frontend architecture and targeted improvements | Done: acceptance criteria met, including timed benchmarks on AC power |
-| M3B | Type system, memory operations and aggregate ABI | Done; awaiting review |
-| M4 | Runtime compatibility | Planned |
-| M5 | Standard library compatibility | Planned |
-| M6 | Native backend feature parity | Planned |
+| M3A | Frontend architecture and targeted improvements | Complete |
+| M3B | Type system, memory operations and aggregate ABI | Complete |
+| M4 | Runtime compatibility | Complete (accepted 2026-12-15) |
+| M5 | Standard library compatibility and alpha feature completion | In progress |
+| M5.5 | Stabilization, release preparation and final audit | Planned |
+| v0.1.0-alpha.1 | First public release | Subject to explicit approval |
+| M6 | Native backend improvements and feature parity | Planned |
 | M7 | Incremental compilation | Planned |
 | M8 | Expanded language compatibility | Planned |
-| M9 | Release optimization | Planned |
-| M10 | Cross-platform support | Planned |
+| M9 | Optimized release builds | Planned |
+| M10 | Additional platforms and architectures | Planned |
+
+**Feature freeze.** M5 ends with a feature freeze. Until the first alpha, new functionality is
+added only when it resolves a release-blocking compatibility issue.
 
 **Standing rules for every milestone:**
 - Apple Silicon macOS is the only target until M10.
@@ -50,44 +55,62 @@ An original AArch64 backend (`codegen_native`) that turns verified OIR into Mach
 
 Testing covered differential, ABI, OIR-level and fuzz tests, plus benchmarks against Cranelift and the official compiler. Report: [m2/report/M2-GateB-report.md](m2/report/M2-GateB-report.md). Its recommendation was accepted at Gate B: the native backend is the intended long-term default for development builds, and Cranelift is kept as an independent reference until native reaches feature parity.
 
-## Planned
-
 ### M3A — Frontend architecture and targeted improvements
-Status: implemented and verified (`m2/verify.sh` 27/27, behavior-preservation check with 0 differences). Report: [m3/report/M3A-report.md](m3/report/M3A-report.md). Timed on AC power at the gate: frontend on S5 119.2 → 48.5 ms, `vili build --backend native` on S5 196.1 → 105.1 ms, generated code unchanged (report §15).
-
-Prepare the frontend for the full language before it grows, as recommended in the M2 report (§28):
-- syntax trees stored in arenas;
-- interned type identifiers;
-- separate name-resolution, type-checking and constant-evaluation passes;
-- compact semantic side tables;
-- a more compact OIR representation.
+Arena syntax trees, interned type identifiers, separate resolution/checking/constant passes,
+compact side tables and a more compact OIR. Report: [m3/report/M3A-report.md](m3/report/M3A-report.md).
 
 ### M3B — Type system, memory operations and aggregate ABI
-Status: implemented and verified; awaiting review. Report: [m3/report/M3-report.md](m3/report/M3-report.md).
-- Structs, arrays, slices, strings, pointers, enums, unions, `distinct` and `bit_set`.
-- Procedure groups, multiple results and `defer`.
-- The Odin calling convention with a trailing `context` pointer (a placeholder until the runtime exists).
-- The arm64 C ABI for aggregates (homogeneous float aggregates, indirect results), shared by both backends.
-- One package made of several files (no `import` yet).
+Structs, arrays, slices, strings, pointers, enums, unions, `distinct`, `bit_set`, procedure
+groups, multiple results, `defer`, the Odin calling convention and the arm64 C ABI for
+aggregates. Report: [m3/report/M3-report.md](m3/report/M3-report.md).
 
 ### M4 — Runtime compatibility
-Compile the official `base:runtime` unmodified, including:
-- type information, maps, dynamic arrays and `any`;
-- `when` and build tags;
-- initialization order and `@(init)`/`@(fini)`.
+The official `base:runtime` compiled unmodified by the native backend, with real startup and
+context: type information, maps, dynamic arrays, `any`, `when`, `#config`, init order and
+thread-local storage. Subset mode is kept for the scalar benchmarks. Report:
+[m4/report/M4-report.md](m4/report/M4-report.md).
 
-Subset mode is removed.
+## Planned
 
-### M5 — Standard library compatibility
-- An unmodified `core:fmt` "hello world".
-- Selected `tests/core` packages.
-- A parser that accepts every `.odin` file in the pinned upstream tree.
+### M5 — Standard library compatibility and alpha feature completion
+Brief: [m5/BRIEF.md](m5/BRIEF.md).
+- An unmodified `core:fmt` "hello world", then practical programs using `core:fmt`, `core:c`,
+  `core:os`, `core:strings`, `core:unicode/utf8` and `core:mem`.
+- The language features those packages need (parametric polymorphism and specialization,
+  `where`, polymorphic aggregates, variadics, `#load`, `-define`, enumerated arrays,
+  `bit_field`, reflection).
+- Standard-library-inclusive benchmarks against official `-o:none` and `-o:minimal`.
+- Ends with a **30-minute pre-alpha audit** of the whole project and a prioritized M5.5
+  backlog, then the feature freeze.
 
-### M6 — Native backend feature parity
+### M5.5 — Stabilization and release preparation
+- Resolve every verified release-blocking defect from the M5 audit; fix or explicitly defer
+  the rest with a justification.
+- Technical debt, compatibility testing, packaging, licensing and provenance, documentation,
+  CI and reproducible release benchmarks.
+- **Final audit (mandatory).** M5.5 ends with a second comprehensive audit, also limited to
+  30 minutes of elapsed wall-clock time. It must:
+  - verify that the release-blocking M5 audit findings were resolved;
+  - review the fixes for correctness regressions;
+  - look for newly introduced defects;
+  - verify documentation and compatibility claims;
+  - check distribution artifacts and dependencies;
+  - confirm that the alpha's limitations are communicated accurately;
+  - decide whether Vili is ready for public alpha distribution.
+
+  It ends with one recommendation: **ready for alpha**, **ready with documented non-blocking
+  limitations**, or **not ready**, with the specific blockers. If it finds a new
+  release-blocking defect, nothing is released until that defect is fixed and independently
+  verified. Neither audit is permission to publish.
+
+### v0.1.0-alpha.1 — First public release
+Only with explicit approval, after the M5.5 final audit. The licence must be chosen first.
+
+### M6 — Native backend improvements and feature parity
 The native backend reaches Cranelift's coverage of the corpus and adds:
 - DWARF debug information;
-- thread-local storage;
-- atomics.
+- atomics;
+- aggregate-code quality (copy elimination, stack-slot reuse, fewer spills).
 
 If its gains hold, it becomes the default debug backend and the Cranelift backend is retired or made optional.
 

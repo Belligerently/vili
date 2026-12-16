@@ -27,7 +27,7 @@ impl<'a> Lower<'a> {
             return 1;
         }
         let Some(TypeKind::Union(u)) = self.base_kind(t) else { unreachable!() };
-        let i = u.variants.iter().position(|&x| x == v).expect("variant") as u64;
+        let i = u.variants.iter().position(|&x| x == v).or_else(|| u.variants.iter().position(|&x| self.tt.variant_matches(x, v))).expect("variant") as u64;
         if u.no_nil { i } else { i + 1 }
     }
 
@@ -57,6 +57,18 @@ impl<'a> Lower<'a> {
 
     /// Build a union of type `t` holding `v` of variant type `vt`.
     pub(super) fn make_union(&mut self, t: TypeId, vt: TypeId, v: V) -> V {
+        self.make_union_ex(t, vt, v, true)
+    }
+
+    /// `make_union`; `run_time` false builds the value of a constant (an explicit
+    /// conversion of a constant, which upstream emits with `lb_const_value`): its tag is
+    /// stored even for a nil value of a `#shared_nil` union.
+    pub(super) fn make_union_ex(&mut self, t: TypeId, vt: TypeId, v: V, run_time: bool) -> V {
+        // A `#shared_nil` union holding a nil variant value is nil (M5, upstream
+        // `lb_emit_store_union_variant`): `os.Error` from `General_Error.None` compares
+        // equal to nil. The tag is multiplied by "not nil", without branching.
+        let shared_nil = run_time && matches!(self.base_kind(t), Some(TypeKind::Union(u)) if u.shared_nil);
+        let not_nil = if shared_nil && self.union_tag(t).is_some() { self.variant_not_nil(vt, v) } else { None };
         let s = self.temp(t);
         let p = self.slot_addr(s);
         let size = self.size(t);
@@ -65,9 +77,42 @@ impl<'a> Lower<'a> {
         if let Some((off, ty)) = self.union_tag(t) {
             let tag = self.variant_tag(t, vt);
             let tv = self.iconst(ty, tag);
+            let tv = match not_nil {
+                Some(nn) => {
+                    let nn = if ty == Ty::I8 { nn } else { self.b.ins(InstKind::Cast { op: CastOp::Zext, from: Ty::I8, to: ty, a: nn }, ty) };
+                    self.b.ins(InstKind::Bin { op: BinOp::Mul, ty, a: tv, b: nn }, ty)
+                }
+                None => tv,
+            };
             self.store_at(ty, p, off, tv);
         }
         V::M(p)
+    }
+
+    /// 1 when the value `v` of the nillable type `vt` is not nil, as an `I8` (upstream
+    /// `lb_emit_comp_against_nil`); None for a 128-bit bit_set (always stored as non-nil).
+    fn variant_not_nil(&mut self, vt: TypeId, v: V) -> Option<ValueId> {
+        if is_wide(vt) {
+            return None;
+        }
+        Some(match vt.core() {
+            Core::DynArray | Core::Map => {
+                let m = self.mem_of(v, vt);
+                let d = self.load(Ty::Ptr, m, 0);
+                let z = self.iconst(Ty::Ptr, 0);
+                self.b.ins(InstKind::Icmp { cc: IntCC::Ne, ty: Ty::Ptr, a: d, b: z }, Ty::I8)
+            }
+            Core::Slice | Core::Any | Core::Union => {
+                let m = self.mem_of(v, vt);
+                let z = self.iconst(Ty::I64, 0);
+                self.compare_v(BinaryOp::NotEq, vt, V::M(m), V::S(z))
+            }
+            _ => {
+                let ty = self.sty(vt);
+                let z = self.iconst(ty, 0);
+                self.b.ins(InstKind::Icmp { cc: IntCC::Ne, ty, a: Self::scalar(v), b: z }, Ty::I8)
+            }
+        })
     }
 
     pub(super) fn type_switch(&mut self, label: Option<Name>, by_ref: bool, x: &'a Expr, clauses: &'a [CaseClause]) {

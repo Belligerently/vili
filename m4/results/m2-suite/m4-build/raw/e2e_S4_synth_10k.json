@@ -1,0 +1,121 @@
+{
+ "build": {
+  "official -o:none": {
+   "median_s": 0.1850439995,
+   "mean_s": 0.18707468720000003,
+   "stddev_s": 0.0066924434979877545,
+   "min_s": 0.18089375000000002,
+   "max_s": 0.199586166,
+   "cv": 0.035774179811044755,
+   "user_mean_s": 0.2638269999999999,
+   "system_mean_s": 0.05717049999999999,
+   "peak_rss_median_bytes": 182476800.0,
+   "instructions_median": 2342710319.0
+  },
+  "official -o:minimal": {
+   "median_s": 0.17294529150000001,
+   "mean_s": 0.1728963833,
+   "stddev_s": 0.0018109942992461357,
+   "min_s": 0.16947645800000002,
+   "max_s": 0.175660584,
+   "cv": 0.010474448711305899,
+   "user_mean_s": 0.24897999999999998,
+   "system_mean_s": 0.05632419999999999,
+   "peak_rss_median_bytes": 184623104.0,
+   "instructions_median": 2112194371.0
+  },
+  "odinc native": {
+   "median_s": 0.040478625000000004,
+   "mean_s": 0.0405098792,
+   "stddev_s": 0.0005335023380379467,
+   "min_s": 0.039561917,
+   "max_s": 0.041259875,
+   "cv": 0.013169684742924306,
+   "user_mean_s": 0.048177199999999996,
+   "system_mean_s": 0.0156964,
+   "peak_rss_median_bytes": 42434560.0,
+   "instructions_median": 151168695.5
+  },
+  "odinc native-baseline": {
+   "median_s": 0.0417224375,
+   "mean_s": 0.0416777459,
+   "stddev_s": 0.00040826885700899696,
+   "min_s": 0.040852083000000004,
+   "max_s": 0.042193625000000005,
+   "cv": 0.009795847836602818,
+   "user_mean_s": 0.0507173,
+   "system_mean_s": 0.015820400000000002,
+   "peak_rss_median_bytes": 42860544.0,
+   "instructions_median": 166126402.0
+  },
+  "odinc cranelift": {
+   "median_s": 0.062129812500000006,
+   "mean_s": 0.062109533300000005,
+   "stddev_s": 0.0004606119706260482,
+   "min_s": 0.06126825,
+   "max_s": 0.06296600000000001,
+   "cv": 0.007416123518449432,
+   "user_mean_s": 0.0686402,
+   "system_mean_s": 0.016673599999999997,
+   "peak_rss_median_bytes": 42336256.0,
+   "instructions_median": 490653737.0
+  }
+ },
+ "odinc_phases_ms": {
+  "native": {
+   "startup": 2.869041,
+   "parse": 2.017834,
+   "check": 1.995666,
+   "lower": 2.024792,
+   "verify": 0.221625,
+   "codegen": 1.669584,
+   "write_object": 0.152584,
+   "link": 29.804583,
+   "peak_rss_bytes": 11845632
+  },
+  "native-baseline": {
+   "startup": 2.926333,
+   "parse": 2.005917,
+   "check": 2.012292,
+   "lower": 1.999917,
+   "verify": 0.218834,
+   "codegen": 2.525208,
+   "write_object": 0.189375,
+   "link": 29.723417,
+   "peak_rss_bytes": 11927552
+  },
+  "cranelift": {
+   "startup": 2.873666,
+   "parse": 2.003667,
+   "check": 1.993208,
+   "lower": 2.039625,
+   "verify": 0.218417,
+   "codegen": 22.589208,
+   "write_object": 0.14975,
+   "link": 30.399375,
+   "peak_rss_bytes": 13828096
+  }
+ },
+ "sizes": {
+  "official -o:none": {
+   "exe_bytes": 346032,
+   "text_bytes": 247552
+  },
+  "official -o:minimal": {
+   "exe_bytes": 279968,
+   "text_bytes": 184392
+  },
+  "odinc native": {
+   "exe_bytes": 182096,
+   "text_bytes": 145160
+  },
+  "odinc native-baseline": {
+   "exe_bytes": 528856,
+   "text_bytes": 480972
+  },
+  "odinc cranelift": {
+   "exe_bytes": 165600,
+   "text_bytes": 116536
+  }
+ }
+}

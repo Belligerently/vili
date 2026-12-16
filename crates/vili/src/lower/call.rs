@@ -54,8 +54,29 @@ impl<'a> Lower<'a> {
     /// temporaries; the other arguments are then evaluated in order.
     pub(super) fn arg_values(&mut self, params: &[TypeId], srcs: &[ArgSrc]) -> (Vec<V>, Vec<TypeId>) {
         let mut pre: Vec<Option<Kept>> = vec![None; srcs.len()];
+        // Calls with several results passed as several arguments (M5): evaluated once,
+        // before the other arguments, their results kept.
+        let mut tuples: FxHashMap<ExprId, Vec<(Kept, TypeId)>> = FxHashMap::default();
+        for a in srcs.iter().flat_map(|a| match a {
+            ArgSrc::Variadic(list) => list.iter().collect::<Vec<_>>(),
+            a => vec![a],
+        }) {
+            if let ArgSrc::Tuple { call, .. } = *a
+                && !tuples.contains_key(&call)
+            {
+                let vs = self.multi(self.ex(call));
+                let kept = self.keep(&vs);
+                tuples.insert(call, kept.into_iter().zip(vs.iter().map(|&(_, t)| t)).collect());
+            }
+        }
         for (i, a) in srcs.iter().enumerate() {
             match a {
+                ArgSrc::Tuple { call, index } => {
+                    let (k, t) = tuples[call][*index as usize];
+                    let v = self.restore(k);
+                    let v = self.coerce(v, t, params[i]);
+                    pre[i] = Some(self.keep(&[(v, params[i])])[0]);
+                }
                 ArgSrc::Location(loc) => pre[i] = Some(Kept::Mem(self.location_value(loc))),
                 ArgSrc::CallerExpr(text) => {
                     let d = self.str_data(text.as_bytes());
@@ -76,9 +97,19 @@ impl<'a> Lower<'a> {
                     let ealign = self.tt.align_of(elem).unwrap_or(1).max(1);
                     let stride = esize.div_ceil(ealign) * ealign;
                     let mut kept = Vec::new();
-                    for &x in list {
-                        let x = self.ex(x);
-                        let v = self.val_as(x, elem);
+                    for x in list {
+                        let v = match *x {
+                            ArgSrc::Tuple { call, index } => {
+                                let (k, t) = tuples[&call][index as usize];
+                                let v = self.restore(k);
+                                self.coerce(v, t, elem)
+                            }
+                            ArgSrc::Expr(x) => {
+                                let x = self.ex(x);
+                                self.val_as(x, elem)
+                            }
+                            _ => unreachable!("variadic argument source"),
+                        };
                         kept.push(self.keep(&[(v, elem)])[0]);
                     }
                     for (k, kv) in kept.into_iter().enumerate() {
@@ -161,7 +192,39 @@ impl<'a> Lower<'a> {
             }
         };
         let (evaluated, tys) = self.arg_values(params, srcs);
-        self.call_with(kind, evaluated, tys)
+        let deferred = match &kind {
+            CallKind::Direct(pid) => ck.procs[*pid].deferred,
+            CallKind::Indirect(..) => None,
+        };
+        let Some((dk, dpid)) = deferred else {
+            return self.call_with(kind, evaluated, tys);
+        };
+        // `@(deferred_*=P)` (M5, upstream `lb_add_defer_proc`): `P` runs when the
+        // enclosing scope closes, with the arguments and/or results of this call.
+        let mut kept = Vec::new();
+        if matches!(dk, DeferKind::In | DeferKind::InOut) {
+            for (&v, &t) in evaluated.iter().zip(&tys) {
+                kept.push(self.capture(v, t));
+            }
+        }
+        let results = self.call_with(kind, evaluated, tys);
+        if matches!(dk, DeferKind::Out | DeferKind::InOut) {
+            for &(v, t) in &results {
+                kept.push(self.capture(v, t));
+            }
+        }
+        if let Some(scope) = self.defers.last_mut() {
+            scope.push(Deferred::Call(dpid, kept));
+        }
+        results
+    }
+
+    /// A copy of `v` in a fresh temporary (read back when a deferred call runs).
+    fn capture(&mut self, v: V, t: TypeId) -> (SlotId, TypeId) {
+        let s = self.temp(t);
+        let p = self.slot_addr(s);
+        self.store_mem(p, t, v);
+        (s, t)
     }
 
     /// A call with its argument values already evaluated (parameter order, then C

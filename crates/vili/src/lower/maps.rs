@@ -161,6 +161,13 @@ impl<'a> Lower<'a> {
         Self::scalar(r[0].0)
     }
 
+    /// `&m[k]` (M5): the value's address, or null when `k` is absent (upstream
+    /// `lb_internal_dynamic_map_get_ptr`; no insertion).
+    pub(super) fn map_get_ptr(&mut self, x: &'a Expr, i: &'a Expr) -> ValueId {
+        let (ml, ks, mt) = self.map_operands(x, i);
+        self.map_lookup(ml, ks, mt)
+    }
+
     /// The value at `ptr`, or the zero value of `t` when `ptr` is null; an aggregate is
     /// copied out of the map. Without branches: `ptr + zero_addr * (ptr == null)`.
     fn found_or_zero(&mut self, ptr: ValueId, t: TypeId) -> V {

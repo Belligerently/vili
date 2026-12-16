@@ -46,7 +46,7 @@ impl<'a> Lower<'a> {
     fn or_operand(&mut self, x: &'a Expr) -> (Vec<(Kept, TypeId)>, (Kept, TypeId), ValueId) {
         let inner = self.strip(x);
         let mut vals = match inner.kind {
-            ExprKind::Call { .. } | ExprKind::TypeAssert { .. } => self.multi(x),
+            ExprKind::Call { .. } | ExprKind::TypeAssert { .. } | ExprKind::MaybeUnwrap(_) => self.multi(x),
             ExprKind::Index { .. } if self.ck.ok_asserts.contains(&self.ck.key(inner.id.0)) => self.multi(x),
             _ => {
                 let t = self.ty(x);

@@ -8,6 +8,35 @@ impl<'a> Checker<'a> {
     pub(super) fn builtin_m4(&mut self, e: &Expr, b: Builtin, callee: &Expr, args: &'a [ExprId]) -> PResult<Operand> {
         let name = self.text(callee);
         match b {
+            Builtin::Component(k) => {
+                let [a] = args else {
+                    return err(at(callee.span), Category::ArgCount, format!("'{name}' expects 1 argument, got {}", args.len()));
+                };
+                let a = self.ex(*a);
+                let o = self.expr(a, None)?;
+                self.expect_value(a, &o)?;
+                let base = self.out.tt.base(o.ty).unwrap_or(o.ty);
+                let (bits, n) = match base.core() {
+                    Core::Complex(b) => (b as u32 / 2, 2),
+                    Core::Quaternion(b) => (b as u32 / 4, 4),
+                    _ if o.ty.is_untyped() && o.ty.is_numeric() => {
+                        return err(at(a.span), Category::Unsupported, format!("'{name}' of an untyped constant is not supported by Vili yet"));
+                    }
+                    _ => {
+                        let what = if k < 2 { "complex or quaternion" } else { "quaternion" };
+                        return err(at(a.span), Category::InvalidOp, format!("Expected a {what} value for '{name}', got '{}'", self.tname(o.ty)));
+                    }
+                };
+                if k as u32 >= n {
+                    return err(at(a.span), Category::InvalidOp, format!("Expected a quaternion value for '{name}', got '{}'", self.tname(o.ty)));
+                }
+                let t = match bits {
+                    16 => TypeId::F16,
+                    32 => TypeId::F32,
+                    _ => TypeId::F64,
+                };
+                Ok(Operand::value(t, None))
+            }
             Builtin::RawData => {
                 let [a] = args else {
                     return err(at(callee.span), Category::ArgCount, format!("'{name}' expects 1 argument, got {}", args.len()));
@@ -98,9 +127,6 @@ impl<'a> Checker<'a> {
                 let a = self.ex(*a);
                 let o = self.expr(a, None)?;
                 self.expect_value(a, &o)?;
-                if is_wide(o.ty) {
-                    return no_wide(a.span, "'abs'");
-                }
                 if !o.ty.is_numeric() {
                     return err(at(a.span), Category::InvalidOp, format!("Expected a numeric type for 'abs', got '{}'", self.tname(o.ty)));
                 }

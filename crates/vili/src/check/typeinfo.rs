@@ -34,11 +34,7 @@ impl<'a> Checker<'a> {
         self.need_type_info(src);
         if op.addr {
             let inner = strip_parens(self.file, e);
-            if let ExprKind::Ident(_) = inner.kind
-                && let Some(s) = self.out.ident(inner.id)
-            {
-                self.out.addr_taken.insert(s);
-            }
+            self.note_addr_taken(inner);
             self.out.any_refs.insert(self.out.key(e.id.0));
         }
         Ok(())
@@ -107,6 +103,10 @@ pub const RECORD_TYPES: &[&str] = &[
     "Type_Info_Map",
     "Type_Info_Bit_Set",
     "Type_Info_Simd_Vector",
+    // M5.
+    "Type_Info_Complex",
+    "Type_Info_Quaternion",
+    "Type_Info_Enumerated_Array",
     "Source_Code_Location",
     "Allocator",
     "Map_Info",
@@ -161,6 +161,7 @@ impl<'a> Checker<'a> {
                     let p = self.out.tt.pointer(elem);
                     work.extend([elem, p, int]);
                 }
+                TypeKind::EnumArray { elem, index, .. } => work.extend([elem, index]),
                 TypeKind::DynArray(elem) => {
                     let p = self.out.tt.pointer(elem);
                     work.extend([elem, p, int, rec["Allocator"]]);

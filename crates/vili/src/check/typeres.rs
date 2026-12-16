@@ -30,6 +30,11 @@ impl<'a> Checker<'a> {
                 };
                 self.out.set_ident(e.id, s);
                 // A named type being declared can be referred to before its body is done.
+                if matches!(self.out.syms[s].kind, SymKind::InProgress)
+                    && let Some(t) = self.reresolve_alias(s)?
+                {
+                    return Ok(t);
+                }
                 if !matches!(self.out.syms[s].kind, SymKind::TypeName(_)) {
                     self.resolve_sym(s)?;
                 }
@@ -52,11 +57,12 @@ impl<'a> Checker<'a> {
                 Ok(self.out.tt.slice(t))
             }
             ExprKind::ArrayType { len: None, .. } => err(at(e.span), Category::InvalidOp, "'[?]' array types are only allowed with a compound literal"),
-            ExprKind::ArrayType { len: Some(len), elem } => {
-                let n = self.const_count(self.ex(len), "array length")?;
-                let t = self.resolve_type(self.ex(elem))?;
-                Ok(self.out.tt.array(n, t))
-            }
+            ExprKind::ArrayType { len: Some(len), elem } => self.array_type(self.ex(len), self.ex(elem), false),
+            // `#sparse [Enum]T` (M5).
+            ExprKind::TypeDirective { name, arg: None, ty } if self.nm(&name) == "sparse" => match self.ex(ty).kind {
+                ExprKind::ArrayType { len: Some(len), elem } => self.array_type(self.ex(len), self.ex(elem), true),
+                _ => err(at(e.span), Category::TypeMismatch, "#sparse requires an enumerated array type"),
+            },
             ExprKind::TypeidType(None) => Ok(TypeId::TYPEID),
             ExprKind::DynArrayType(x) => {
                 let t = self.resolve_type(self.ex(x))?;
@@ -114,6 +120,45 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `[N]T`, or the enumerated array `[Enum]T` (M5, upstream `check_array_type_internal`).
+    fn array_type(&mut self, len: &Expr, elem: &Expr, sparse: bool) -> PResult<TypeId> {
+        let op = self.expr(len, None)?;
+        let OpKind::TypeExpr(index) = op.kind else {
+            if sparse {
+                return err(at(len.span), Category::InvalidOp, "Invalid tag applied to an array, got #sparse");
+            }
+            let n = self.const_count(len, "array length")?;
+            let t = self.resolve_type(elem)?;
+            return Ok(self.out.tt.array(n, t));
+        };
+        self.out.set_ty(len.id, index);
+        let Some(TypeKind::Enum(en)) = self.base_kind(index) else {
+            return err(at(len.span), Category::TypeMismatch, format!("Invalid index type for an enumerated array, got '{}'", self.tname(index)));
+        };
+        let t = self.resolve_type(elem)?;
+        let (min, len_n) = match (en.fields.iter().map(|f| f.1).min(), en.fields.iter().map(|f| f.1).max()) {
+            (Some(lo), Some(hi)) => {
+                let n = hi - lo + 1;
+                if n > i64::MAX as i128 {
+                    return err(at(len.span), Category::InvalidOp, format!("Enumerated array length too large, {n}"));
+                }
+                (lo, n as u64)
+            }
+            _ => (0, 0),
+        };
+        if !sparse && len_n > en.fields.len() as u64 {
+            return err(
+                at(len.span),
+                Category::InvalidOp,
+                format!(
+                    "Non-contiguous enumeration used as an index in an enumerated array\n\tenumerated array length: {len_n}\n\tenum field count: {}\n\tSuggestion: prepend #sparse to the enumerated array to allow for non-contiguous elements",
+                    en.fields.len()
+                ),
+            );
+        }
+        Ok(self.out.tt.intern(TypeKind::EnumArray { elem: t, index, min, len: len_n, sparse }))
+    }
+
     /// A non-negative constant integer (array lengths, `#align`).
     pub(super) fn const_count(&mut self, e: &Expr, what: &str) -> PResult<u64> {
         let op = self.expr(e, None)?;
@@ -157,6 +202,16 @@ impl<'a> Checker<'a> {
         let proc_type = matches!(inner.kind, ExprKind::Proc(i) if self.file.procs[i as usize].is_type);
         let tname = self.nm(name).to_string();
         let canon = self.canonical_entity_name(&tname);
+        // A polymorphic record (M5): a template, instantiated by `Name(args)`.
+        if let Some(i) = lit
+            && !distinct
+            && matches!(&self.file.type_lits[i as usize], TypeLit::Struct { params, .. } | TypeLit::Union { params, .. } if !params.is_empty())
+        {
+            let t = self.record_templates.len();
+            self.record_templates.push(super::poly_record::RecordTemplate { name: tname, canon, lit: i, file: self.cur_file, lo: name.span.lo });
+            self.out.syms[s].kind = SymKind::RecordTemplate(t);
+            return Ok(true);
+        }
         let named = match lit {
             Some(i) => {
                 let core = match &self.file.type_lits[i as usize] {
@@ -270,14 +325,25 @@ impl<'a> Checker<'a> {
         let file = self.file;
         match &file.type_lits[i as usize] {
             TypeLit::Struct { fields, packed, raw_union, align, params, where_clauses, directives } => {
-                if let Some(p) = params.first() {
-                    return err(at(p.name.span), Category::Unsupported, "polymorphic structs are not supported by Vili (M1 subset)");
+                let instance = std::mem::take(&mut self.record_body);
+                if let Some(p) = params.first()
+                    && !instance
+                {
+                    return err(at(p.name.span), Category::Unsupported, "anonymous polymorphic structs are not supported by Vili yet");
                 }
                 if let Some(&w) = where_clauses.first() {
-                    return err(at(self.ex(w).span), Category::Unsupported, "'where' clauses are not supported by Vili (M1 subset)");
+                    if !instance {
+                        return err(at(self.ex(w).span), Category::InvalidOp, "'where' clauses can only be used on structures with polymorphic parameters");
+                    }
+                    self.where_clauses(where_clauses)?;
                 }
-                if let Some((n, _)) = directives.first() {
-                    return err(at(n.span), Category::Unsupported, format!("struct directive #{} is not supported by Vili (M1 subset)", self.nm(n)));
+                let mut all_or_none = false;
+                for (n, arg) in directives {
+                    match (self.nm(n), arg) {
+                        // M5 (karl2d): checked by struct literals.
+                        ("all_or_none", None) => all_or_none = true,
+                        _ => return err(at(n.span), Category::Unsupported, format!("struct directive #{} is not supported by Vili (M1 subset)", self.nm(n))),
+                    }
                 }
 
                 if *packed && *raw_union {
@@ -297,8 +363,9 @@ impl<'a> Checker<'a> {
                     if t.is_untyped() || t == TypeId::INVALID {
                         return err(at(self.ex(*ty).span), Category::TypeMismatch, "Invalid field type");
                     }
-                    if *using && t.core() != Core::Struct {
-                        // Upstream also allows `using` on pointers to structs.
+                    // `using` on a struct, or (M5) a pointer to a struct, as upstream.
+                    let using_ok = t.core() == Core::Struct || matches!(self.base_kind(t), Some(TypeKind::Pointer(p)) if p.core() == Core::Struct);
+                    if *using && !using_ok {
                         return err(at(names[0].span), Category::Unsupported, "'using' fields of a type other than a struct are not supported by Vili yet");
                     }
                     for n in names {
@@ -310,16 +377,22 @@ impl<'a> Checker<'a> {
                         out.push(Field { name: fname, ty: t, using: *using, tag: tag.clone() });
                     }
                 }
-                let st = StructType { fields: out.into(), packed: *packed, raw_union: *raw_union, align, ..Default::default() };
+                let st = StructType { fields: out.into(), packed: *packed, raw_union: *raw_union, all_or_none, align, ..Default::default() };
                 Ok(self.out.tt.intern(TypeKind::Struct(st)))
             }
             TypeLit::BitField { .. } => err(at(Span::default()), Category::Unsupported, "'bit_field' types are not supported by Vili (M1 subset)"),
             TypeLit::Union { variants, no_nil, shared_nil, align, params, where_clauses, directives } => {
-                if let Some(p) = params.first() {
-                    return err(at(p.name.span), Category::Unsupported, "polymorphic unions are not supported by Vili (M1 subset)");
+                let instance = std::mem::take(&mut self.record_body);
+                if let Some(p) = params.first()
+                    && !instance
+                {
+                    return err(at(p.name.span), Category::Unsupported, "anonymous polymorphic unions are not supported by Vili yet");
                 }
                 if let Some(&w) = where_clauses.first() {
-                    return err(at(self.ex(w).span), Category::Unsupported, "'where' clauses are not supported by Vili (M1 subset)");
+                    if !instance {
+                        return err(at(self.ex(w).span), Category::InvalidOp, "'where' clauses can only be used on unions with polymorphic parameters");
+                    }
+                    self.where_clauses(where_clauses)?;
                 }
                 if let Some((n, _)) = directives.first() {
                     return err(at(n.span), Category::Unsupported, format!("union directive #{} is not supported by Vili (M1 subset)", self.nm(n)));
@@ -366,6 +439,14 @@ impl<'a> Checker<'a> {
                     Some(b) => {
                         let be = self.ex(*b);
                         let t = self.resolve_type(be)?;
+                        // Upstream accepts endian-specific integers (M5: refused explicitly).
+                        if matches!(t.core(), Core::EndianInt(..)) {
+                            return err(
+                                at(be.span),
+                                Category::Unsupported,
+                                format!("enumerations with the endian-specific base type '{}' are not supported by Vili yet", self.tname(t)),
+                            );
+                        }
                         if !t.is_integer() || t.is_untyped() {
                             return err(at(be.span), Category::TypeMismatch, format!("Base type for enumeration must be an integer, got '{}'", self.tname(t)));
                         }
@@ -467,6 +548,14 @@ impl<'a> Checker<'a> {
                     Some(u) => {
                         let ue = self.ex(*u);
                         let t = self.resolve_type(ue)?;
+                        // Upstream accepts endian-specific integers (M5: refused explicitly).
+                        if matches!(t.core(), Core::EndianInt(..)) {
+                            return err(
+                                at(ue.span),
+                                Category::Unsupported,
+                                format!("bit_sets with the endian-specific underlying type '{}' are not supported by Vili yet", self.tname(t)),
+                            );
+                        }
                         if !t.is_integer() || t.is_untyped() {
                             return err(
                                 at(ue.span),
@@ -518,8 +607,8 @@ impl<'a> Checker<'a> {
                 if underlying.is_none() && in_i64 && (hi - lo) >= 128 && (hi - lo) <= i64::MAX as i128 {
                     return err(at(span), Category::InvalidOp, format!("bit_set range is greater than 128 bits, {} bits are required", hi - lo + 1));
                 }
-                if hi - lo >= 64 || !in_i64 {
-                    return err(at(span), Category::Unsupported, "bit_sets of more than 64 bits are not supported by Vili");
+                if hi - lo >= 128 || !in_i64 {
+                    return err(at(span), Category::Unsupported, "bit_sets of more than 128 bits are not supported by Vili");
                 }
                 Ok(self.out.tt.intern(TypeKind::BitSet { elem: et, lo: lo as i64, hi: hi as i64, underlying: ut }))
             }

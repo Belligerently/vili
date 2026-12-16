@@ -99,12 +99,18 @@ pub fn hfa(tt: &mut TypeTable, t: TypeId) -> Option<(Ty, u32)> {
     match t.core() {
         Core::F32 => return Some((Ty::F32, 1)),
         Core::F64 => return Some((Ty::F64, 1)),
-        Core::Array | Core::Struct => {}
+        // `complex64` is `struct {re, im: f32}` in the C ABI, a quaternion four floats.
+        Core::Complex(64) => return Some((Ty::F32, 2)),
+        Core::Complex(128) => return Some((Ty::F64, 2)),
+        Core::Quaternion(128) => return Some((Ty::F32, 4)),
+        Core::Quaternion(256) => return Some((Ty::F64, 4)),
+        Core::Array | Core::EnumArray | Core::Struct => {}
         _ => return None,
     }
     let b = tt.base(t)?;
     match tt.kind(b).clone() {
-        TypeKind::Array { len, elem } => {
+        // An enumerated array is an LLVM array too (M5).
+        TypeKind::Array { len, elem } | TypeKind::EnumArray { len, elem, .. } => {
             if len == 0 {
                 return None;
             }
@@ -139,8 +145,25 @@ pub fn is_aggregate(t: TypeId) -> bool {
     // signatures with vectors are refused by the checker).
     matches!(
         t.core(),
-        Core::String | Core::Array | Core::Slice | Core::Struct | Core::Union | Core::Any | Core::String16 | Core::DynArray | Core::Map | Core::Simd
-    ) || t.int_ty().is_some_and(|i| i.is_wide())
+        Core::String
+            | Core::Array
+            | Core::Slice
+            | Core::Struct
+            | Core::Union
+            | Core::Any
+            | Core::String16
+            | Core::DynArray
+            | Core::Map
+            | Core::Simd
+            | Core::EnumArray
+            | Core::Complex(_)
+            | Core::Quaternion(_)
+    ) || t.native().int_ty().is_some_and(|i| i.is_wide())
+}
+
+/// [`is_aggregate`], with 128-bit `bit_set`s (M5), which only the type table can tell.
+pub fn is_aggregate_in(tt: &TypeTable, t: TypeId) -> bool {
+    is_aggregate(t) || tt.is_wide_bit_set(t)
 }
 
 /// The OIR scalar type of a non-aggregate type (enums and bit_sets by their size).
@@ -193,7 +216,7 @@ fn int_part(size: u64, mode: Mode) -> Ty {
 
 /// Classification of an argument (`Parts` without register assignment).
 pub fn classify_arg(tt: &mut TypeTable, t: TypeId, mode: Mode) -> Pass {
-    if !is_aggregate(t) {
+    if !is_aggregate_in(tt, t) {
         return Pass::Scalar(scalar_param(tt, t, mode));
     }
     let size = tt.size_of(t).expect("checked types have a layout");

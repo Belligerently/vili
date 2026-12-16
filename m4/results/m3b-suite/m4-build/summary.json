@@ -1,0 +1,1693 @@
+{
+ "env": {
+  "date": "2026-12-15T20:17:13-0500",
+  "sw_vers": "ProductName:\t\tmacOS\nProductVersion:\t\t27.2.1\nBuildVersion:\t\t26B131",
+  "cpu": "Apple M2",
+  "memsize": "8589934592",
+  "ncpu": "8",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "clang": "Apple clang version 21.0.0 (clang-2100.5.3.3)",
+  "ld": "@(#)PROGRAM:ld PROJECT:ld-27200",
+  "odin": "<repo>/third_party/odin-release/odin-macos-arm64-nightly+2026-12-01/odin version dev-2026-12-nightly:709b1cf",
+  "odinc_backends": [
+   "cranelift",
+   "native",
+   "native-baseline"
+  ],
+  "hyperfine": "hyperfine 2.0.0",
+  "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=<id>)\t88%; charging; 0:43 remaining present: true",
+  "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded"
+ },
+ "binaries": {
+  "vili": "<repo>/work/m4-bin/vili",
+  "difftest": "<repo>/work/m4-bin/difftest"
+ },
+ "workloads": {
+  "A1": {
+   "snippets": 50,
+   "seed": 3,
+   "lines": 899,
+   "bytes": 22164
+  },
+  "A2": {
+   "snippets": 500,
+   "seed": 3,
+   "lines": 9406,
+   "bytes": 226178
+  },
+  "A3": {
+   "snippets": 5000,
+   "seed": 3,
+   "lines": 91184,
+   "bytes": 2305569
+  }
+ },
+ "frontend": {
+  "A1": {
+   "vili_check": {
+    "wall_median_s": 0.0,
+    "max_rss_median": 5685248,
+    "peak_footprint_median": 3752392
+   },
+   "bytes": 22164.0,
+   "lines": 899.0,
+   "tokens": 9519.0,
+   "exprs": 4564.0,
+   "decls": 166.0,
+   "oir_insts": 7051.0,
+   "oir_funcs": 108.0,
+   "reps": 50.0,
+   "frontend_median_ns": 1453416.5,
+   "frontend_min_ns": 1211396.5,
+   "frontend_instructions_median": 18442799.5,
+   "frontend_alloc_bytes": 2667801.0,
+   "frontend_alloc_calls": 17888.0,
+   "footprint_peak_before": 1360304.0,
+   "footprint_peak_after_cold": 3629524.0,
+   "footprint_peak_end": 4383188.0,
+   "frontend_cv_across_processes": 0.049434892432181916,
+   "phases_ms": {
+    "lex": 0.1449585,
+    "parse": 0.36125,
+    "check": 0.571625,
+    "lower": 0.4549795,
+    "verify": 0.059042,
+    "drop": 0.051854
+   },
+   "phase_alloc_bytes": {
+    "lex": 199476,
+    "parse": 799978,
+    "check": 925630,
+    "lower": 872480,
+    "verify": 69713,
+    "drop": 0
+   },
+   "runs": 10
+  },
+  "A2": {
+   "vili_check": {
+    "wall_median_s": 0.01,
+    "max_rss_median": 17235968,
+    "peak_footprint_median": 15319520
+   },
+   "bytes": 226178,
+   "lines": 9406,
+   "tokens": 94215,
+   "exprs": 45274,
+   "decls": 1471,
+   "oir_insts": 67985,
+   "oir_funcs": 946,
+   "reps": 20,
+   "frontend_median_ns": 11448292,
+   "frontend_min_ns": 11349417,
+   "frontend_instructions_median": 181146238,
+   "frontend_alloc_bytes": 24156478,
+   "frontend_alloc_calls": 171667,
+   "footprint_peak_before": 1573296,
+   "footprint_peak_after_cold": 14762440,
+   "footprint_peak_end": 15499696,
+   "frontend_cv_across_processes": 0.0030635049912110103,
+   "phases_ms": {
+    "lex": 1.058167,
+    "parse": 2.753333,
+    "check": 4.472125,
+    "lower": 3.83475,
+    "verify": 0.402709,
+    "drop": 0.335042
+   },
+   "phase_alloc_bytes": {
+    "lex": 2035584,
+    "parse": 7567031,
+    "check": 7626427,
+    "lower": 8303915,
+    "verify": 659105,
+    "drop": 0
+   },
+   "runs": 5
+  },
+  "A3": {
+   "vili_check": {
+    "wall_median_s": 0.16,
+    "max_rss_median": 131416064,
+    "peak_footprint_median": 129565248
+   },
+   "bytes": 2305569,
+   "lines": 91184,
+   "tokens": 942067,
+   "exprs": 452633,
+   "decls": 14759,
+   "oir_insts": 685923,
+   "oir_funcs": 9807,
+   "reps": 5,
+   "frontend_median_ns": 136181750,
+   "frontend_min_ns": 135438542,
+   "frontend_instructions_median": 1966751310,
+   "frontend_alloc_bytes": 251555331,
+   "frontend_alloc_calls": 1704261,
+   "footprint_peak_before": 3654064,
+   "footprint_peak_after_cold": 125452864,
+   "footprint_peak_end": 162513544,
+   "frontend_cv_across_processes": 0.004080441763659376,
+   "phases_ms": {
+    "lex": 10.532166,
+    "parse": 28.952625,
+    "check": 58.274084,
+    "lower": 43.708208,
+    "verify": 4.719,
+    "drop": 4.008334
+   },
+   "phase_alloc_bytes": {
+    "lex": 20750112,
+    "parse": 78391016,
+    "check": 79312026,
+    "lower": 86797090,
+    "verify": 7055199,
+    "drop": 0
+   },
+   "runs": 5
+  }
+ },
+ "backend": {
+  "A1": {
+   "oir_mix": {
+    "total": 7051,
+    "memory": 2433,
+    "kinds": {
+     "iconst.i": 1063,
+     "local.get": 1019,
+     "slot.addr": 653,
+     "local.set": 621,
+     "load.i": 414,
+     "jump": 318,
+     "ptr.add": 298,
+     "store.i": 278,
+     "data.addr": 221,
+     "add.i": 212,
+     "call": 206,
+     "v": 197,
+     "call.extern": 173,
+     "icmp.": 147,
+     "load.ptr": 145,
+     "br": 144,
+     "check.bounds": 122,
+     "ret": 112,
+     "mul.i": 101,
+     "mem.copy": 92,
+     "and.i": 76,
+     "static.addr": 72,
+     "store.ptr": 67,
+     "lshr.i": 56,
+     "sub.i": 55,
+     "unreachable": 49,
+     "mem.zero": 40,
+     "fconst.f": 22,
+     "check.slice": 19,
+     "global.get": 15,
+     "global.set": 15,
+     "fmul.f": 6,
+     "load.f": 6,
+     "store.f": 6,
+     "fadd.f": 4,
+     "or.i": 4,
+     "xor.i": 1,
+     "call.result": 1,
+     "iconst.ptr": 1
+    }
+   },
+   "native": {
+    "kind": "odin:<repo>/work/m3bbench/A1.odin",
+    "size": 0,
+    "seed": 1,
+    "backend": "native",
+    "modules": 1,
+    "funcs": 108,
+    "blocks": 623,
+    "oir_insts": 7051,
+    "gen_ns": 1684875,
+    "verify_ns": 71459,
+    "first_ns": 1286750,
+    "reps_ns": [
+     425750,
+     339292,
+     324959,
+     322208,
+     319375,
+     323042,
+     318250,
+     327750,
+     315208,
+     317084,
+     318584,
+     316083,
+     322083,
+     322667,
+     323375,
+     321792,
+     322833,
+     322166,
+     322791,
+     322042
+    ],
+    "median_ns": 322208,
+    "min_ns": 315208,
+    "cv": 0.0706,
+    "ns_per_inst": 45.7,
+    "instructions_median": 5556075,
+    "instructions_per_inst": 788.0,
+    "codegen_ns": 246236,
+    "object_ns": 72790,
+    "translate_ns": 0,
+    "setup_ns": 0,
+    "alloc_bytes": 555921,
+    "alloc_calls": 900,
+    "footprint_peak_before": 3522992,
+    "footprint_peak_after": 3768752,
+    "obj_bytes": 49856,
+    "text_bytes": 30584,
+    "process": {
+     "wall_s": 0.01,
+     "user_s": 0.01,
+     "sys_s": 0.0,
+     "max_rss_bytes": 6635520,
+     "peak_footprint_bytes": 4211120,
+     "instructions_retired": 159912995,
+     "cycles_elapsed": 38492342
+    },
+    "retry": {
+     "attempt_cvs": [
+      0.0706,
+      0.1043,
+      0.0988
+     ],
+     "pooled_median_ns": 562104.5,
+     "pooled_cv": 0.276599234793392
+    }
+   },
+   "native-baseline": {
+    "kind": "odin:<repo>/work/m3bbench/A1.odin",
+    "size": 0,
+    "seed": 1,
+    "backend": "native-baseline",
+    "modules": 1,
+    "funcs": 108,
+    "blocks": 623,
+    "oir_insts": 7051,
+    "gen_ns": 3558875,
+    "verify_ns": 155458,
+    "first_ns": 1188833,
+    "reps_ns": [
+     1125833,
+     983000,
+     888125,
+     808291,
+     827166,
+     818375,
+     804709,
+     824209,
+     805875,
+     813667,
+     773167,
+     826417,
+     772583,
+     730333,
+     727333,
+     722917,
+     716834,
+     716125,
+     713625,
+     723792
+    ],
+    "median_ns": 805875,
+    "min_ns": 713625,
+    "cv": 0.1222,
+    "ns_per_inst": 114.29,
+    "instructions_median": 7794080,
+    "instructions_per_inst": 1105.4,
+    "codegen_ns": 639255,
+    "object_ns": 158084,
+    "translate_ns": 0,
+    "setup_ns": 0,
+    "alloc_bytes": 866709,
+    "alloc_calls": 844,
+    "footprint_peak_before": 3670448,
+    "footprint_peak_after": 3948976,
+    "obj_bytes": 100288,
+    "text_bytes": 81016,
+    "process": {
+     "wall_s": 0.03,
+     "user_s": 0.02,
+     "sys_s": 0.0,
+     "max_rss_bytes": 6733824,
+     "peak_footprint_bytes": 4309424,
+     "instructions_retired": 205890853,
+     "cycles_elapsed": 48517909
+    },
+    "retry": {
+     "attempt_cvs": [
+      0.1222,
+      0.0964,
+      0.1114
+     ],
+     "pooled_median_ns": 804812.5,
+     "pooled_cv": 0.11556560531043392
+    }
+   },
+   "cranelift": {
+    "kind": "odin:<repo>/work/m3bbench/A1.odin",
+    "size": 0,
+    "seed": 1,
+    "backend": "cranelift",
+    "modules": 1,
+    "funcs": 108,
+    "blocks": 623,
+    "oir_insts": 7051,
+    "gen_ns": 4022208,
+    "verify_ns": 177792,
+    "first_ns": 19457084,
+    "reps_ns": [
+     10624208,
+     9381708,
+     8688958,
+     8209708,
+     7773709,
+     7855291,
+     7359416,
+     7176208,
+     7106917,
+     7159416,
+     7031625,
+     7119375,
+     7050000,
+     7219167,
+     7061458,
+     7112792,
+     7079917,
+     7097125,
+     7369500,
+     7275458
+    ],
+    "median_ns": 7219167,
+    "min_ns": 7031625,
+    "cv": 0.1201,
+    "ns_per_inst": 1023.85,
+    "instructions_median": 98217535,
+    "instructions_per_inst": 13929.6,
+    "codegen_ns": 6318955,
+    "object_ns": 54125,
+    "translate_ns": 786422,
+    "setup_ns": 60708,
+    "alloc_bytes": 7811021,
+    "alloc_calls": 23979,
+    "footprint_peak_before": 3506608,
+    "footprint_peak_after": 5079472,
+    "obj_bytes": 55992,
+    "text_bytes": 39732,
+    "process": {
+     "wall_s": 0.18,
+     "user_s": 0.17,
+     "sys_s": 0.0,
+     "max_rss_bytes": 8880128,
+     "peak_footprint_bytes": 5177776,
+     "instructions_retired": 2112285952,
+     "cycles_elapsed": 543094038
+    },
+    "retry": {
+     "attempt_cvs": [
+      0.1201,
+      0.1264,
+      0.1378
+     ],
+     "pooled_median_ns": 7215104.5,
+     "pooled_cv": 0.1286761652982749
+    }
+   },
+   "none": {
+    "kind": "odin:<repo>/work/m3bbench/A1.odin",
+    "size": 0,
+    "seed": 1,
+    "backend": "none",
+    "modules": 1,
+    "funcs": 108,
+    "blocks": 623,
+    "oir_insts": 7051,
+    "gen_ns": 3810875,
+    "verify_ns": 150875,
+    "first_ns": 542,
+    "reps_ns": [
+     83
+    ],
+    "median_ns": 83,
+    "min_ns": 83,
+    "cv": 0.0,
+    "ns_per_inst": 0.01,
+    "instructions_median": 6372,
+    "instructions_per_inst": 0.9,
+    "codegen_ns": 0,
+    "object_ns": 0,
+    "translate_ns": 0,
+    "setup_ns": 0,
+    "alloc_bytes": 96,
+    "alloc_calls": 1,
+    "footprint_peak_before": 3719600,
+    "footprint_peak_after": 3719600,
+    "obj_bytes": 0,
+    "text_bytes": 0,
+    "process": {
+     "wall_s": 0.01,
+     "user_s": 0.0,
+     "sys_s": 0.0,
+     "max_rss_bytes": 5947392,
+     "peak_footprint_bytes": 3719600,
+     "instructions_retired": 41215217,
+     "cycles_elapsed": 14671128
+    }
+   }
+  },
+  "A2": {
+   "oir_mix": {
+    "total": 67985,
+    "memory": 22661,
+    "kinds": {
+     "iconst.i": 10224,
+     "local.get": 10212,
+     "local.set": 6459,
+     "slot.addr": 6279,
+     "load.i": 3717,
+     "ptr.add": 2916,
+     "jump": 2911,
+     "store.i": 2635,
+     "data.addr": 2313,
+     "call": 2068,
+     "v": 2028,
+     "call.extern": 1954,
+     "add.i": 1924,
+     "br": 1354,
+     "icmp.": 1252,
+     "load.ptr": 1138,
+     "check.bounds": 1032,
+     "ret": 1028,
+     "mem.copy": 934,
+     "mul.i": 930,
+     "and.i": 760,
+     "lshr.i": 560,
+     "store.ptr": 522,
+     "static.addr": 513,
+     "sub.i": 448,
+     "mem.zero": 437,
+     "unreachable": 384,
+     "global.get": 255,
+     "global.set": 255,
+     "check.slice": 163,
+     "fconst.f": 149,
+     "fadd.f": 56,
+     "or.i": 40,
+     "call.result": 33,
+     "fmul.f": 31,
+     "load.f": 31,
+     "store.f": 31,
+     "xor.i": 8,
+     "iconst.ptr": 1
+    }
+   },
+   "native": {
+    "kind": "odin:<repo>/work/m3bbench/A2.odin",
+    "size": 0,
+    "seed": 1,
+    "backend": "native",
+    "modules": 1,
+    "funcs": 946,
+    "blocks": 5677,
+    "oir_insts": 67985,
+    "gen_ns": 12810833,
+    "verify_ns": 441458,
+    "first_ns": 3253958,
+    "reps_ns": [
+     3203875,
+     3171750,
+     3094958,
+     3077250,
+     3062959,
+     3052208,
+     3056875,
+     3081708,
+     3044542,
+     3020791
+    ],
+    "median_ns": 3077250,
+    "min_ns": 3020791,
+    "cv": 0.0177,
+    "ns_per_inst": 45.26,
+    "instructions_median": 52190738,
+    "instructions_per_inst": 767.7,
+    "codegen_ns": 2398179,
+    "object_ns": 653004,
+    "translate_ns": 0,
+    "setup_ns": 0,
+    "alloc_bytes": 4832035,
+    "alloc_calls": 6257,
+    "footprint_peak_before": 14778776,
+    "footprint_peak_after": 15155608,
+    "obj_bytes": 476376,
+    "text_bytes": 299936,
+    "process": {
+     "wall_s": 0.05,
+     "user_s": 0.04,
+     "sys_s": 0.0,
+     "max_rss_bytes": 17825792,
+     "peak_footprint_bytes": 15384984,
+     "instructions_retired": 788853642,
+     "cycles_elapsed": 173434827
+    }
+   },
+   "native-baseline": {
+    "kind": "odin:<repo>/work/m3bbench/A2.odin",
+    "size": 0,
+    "seed": 1,
+    "backend": "native-baseline",
+    "modules": 1,
+    "funcs": 946,
+    "blocks": 5677,
+    "oir_insts": 67985,
+    "gen_ns": 23453875,
+    "verify_ns": 651250,
+    "first_ns": 6463708,
+    "reps_ns": [
+     5956792,
+     5703625,
+     5308875,
+     5114042,
+     4862708,
+     4752833,
+     4630458,
+     4549291,
+     4451334,
+     4372250
+    ],
+    "median_ns": 4862708,
+    "min_ns": 4372250,
+    "cv": 0.1031,
+    "ns_per_inst": 71.53,
+    "instructions_median": 73105854,
+    "instructions_per_inst": 1075.3,
+    "codegen_ns": 3977285,
+    "object_ns": 855180,
+    "translate_ns": 0,
+    "setup_ns": 0,
+    "alloc_bytes": 6813679,
+    "alloc_calls": 5664,
+    "footprint_peak_before": 14631344,
+    "footprint_peak_after": 15172016,
+    "obj_bytes": 957856,
+    "text_bytes": 781412,
+    "process": {
+     "wall_s": 0.09,
+     "user_s": 0.08,
+     "sys_s": 0.0,
+     "max_rss_bytes": 17793024,
+     "peak_footprint_bytes": 15368624,
+     "instructions_retired": 1019864479,
+     "cycles_elapsed": 221998851
+    },
+    "retry": {
+     "attempt_cvs": [
+      0.1031,
+      0.1,
+      0.1005
+     ],
+     "pooled_median_ns": 4836874.5,
+     "pooled_cv": 0.10126238057211497
+    }
+   },
+   "cranelift": {
+    "kind": "odin:<repo>/work/m3bbench/A2.odin",
+    "size": 0,
+    "seed": 1,
+    "backend": "cranelift",
+    "modules": 1,
+    "funcs": 946,
+    "blocks": 5677,
+    "oir_insts": 67985,
+    "gen_ns": 23622250,
+    "verify_ns": 688542,
+    "first_ns": 84071625,
+    "reps_ns": [
+     75106875,
+     72478208,
+     73574625,
+     72017041,
+     71253958,
+     71353792,
+     71752792,
+     72032625,
+     71862916,
+     72045917
+    ],
+    "median_ns": 72032625,
+    "min_ns": 71253958,
+    "cv": 0.0153,
+    "ns_per_inst": 1059.54,
+    "instructions_median": 986580697,
+    "instructions_per_inst": 14511.7,
+    "codegen_ns": 63148248,
+    "object_ns": 455292,
+    "translate_ns": 8121416,
+    "setup_ns": 424375,
+    "alloc_bytes": 74077254,
+    "alloc_calls": 230366,
+    "footprint_peak_before": 14614960,
+    "footprint_peak_after": 17416648,
+    "obj_bytes": 558288,
+    "text_bytes": 404136,
+    "process": {
+     "wall_s": 0.84,
+     "user_s": 0.82,
+     "sys_s": 0.01,
+     "max_rss_bytes": 21135360,
+     "peak_footprint_bytes": 17449416,
+     "instructions_retired": 11074071947,
+     "cycles_elapsed": 2788746819
+    }
+   },
+   "none": {
+    "kind": "odin:<repo>/work/m3bbench/A2.odin",
+    "size": 0,
+    "seed": 1,
+    "backend": "none",
+    "modules": 1,
+    "funcs": 946,
+    "blocks": 5677,
+    "oir_insts": 67985,
+    "gen_ns": 23698500,
+    "verify_ns": 757125,
+    "first_ns": 416,
+    "reps_ns": [
+     42
+    ],
+    "median_ns": 42,
+    "min_ns": 42,
+    "cv": 0.0,
+    "ns_per_inst": 0.0,
+    "instructions_median": 6661,
+    "instructions_per_inst": 0.1,
+    "codegen_ns": 0,
+    "object_ns": 0,
+    "translate_ns": 0,
+    "setup_ns": 0,
+    "alloc_bytes": 96,
+    "alloc_calls": 1,
+    "footprint_peak_before": 14827952,
+    "footprint_peak_after": 14827952,
+    "obj_bytes": 0,
+    "text_bytes": 0,
+    "process": {
+     "wall_s": 0.03,
+     "user_s": 0.02,
+     "sys_s": 0.0,
+     "max_rss_bytes": 17055744,
+     "peak_footprint_bytes": 14827952,
+     "instructions_retired": 213817204,
+     "cycles_elapsed": 56125559
+    }
+   }
+  },
+  "A3": {
+   "oir_mix": {
+    "total": 685923,
+    "memory": 224534,
+    "kinds": {
+     "local.get": 105834,
+     "iconst.i": 102829,
+     "local.set": 66608,
+     "slot.addr": 62687,
+     "load.i": 37388,
+     "ptr.add": 29457,
+     "jump": 29155,
+     "store.i": 27465,
+     "data.addr": 22131,
+     "v": 20415,
+     "call": 20219,
+     "add.i": 19523,
+     "call.extern": 19029,
+     "br": 13583,
+     "icmp.": 12299,
+     "ret": 10716,
+     "load.ptr": 10626,
+     "check.bounds": 9703,
+     "mul.i": 9252,
+     "mem.copy": 8848,
+     "and.i": 8607,
+     "lshr.i": 6342,
+     "sub.i": 5088,
+     "store.ptr": 4942,
+     "mem.zero": 4490,
+     "static.addr": 4131,
+     "unreachable": 3694,
+     "global.get": 2315,
+     "global.set": 2315,
+     "check.slice": 1840,
+     "fconst.f": 1705,
+     "fadd.f": 466,
+     "or.i": 453,
+     "fmul.f": 413,
+     "load.f": 413,
+     "store.f": 413,
+     "call.result": 407,
+     "xor.i": 121,
+     "iconst.ptr": 1
+    }
+   },
+   "native": {
+    "kind": "odin:<repo>/work/m3bbench/A3.odin",
+    "size": 0,
+    "seed": 1,
+    "backend": "native",
+    "modules": 1,
+    "funcs": 9807,
+    "blocks": 57148,
+    "oir_insts": 685923,
+    "gen_ns": 141426250,
+    "verify_ns": 5192708,
+    "first_ns": 32361500,
+    "reps_ns": [
+     31830334,
+     31313542,
+     31816375,
+     32007250,
+     34076041
+    ],
+    "median_ns": 31830334,
+    "min_ns": 31313542,
+    "cv": 0.0299,
+    "ns_per_inst": 46.41,
+    "instructions_median": 526201473,
+    "instructions_per_inst": 767.1,
+    "codegen_ns": 24424830,
+    "object_ns": 7251459,
+    "translate_ns": 0,
+    "setup_ns": 0,
+    "alloc_bytes": 42830589,
+    "alloc_calls": 58036,
+    "footprint_peak_before": 125338152,
+    "footprint_peak_after": 129352232,
+    "obj_bytes": 4735376,
+    "text_bytes": 3019968,
+    "process": {
+     "wall_s": 0.34,
+     "user_s": 0.33,
+     "sys_s": 0.01,
+     "max_rss_bytes": 147079168,
+     "peak_footprint_bytes": 144785984,
+     "instructions_retired": 5268121355,
+     "cycles_elapsed": 1204662952
+    }
+   },
+   "native-baseline": {
+    "kind": "odin:<repo>/work/m3bbench/A3.odin",
+    "size": 0,
+    "seed": 1,
+    "backend": "native-baseline",
+    "modules": 1,
+    "funcs": 9807,
+    "blocks": 57148,
+    "oir_insts": 685923,
+    "gen_ns": 162388500,
+    "verify_ns": 5090041,
+    "first_ns": 45570250,
+    "reps_ns": [
+     47826666,
+     46240500,
+     46127291,
+     46319834,
+     46630667
+    ],
+    "median_ns": 46319834,
+    "min_ns": 46127291,
+    "cv": 0.0133,
+    "ns_per_inst": 67.53,
+    "instructions_median": 743222378,
+    "instructions_per_inst": 1083.5,
+    "codegen_ns": 36476395,
+    "object_ns": 9624026,
+    "translate_ns": 0,
+    "setup_ns": 0,
+    "alloc_bytes": 59823061,
+    "alloc_calls": 52148,
+    "footprint_peak_before": 125387304,
+    "footprint_peak_after": 131744296,
+    "obj_bytes": 9596120,
+    "text_bytes": 7880708,
+    "process": {
+     "wall_s": 0.46,
+     "user_s": 0.43,
+     "sys_s": 0.03,
+     "max_rss_bytes": 192102400,
+     "peak_footprint_bytes": 189842032,
+     "instructions_retired": 6585615431,
+     "cycles_elapsed": 1512139755
+    }
+   },
+   "cranelift": {
+    "kind": "odin:<repo>/work/m3bbench/A3.odin",
+    "size": 0,
+    "seed": 1,
+    "backend": "cranelift",
+    "modules": 1,
+    "funcs": 9807,
+    "blocks": 57148,
+    "oir_insts": 685923,
+    "gen_ns": 161930333,
+    "verify_ns": 4969042,
+    "first_ns": 725666709,
+    "reps_ns": [
+     727247417,
+     725084459,
+     729741167,
+     729511500,
+     731164875
+    ],
+    "median_ns": 729511500,
+    "min_ns": 725084459,
+    "cv": 0.0029,
+    "ns_per_inst": 1063.55,
+    "instructions_median": 9857486959,
+    "instructions_per_inst": 14371.1,
+    "codegen_ns": 637513614,
+    "object_ns": 5189250,
+    "translate_ns": 82020310,
+    "setup_ns": 4415417,
+    "alloc_bytes": 739624604,
+    "alloc_calls": 2292329,
+    "footprint_peak_before": 125551144,
+    "footprint_peak_after": 137986624,
+    "obj_bytes": 5497192,
+    "text_bytes": 4021916,
+    "process": {
+     "wall_s": 4.55,
+     "user_s": 4.49,
+     "sys_s": 0.05,
+     "max_rss_bytes": 141508608,
+     "peak_footprint_bytes": 137986624,
+     "instructions_retired": 61323582442,
+     "cycles_elapsed": 15498254066
+    }
+   },
+   "none": {
+    "kind": "odin:<repo>/work/m3bbench/A3.odin",
+    "size": 0,
+    "seed": 1,
+    "backend": "none",
+    "modules": 1,
+    "funcs": 9807,
+    "blocks": 57148,
+    "oir_insts": 685923,
+    "gen_ns": 161524041,
+    "verify_ns": 4930000,
+    "first_ns": 541,
+    "reps_ns": [
+     41
+    ],
+    "median_ns": 41,
+    "min_ns": 41,
+    "cv": 0.0,
+    "ns_per_inst": 0.0,
+    "instructions_median": 6063,
+    "instructions_per_inst": 0.0,
+    "codegen_ns": 0,
+    "object_ns": 0,
+    "translate_ns": 0,
+    "setup_ns": 0,
+    "alloc_bytes": 96,
+    "alloc_calls": 1,
+    "footprint_peak_before": 125305384,
+    "footprint_peak_after": 125305384,
+    "obj_bytes": 0,
+    "text_bytes": 0,
+    "process": {
+     "wall_s": 0.18,
+     "user_s": 0.16,
+     "sys_s": 0.01,
+     "max_rss_bytes": 127418368,
+     "peak_footprint_bytes": 125305384,
+     "instructions_retired": 2109890825,
+     "cycles_elapsed": 531107466
+    }
+   }
+  }
+ },
+ "e2e": {
+  "A1": {
+   "build": {
+    "official -o:none": {
+     "attempt_cvs": [
+      0.018124289504681385
+     ],
+     "median_s": 0.1021817495,
+     "min_s": 0.099239959,
+     "cv": 0.018124289504681385,
+     "peak_rss_median_bytes": 164757504.0,
+     "instructions_median": 1170453925.0
+    },
+    "official -o:minimal": {
+     "attempt_cvs": [
+      0.012322986266248578
+     ],
+     "median_s": 0.10089339600000001,
+     "min_s": 0.099145458,
+     "cv": 0.012322986266248578,
+     "peak_rss_median_bytes": 165912576.0,
+     "instructions_median": 1103132884.0
+    },
+    "vili native": {
+     "attempt_cvs": [
+      0.011559340812920373
+     ],
+     "median_s": 0.03492025,
+     "min_s": 0.034168666,
+     "cv": 0.011559340812920373,
+     "peak_rss_median_bytes": 42008576.0,
+     "instructions_median": 46870512.5
+    },
+    "vili native-baseline": {
+     "attempt_cvs": [
+      0.007449733613085131
+     ],
+     "median_s": 0.0349401875,
+     "min_s": 0.0344855,
+     "cv": 0.007449733613085131,
+     "peak_rss_median_bytes": 42237952.0,
+     "instructions_median": 49180845.0
+    },
+    "vili cranelift": {
+     "attempt_cvs": [
+      0.007365881278889325
+     ],
+     "median_s": 0.0423121875,
+     "min_s": 0.041679625000000005,
+     "cv": 0.007365881278889325,
+     "peak_rss_median_bytes": 42106880.0,
+     "instructions_median": 140726957.0
+    }
+   },
+   "vili_phases_ms": {
+    "native": {
+     "startup": 3.407625,
+     "parse": 0.530959,
+     "check": 0.689583,
+     "lower": 0.496209,
+     "verify": 0.074083,
+     "codegen": 0.542333,
+     "write_object": 0.1105,
+     "link": 30.147416,
+     "peak_rss_bytes": 6176768
+    },
+    "native-baseline": {
+     "startup": 3.401041,
+     "parse": 0.530125,
+     "check": 0.670583,
+     "lower": 0.492583,
+     "verify": 0.072375,
+     "codegen": 0.64575,
+     "write_object": 0.117958,
+     "link": 29.736542,
+     "peak_rss_bytes": 6193152
+    },
+    "cranelift": {
+     "startup": 3.40025,
+     "parse": 0.527917,
+     "check": 0.6945,
+     "lower": 0.4915,
+     "verify": 0.072667,
+     "codegen": 7.86375,
+     "write_object": 0.122292,
+     "link": 30.146416,
+     "peak_rss_bytes": 8634368
+    }
+   },
+   "sizes": {
+    "official -o:none": {
+     "exe_bytes": 131504,
+     "text_bytes": 60340
+    },
+    "official -o:minimal": {
+     "exe_bytes": 114960,
+     "text_bytes": 44328
+    },
+    "vili native": {
+     "exe_bytes": 88472,
+     "text_bytes": 30584
+    },
+    "vili native-baseline": {
+     "exe_bytes": 138032,
+     "text_bytes": 81016
+    },
+    "vili cranelift": {
+     "exe_bytes": 88496,
+     "text_bytes": 39732
+    }
+   }
+  },
+  "A2": {
+   "build": {
+    "official -o:none": {
+     "attempt_cvs": [
+      0.03174889713405741
+     ],
+     "median_s": 0.28281156250000006,
+     "min_s": 0.27971975000000004,
+     "cv": 0.03174889713405741,
+     "peak_rss_median_bytes": 199917568.0,
+     "instructions_median": 3451173668.0
+    },
+    "official -o:minimal": {
+     "attempt_cvs": [
+      0.010539269897702042
+     ],
+     "median_s": 0.25726285400000004,
+     "min_s": 0.254357125,
+     "cv": 0.010539269897702042,
+     "peak_rss_median_bytes": 202547200.0,
+     "instructions_median": 3064772547.5
+    },
+    "vili native": {
+     "attempt_cvs": [
+      0.2680447540662811,
+      0.009891240206846983,
+      0.004925443189073195
+     ],
+     "median_s": 0.05079581250000001,
+     "min_s": 0.050067709,
+     "cv": 0.1709486899555741,
+     "peak_rss_median_bytes": 43204608.0,
+     "instructions_median": 267688133.0
+    },
+    "vili native-baseline": {
+     "attempt_cvs": [
+      0.008545202547062257
+     ],
+     "median_s": 0.052136479,
+     "min_s": 0.051573042000000006,
+     "cv": 0.008545202547062257,
+     "peak_rss_median_bytes": 43655168.0,
+     "instructions_median": 288941199.0
+    },
+    "vili cranelift": {
+     "attempt_cvs": [
+      0.012230078334018304
+     ],
+     "median_s": 0.12135872850000001,
+     "min_s": 0.120595167,
+     "cv": 0.012230078334018304,
+     "peak_rss_median_bytes": 43098112.0,
+     "instructions_median": 1202714296.0
+    }
+   },
+   "vili_phases_ms": {
+    "native": {
+     "startup": 3.501625,
+     "parse": 3.570958,
+     "check": 5.0965,
+     "lower": 4.423041,
+     "verify": 0.465917,
+     "codegen": 3.7575,
+     "write_object": 0.193375,
+     "link": 30.97975,
+     "peak_rss_bytes": 18104320
+    },
+    "native-baseline": {
+     "startup": 3.576583,
+     "parse": 3.545583,
+     "check": 5.140333,
+     "lower": 4.353292,
+     "verify": 0.4755,
+     "codegen": 4.900667,
+     "write_object": 0.239625,
+     "link": 31.20075,
+     "peak_rss_bytes": 18382848
+    },
+    "cranelift": {
+     "startup": 3.387958,
+     "parse": 3.567916,
+     "check": 5.073917,
+     "lower": 4.395042,
+     "verify": 0.459875,
+     "codegen": 73.469334,
+     "write_object": 0.22425,
+     "link": 30.391208,
+     "peak_rss_bytes": 21331968
+    }
+   },
+   "sizes": {
+    "official -o:none": {
+     "exe_bytes": 460656,
+     "text_bytes": 312300
+    },
+    "official -o:minimal": {
+     "exe_bytes": 377984,
+     "text_bytes": 232644
+    },
+    "vili native": {
+     "exe_bytes": 394488,
+     "text_bytes": 299936
+    },
+    "vili native-baseline": {
+     "exe_bytes": 889968,
+     "text_bytes": 781412
+    },
+    "vili cranelift": {
+     "exe_bytes": 510048,
+     "text_bytes": 404136
+    }
+   }
+  },
+  "A3": {
+   "build": {
+    "official -o:none": {
+     "attempt_cvs": [
+      0.0038602636111028077
+     ],
+     "median_s": 2.140091792,
+     "min_s": 2.1348,
+     "cv": 0.0038602636111028077,
+     "peak_rss_median_bytes": 568082432.0,
+     "instructions_median": 26461031880.0
+    },
+    "official -o:minimal": {
+     "attempt_cvs": [
+      0.0010893928438660257
+     ],
+     "median_s": 1.855132125,
+     "min_s": 1.853205709,
+     "cv": 0.0010893928438660257,
+     "peak_rss_median_bytes": 577175552.0,
+     "instructions_median": 22598349092.0
+    },
+    "vili native": {
+     "attempt_cvs": [
+      0.008635612481323298
+     ],
+     "median_s": 0.230792709,
+     "min_s": 0.23063,
+     "cv": 0.008635612481323298,
+     "peak_rss_median_bytes": 136134656.0,
+     "instructions_median": 2649446883.0
+    },
+    "vili native-baseline": {
+     "attempt_cvs": [
+      0.007113080634876512
+     ],
+     "median_s": 0.24665583300000002,
+     "min_s": 0.2466335,
+     "cv": 0.007113080634876512,
+     "peak_rss_median_bytes": 138215424.0,
+     "instructions_median": 2862641474.0
+    },
+    "vili cranelift": {
+     "attempt_cvs": [
+      0.004540129372162357
+     ],
+     "median_s": 0.9264850840000001,
+     "min_s": 0.9248897920000001,
+     "cv": 0.004540129372162357,
+     "peak_rss_median_bytes": 144916480.0,
+     "instructions_median": 11970031280.0
+    }
+   },
+   "vili_phases_ms": {
+    "native": {
+     "startup": 3.405041,
+     "parse": 34.1965,
+     "check": 61.814667,
+     "lower": 46.82075,
+     "verify": 5.026416,
+     "codegen": 36.247625,
+     "write_object": 0.779792,
+     "link": 38.538708,
+     "peak_rss_bytes": 135774208
+    },
+    "native-baseline": {
+     "startup": 3.449625,
+     "parse": 34.108459,
+     "check": 61.736042,
+     "lower": 46.612959,
+     "verify": 5.2025,
+     "codegen": 48.713541,
+     "write_object": 1.738541,
+     "link": 41.481042,
+     "peak_rss_bytes": 138199040
+    },
+    "cranelift": {
+     "startup": 3.408666,
+     "parse": 34.1695,
+     "check": 61.821084,
+     "lower": 46.695833,
+     "verify": 5.152125,
+     "codegen": 732.839167,
+     "write_object": 0.863459,
+     "link": 38.166041,
+     "peak_rss_bytes": 144687104
+    }
+   },
+   "sizes": {
+    "official -o:none": {
+     "exe_bytes": 3923168,
+     "text_bytes": 2846492
+    },
+    "official -o:minimal": {
+     "exe_bytes": 3176912,
+     "text_bytes": 2118136
+    },
+    "vili native": {
+     "exe_bytes": 3638744,
+     "text_bytes": 3019968
+    },
+    "vili native-baseline": {
+     "exe_bytes": 8511024,
+     "text_bytes": 7880708
+    },
+    "vili cranelift": {
+     "exe_bytes": 4629152,
+     "text_bytes": 4021916
+    }
+   }
+  }
+ },
+ "runtime": {
+  "RA1_matmul": {
+   "bench_n": 12000,
+   "output": "1646436.281250",
+   "sizes": {
+    "official -o:none": {
+     "exe_bytes": 92504,
+     "text_bytes": 32252
+    },
+    "official -o:minimal": {
+     "exe_bytes": 75960,
+     "text_bytes": 22944
+    },
+    "vili native": {
+     "exe_bytes": 33680,
+     "text_bytes": 1180
+    },
+    "vili native-baseline": {
+     "exe_bytes": 33688,
+     "text_bytes": 2976
+    },
+    "vili cranelift": {
+     "exe_bytes": 33720,
+     "text_bytes": 1304
+    }
+   },
+   "run": {
+    "official -o:none": {
+     "attempt_cvs": [
+      0.005681184424540978
+     ],
+     "median_s": 0.4201056875,
+     "min_s": 0.416634834,
+     "cv": 0.005681184424540978,
+     "peak_rss_median_bytes": 1736704.0,
+     "instructions_median": 5376228650.0
+    },
+    "official -o:minimal": {
+     "attempt_cvs": [
+      0.008554714756100288
+     ],
+     "median_s": 0.6835616250000001,
+     "min_s": 0.671401083,
+     "cv": 0.008554714756100288,
+     "peak_rss_median_bytes": 1720320.0,
+     "instructions_median": 5414034787.0
+    },
+    "vili native": {
+     "attempt_cvs": [
+      0.014256748356621983
+     ],
+     "median_s": 0.171222938,
+     "min_s": 0.17030329100000002,
+     "cv": 0.014256748356621983,
+     "peak_rss_median_bytes": 1687552.0,
+     "instructions_median": 4318390380.5
+    },
+    "vili native-baseline": {
+     "attempt_cvs": [
+      0.0017085987941847743
+     ],
+     "median_s": 1.7880040620000002,
+     "min_s": 1.786467208,
+     "cv": 0.0017085987941847743,
+     "peak_rss_median_bytes": 1671168.0,
+     "instructions_median": 17558480494.0
+    },
+    "vili cranelift": {
+     "attempt_cvs": [
+      0.0025759966873501326
+     ],
+     "median_s": 0.16077564600000002,
+     "min_s": 0.160092959,
+     "cv": 0.0025759966873501326,
+     "peak_rss_median_bytes": 1687552.0,
+     "instructions_median": 4122574333.5
+    }
+   }
+  },
+  "RA2_particles": {
+   "bench_n": 15000,
+   "output": "6825000 1995.563",
+   "sizes": {
+    "official -o:none": {
+     "exe_bytes": 92536,
+     "text_bytes": 32744
+    },
+    "official -o:minimal": {
+     "exe_bytes": 76000,
+     "text_bytes": 22748
+    },
+    "vili native": {
+     "exe_bytes": 33704,
+     "text_bytes": 1748
+    },
+    "vili native-baseline": {
+     "exe_bytes": 33712,
+     "text_bytes": 4928
+    },
+    "vili cranelift": {
+     "exe_bytes": 33752,
+     "text_bytes": 1752
+    }
+   },
+   "run": {
+    "official -o:none": {
+     "attempt_cvs": [
+      0.011916624472908139
+     ],
+     "median_s": 0.280714104,
+     "min_s": 0.279808375,
+     "cv": 0.011916624472908139,
+     "peak_rss_median_bytes": 1720320.0,
+     "instructions_median": 1851811135.5
+    },
+    "official -o:minimal": {
+     "attempt_cvs": [
+      0.011392204042947437
+     ],
+     "median_s": 0.070847896,
+     "min_s": 0.06826570800000001,
+     "cv": 0.011392204042947437,
+     "peak_rss_median_bytes": 1703936.0,
+     "instructions_median": 815213689.0
+    },
+    "vili native": {
+     "attempt_cvs": [
+      0.0022001593744311043
+     ],
+     "median_s": 0.19939206250000002,
+     "min_s": 0.198533375,
+     "cv": 0.0022001593744311043,
+     "peak_rss_median_bytes": 1687552.0,
+     "instructions_median": 1591830546.0
+    },
+    "vili native-baseline": {
+     "attempt_cvs": [
+      0.0006412621748766828
+     ],
+     "median_s": 0.9341954795,
+     "min_s": 0.933338416,
+     "cv": 0.0006412621748766828,
+     "peak_rss_median_bytes": 1671168.0,
+     "instructions_median": 5582147430.5
+    },
+    "vili cranelift": {
+     "attempt_cvs": [
+      0.006375523878223017
+     ],
+     "median_s": 0.1443514585,
+     "min_s": 0.143567458,
+     "cv": 0.006375523878223017,
+     "peak_rss_median_bytes": 1671168.0,
+     "instructions_median": 1424347027.5
+    }
+   }
+  },
+  "RA3_strings": {
+   "bench_n": 250000,
+   "output": "2818688 2500000 4000000",
+   "sizes": {
+    "official -o:none": {
+     "exe_bytes": 92760,
+     "text_bytes": 33180
+    },
+    "official -o:minimal": {
+     "exe_bytes": 76240,
+     "text_bytes": 24324
+    },
+    "vili native": {
+     "exe_bytes": 33936,
+     "text_bytes": 1632
+    },
+    "vili native-baseline": {
+     "exe_bytes": 33944,
+     "text_bytes": 4372
+    },
+    "vili cranelift": {
+     "exe_bytes": 33944,
+     "text_bytes": 1428
+    }
+   },
+   "run": {
+    "official -o:none": {
+     "attempt_cvs": [
+      0.0015968787183312232
+     ],
+     "median_s": 0.5002400835,
+     "min_s": 0.499492125,
+     "cv": 0.0015968787183312232,
+     "peak_rss_median_bytes": 1720320.0,
+     "instructions_median": 5929139106.0
+    },
+    "official -o:minimal": {
+     "attempt_cvs": [
+      0.006348888893307462
+     ],
+     "median_s": 0.2678019585,
+     "min_s": 0.267147584,
+     "cv": 0.006348888893307462,
+     "peak_rss_median_bytes": 1720320.0,
+     "instructions_median": 3885027827.0
+    },
+    "vili native": {
+     "attempt_cvs": [
+      0.002542144202971085
+     ],
+     "median_s": 0.15719266650000002,
+     "min_s": 0.156477625,
+     "cv": 0.002542144202971085,
+     "peak_rss_median_bytes": 1671168.0,
+     "instructions_median": 3360274285.5
+    },
+    "vili native-baseline": {
+     "attempt_cvs": [
+      0.0134400419738988
+     ],
+     "median_s": 1.135931375,
+     "min_s": 1.13517425,
+     "cv": 0.0134400419738988,
+     "peak_rss_median_bytes": 1671168.0,
+     "instructions_median": 10112911841.5
+    },
+    "vili cranelift": {
+     "attempt_cvs": [
+      0.0024463903045125177
+     ],
+     "median_s": 0.12356866650000001,
+     "min_s": 0.12306491700000001,
+     "cv": 0.0024463903045125177,
+     "peak_rss_median_bytes": 1687552.0,
+     "instructions_median": 2738691605.5
+    }
+   }
+  },
+  "RA4_sort": {
+   "bench_n": 3000,
+   "output": "48994186 49536410",
+   "sizes": {
+    "official -o:none": {
+     "exe_bytes": 92632,
+     "text_bytes": 32788
+    },
+    "official -o:minimal": {
+     "exe_bytes": 76056,
+     "text_bytes": 23828
+    },
+    "vili native": {
+     "exe_bytes": 33744,
+     "text_bytes": 1792
+    },
+    "vili native-baseline": {
+     "exe_bytes": 33752,
+     "text_bytes": 4636
+    },
+    "vili cranelift": {
+     "exe_bytes": 33792,
+     "text_bytes": 1720
+    }
+   },
+   "run": {
+    "official -o:none": {
+     "attempt_cvs": [
+      0.0024414641131185687
+     ],
+     "median_s": 0.3119913955,
+     "min_s": 0.311561666,
+     "cv": 0.0024414641131185687,
+     "peak_rss_median_bytes": 1736704.0,
+     "instructions_median": 4835137652.0
+    },
+    "official -o:minimal": {
+     "attempt_cvs": [
+      0.01001514191146875
+     ],
+     "median_s": 0.2991379795,
+     "min_s": 0.298380625,
+     "cv": 0.01001514191146875,
+     "peak_rss_median_bytes": 1720320.0,
+     "instructions_median": 5003868514.5
+    },
+    "vili native": {
+     "attempt_cvs": [
+      0.002098511835243875
+     ],
+     "median_s": 0.1459077505,
+     "min_s": 0.14555404100000002,
+     "cv": 0.002098511835243875,
+     "peak_rss_median_bytes": 1671168.0,
+     "instructions_median": 3295905317.0
+    },
+    "vili native-baseline": {
+     "attempt_cvs": [
+      0.0013636454023811223
+     ],
+     "median_s": 1.0390673334999998,
+     "min_s": 1.038439333,
+     "cv": 0.0013636454023811223,
+     "peak_rss_median_bytes": 1687552.0,
+     "instructions_median": 9990853881.0
+    },
+    "vili cranelift": {
+     "attempt_cvs": [
+      0.0019626446400141362
+     ],
+     "median_s": 0.130195854,
+     "min_s": 0.12977470900000002,
+     "cv": 0.0019626446400141362,
+     "peak_rss_median_bytes": 1687552.0,
+     "instructions_median": 3081684800.5
+    }
+   }
+  },
+  "RA5_bigstruct": {
+   "bench_n": 8000000,
+   "output": "-5063953325032620582 0 0 8000000",
+   "sizes": {
+    "official -o:none": {
+     "exe_bytes": 92584,
+     "text_bytes": 32968
+    },
+    "official -o:minimal": {
+     "exe_bytes": 76016,
+     "text_bytes": 23188
+    },
+    "vili native": {
+     "exe_bytes": 50184,
+     "text_bytes": 1952
+    },
+    "vili native-baseline": {
+     "exe_bytes": 50192,
+     "text_bytes": 5108
+    },
+    "vili cranelift": {
+     "exe_bytes": 50280,
+     "text_bytes": 2392
+    }
+   },
+   "run": {
+    "official -o:none": {
+     "attempt_cvs": [
+      0.0030214588744191806
+     ],
+     "median_s": 0.214560146,
+     "min_s": 0.213933709,
+     "cv": 0.0030214588744191806,
+     "peak_rss_median_bytes": 1736704.0,
+     "instructions_median": 2948751771.0
+    },
+    "official -o:minimal": {
+     "attempt_cvs": [
+      0.004868884169039746
+     ],
+     "median_s": 0.1936384375,
+     "min_s": 0.19254045900000002,
+     "cv": 0.004868884169039746,
+     "peak_rss_median_bytes": 1703936.0,
+     "instructions_median": 2846651297.0
+    },
+    "vili native": {
+     "attempt_cvs": [
+      0.0028834548816879775
+     ],
+     "median_s": 0.22940539650000003,
+     "min_s": 0.22851958300000003,
+     "cv": 0.0028834548816879775,
+     "peak_rss_median_bytes": 1687552.0,
+     "instructions_median": 1975895526.5
+    },
+    "vili native-baseline": {
+     "attempt_cvs": [
+      0.005209111317172471
+     ],
+     "median_s": 0.43665452050000003,
+     "min_s": 0.43574420900000005,
+     "cv": 0.005209111317172471,
+     "peak_rss_median_bytes": 1687552.0,
+     "instructions_median": 3655327184.5
+    },
+    "vili cranelift": {
+     "attempt_cvs": [
+      0.027283473146962348
+     ],
+     "median_s": 0.17406916700000002,
+     "min_s": 0.173766042,
+     "cv": 0.027283473146962348,
+     "peak_rss_median_bytes": 1687552.0,
+     "instructions_median": 2298673064.5
+    }
+   }
+  },
+  "RA0_empty": {
+   "bench_n": 1,
+   "output": "1",
+   "sizes": {
+    "official -o:none": {
+     "exe_bytes": 92408,
+     "text_bytes": 31000
+    },
+    "official -o:minimal": {
+     "exe_bytes": 75832,
+     "text_bytes": 21732
+    },
+    "vili native": {
+     "exe_bytes": 33616,
+     "text_bytes": 140
+    },
+    "vili native-baseline": {
+     "exe_bytes": 33624,
+     "text_bytes": 168
+    },
+    "vili cranelift": {
+     "exe_bytes": 33616,
+     "text_bytes": 204
+    }
+   }
+  }
+ },
+ "thermal_after": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded"
+}

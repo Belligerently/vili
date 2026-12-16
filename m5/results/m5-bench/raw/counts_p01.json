@@ -1,0 +1,357 @@
+{
+ "lines": 28,
+ "build": {
+  "official -o:none": {
+   "instructions_median": 5327588661,
+   "max_rss_median_bytes": 309231616,
+   "wall_median_s": 0.22,
+   "reps": [
+    {
+     "wall_s": 0.23,
+     "user_s": 0.72,
+     "sys_s": 0.13,
+     "max_rss_bytes": 309231616,
+     "peak_footprint_bytes": 281887536,
+     "instructions_retired": 5327107966,
+     "cycles_elapsed": 2203468031
+    },
+    {
+     "wall_s": 0.22,
+     "user_s": 0.7,
+     "sys_s": 0.12,
+     "max_rss_bytes": 307298304,
+     "peak_footprint_bytes": 279954248,
+     "instructions_retired": 5331942885,
+     "cycles_elapsed": 2208839057
+    },
+    {
+     "wall_s": 0.22,
+     "user_s": 0.7,
+     "sys_s": 0.12,
+     "max_rss_bytes": 309985280,
+     "peak_footprint_bytes": 282641224,
+     "instructions_retired": 5333785099,
+     "cycles_elapsed": 2183855023
+    },
+    {
+     "wall_s": 0.24,
+     "user_s": 0.72,
+     "sys_s": 0.12,
+     "max_rss_bytes": 310116352,
+     "peak_footprint_bytes": 282788680,
+     "instructions_retired": 5323166485,
+     "cycles_elapsed": 2224135842
+    },
+    {
+     "wall_s": 0.22,
+     "user_s": 0.71,
+     "sys_s": 0.13,
+     "max_rss_bytes": 309116928,
+     "peak_footprint_bytes": 281756464,
+     "instructions_retired": 5327588661,
+     "cycles_elapsed": 2208139774
+    }
+   ]
+  },
+  "official -o:minimal": {
+   "instructions_median": 4506629730,
+   "max_rss_median_bytes": 307036160,
+   "wall_median_s": 0.19,
+   "reps": [
+    {
+     "wall_s": 0.19,
+     "user_s": 0.62,
+     "sys_s": 0.12,
+     "max_rss_bytes": 307871744,
+     "peak_footprint_bytes": 279348040,
+     "instructions_retired": 4513372898,
+     "cycles_elapsed": 1957382868
+    },
+    {
+     "wall_s": 0.19,
+     "user_s": 0.62,
+     "sys_s": 0.12,
+     "max_rss_bytes": 307838976,
+     "peak_footprint_bytes": 279315248,
+     "instructions_retired": 4505055990,
+     "cycles_elapsed": 1938393490
+    },
+    {
+     "wall_s": 0.19,
+     "user_s": 0.62,
+     "sys_s": 0.12,
+     "max_rss_bytes": 307036160,
+     "peak_footprint_bytes": 278512456,
+     "instructions_retired": 4500638424,
+     "cycles_elapsed": 1941840771
+    },
+    {
+     "wall_s": 0.19,
+     "user_s": 0.63,
+     "sys_s": 0.12,
+     "max_rss_bytes": 306774016,
+     "peak_footprint_bytes": 278283104,
+     "instructions_retired": 4506629730,
+     "cycles_elapsed": 1951887477
+    },
+    {
+     "wall_s": 0.2,
+     "user_s": 0.64,
+     "sys_s": 0.12,
+     "max_rss_bytes": 306446336,
+     "peak_footprint_bytes": 277906224,
+     "instructions_retired": 4511058200,
+     "cycles_elapsed": 1983563096
+    }
+   ]
+  },
+  "vili native": {
+   "instructions_median": 709233035,
+   "max_rss_median_bytes": 43401216,
+   "wall_median_s": 0.09,
+   "reps": [
+    {
+     "wall_s": 0.09,
+     "user_s": 0.08,
+     "sys_s": 0.02,
+     "max_rss_bytes": 43499520,
+     "peak_footprint_bytes": 39748064,
+     "instructions_retired": 741536703,
+     "cycles_elapsed": 207360300
+    },
+    {
+     "wall_s": 0.09,
+     "user_s": 0.09,
+     "sys_s": 0.02,
+     "max_rss_bytes": 43237376,
+     "peak_footprint_bytes": 39551456,
+     "instructions_retired": 709233035,
+     "cycles_elapsed": 207377456
+    },
+    {
+     "wall_s": 0.09,
+     "user_s": 0.08,
+     "sys_s": 0.02,
+     "max_rss_bytes": 43286528,
+     "peak_footprint_bytes": 39633400,
+     "instructions_retired": 709411095,
+     "cycles_elapsed": 205415128
+    },
+    {
+     "wall_s": 0.09,
+     "user_s": 0.08,
+     "sys_s": 0.02,
+     "max_rss_bytes": 43401216,
+     "peak_footprint_bytes": 40354272,
+     "instructions_retired": 709196614,
+     "cycles_elapsed": 203198820
+    },
+    {
+     "wall_s": 0.09,
+     "user_s": 0.08,
+     "sys_s": 0.02,
+     "max_rss_bytes": 43925504,
+     "peak_footprint_bytes": 40321504,
+     "instructions_retired": 708657077,
+     "cycles_elapsed": 200466471
+    }
+   ]
+  },
+  "vili native-baseline": {
+   "instructions_median": 736668609,
+   "max_rss_median_bytes": 44531712,
+   "wall_median_s": 0.09,
+   "reps": [
+    {
+     "wall_s": 0.09,
+     "user_s": 0.08,
+     "sys_s": 0.02,
+     "max_rss_bytes": 44777472,
+     "peak_footprint_bytes": 39993824,
+     "instructions_retired": 736668609,
+     "cycles_elapsed": 204528788
+    },
+    {
+     "wall_s": 0.09,
+     "user_s": 0.09,
+     "sys_s": 0.02,
+     "max_rss_bytes": 44531712,
+     "peak_footprint_bytes": 39764448,
+     "instructions_retired": 736514402,
+     "cycles_elapsed": 204448350
+    },
+    {
+     "wall_s": 0.09,
+     "user_s": 0.09,
+     "sys_s": 0.02,
+     "max_rss_bytes": 44548096,
+     "peak_footprint_bytes": 39780832,
+     "instructions_retired": 736183324,
+     "cycles_elapsed": 209373834
+    },
+    {
+     "wall_s": 0.09,
+     "user_s": 0.09,
+     "sys_s": 0.02,
+     "max_rss_bytes": 44417024,
+     "peak_footprint_bytes": 39961056,
+     "instructions_retired": 736676106,
+     "cycles_elapsed": 205691325
+    },
+    {
+     "wall_s": 0.09,
+     "user_s": 0.09,
+     "sys_s": 0.02,
+     "max_rss_bytes": 44433408,
+     "peak_footprint_bytes": 39879136,
+     "instructions_retired": 737249842,
+     "cycles_elapsed": 205653454
+    }
+   ]
+  },
+  "vili cranelift": {
+   "instructions_median": 1409943370,
+   "max_rss_median_bytes": 48676864,
+   "wall_median_s": 0.14,
+   "reps": [
+    {
+     "wall_s": 0.14,
+     "user_s": 0.14,
+     "sys_s": 0.02,
+     "max_rss_bytes": 48660480,
+     "peak_footprint_bytes": 44990944,
+     "instructions_retired": 1410182457,
+     "cycles_elapsed": 394194398
+    },
+    {
+     "wall_s": 0.14,
+     "user_s": 0.13,
+     "sys_s": 0.02,
+     "max_rss_bytes": 48775168,
+     "peak_footprint_bytes": 45105632,
+     "instructions_retired": 1409943370,
+     "cycles_elapsed": 395080352
+    },
+    {
+     "wall_s": 0.14,
+     "user_s": 0.14,
+     "sys_s": 0.02,
+     "max_rss_bytes": 48709632,
+     "peak_footprint_bytes": 45040096,
+     "instructions_retired": 1409771022,
+     "cycles_elapsed": 394844048
+    },
+    {
+     "wall_s": 0.14,
+     "user_s": 0.14,
+     "sys_s": 0.02,
+     "max_rss_bytes": 48676864,
+     "peak_footprint_bytes": 45023736,
+     "instructions_retired": 1409863968,
+     "cycles_elapsed": 394003505
+    },
+    {
+     "wall_s": 0.15,
+     "user_s": 0.15,
+     "sys_s": 0.02,
+     "max_rss_bytes": 48283648,
+     "peak_footprint_bytes": 44614112,
+     "instructions_retired": 1410232154,
+     "cycles_elapsed": 393893356
+    }
+   ]
+  }
+ },
+ "sizes": {
+  "official -o:none": {
+   "exe_bytes": 504608,
+   "text_bytes": 330184
+  },
+  "official -o:minimal": {
+   "exe_bytes": 421976,
+   "text_bytes": 251240
+  },
+  "vili native": {
+   "exe_bytes": 561592,
+   "text_bytes": 386016
+  },
+  "vili native-baseline": {
+   "exe_bytes": 1189120,
+   "text_bytes": 1014784
+  },
+  "vili cranelift": {
+   "exe_bytes": 495456,
+   "text_bytes": 316704
+  }
+ },
+ "vili_phases": {
+  "native": {
+   "startup": {
+    "ms": 3.052125,
+    "instructions": 18504669
+   },
+   "parse": {
+    "ms": 34.229083,
+    "instructions": 408977033
+   },
+   "check": {
+    "ms": 9.597,
+    "instructions": 115481719
+   },
+   "lower": {
+    "ms": 5.859666,
+    "instructions": 78171928
+   },
+   "verify": {
+    "ms": 0.708,
+    "instructions": 7420781
+   },
+   "codegen": {
+    "ms": 6.124667,
+    "instructions": 76175998
+   },
+   "write_object": {
+    "ms": 0.260375,
+    "instructions": 1052487
+   },
+   "link": {
+    "ms": 31.756542,
+    "instructions": 1371492
+   }
+  },
+  "cranelift": {
+   "startup": {
+    "ms": 3.012791,
+    "instructions": 18532161
+   },
+   "parse": {
+    "ms": 34.540125,
+    "instructions": 409138565
+   },
+   "check": {
+    "ms": 9.72,
+    "instructions": 115571961
+   },
+   "lower": {
+    "ms": 5.817625,
+    "instructions": 78314687
+   },
+   "verify": {
+    "ms": 0.722541,
+    "instructions": 7385835
+   },
+   "codegen": {
+    "ms": 63.01325,
+    "instructions": 777157247
+   },
+   "write_object": {
+    "ms": 0.303167,
+    "instructions": 1009263
+   },
+   "link": {
+    "ms": 31.557417,
+    "instructions": 1360946
+   }
+  }
+ }
+}

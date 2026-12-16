@@ -1,0 +1,43 @@
+{
+ "kind": "branch",
+ "size": 1000000,
+ "seed": 1,
+ "backend": "cranelift",
+ "modules": 1,
+ "funcs": 4216,
+ "blocks": 211716,
+ "oir_insts": 1037893,
+ "gen_ns": 24146792,
+ "verify_ns": 7617833,
+ "first_ns": 519650125,
+ "reps_ns": [
+  512588292,
+  510951292,
+  511496166
+ ],
+ "median_ns": 511496166,
+ "min_ns": 510951292,
+ "cv": 0.0013,
+ "ns_per_inst": 492.82,
+ "instructions_median": 8684121620,
+ "instructions_per_inst": 8367.1,
+ "codegen_ns": 460704550,
+ "object_ns": 871042,
+ "translate_ns": 48194555,
+ "setup_ns": 1236417,
+ "alloc_bytes": 616143201,
+ "alloc_calls": 874046,
+ "footprint_peak_before": 47546824,
+ "footprint_peak_after": 63193544,
+ "obj_bytes": 4235952,
+ "text_bytes": 4079484,
+ "process": {
+  "wall_s": 2.1,
+  "user_s": 2.08,
+  "sys_s": 0.01,
+  "max_rss_bytes": 74579968,
+  "peak_footprint_bytes": 71762376,
+  "instructions_retired": 35078225531,
+  "cycles_elapsed": 7058085743
+ }
+}

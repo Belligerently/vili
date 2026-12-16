@@ -39,6 +39,9 @@ pub fn key_hash(t: TypeId) -> Option<KeyHash> {
     match t.core() {
         Core::Int(_) | Core::Bool | Core::B8 | Core::B16 | Core::B32 | Core::B64 => Some(KeyHash::Fixed),
         Core::Enum | Core::BitSet | Core::Pointer | Core::MultiPointer | Core::Rawptr => Some(KeyHash::Fixed),
+        // M5 (`core:fmt` keeps a `map[typeid]User_Formatter`): upstream hashes both with
+        // `default_hasher` over their size.
+        Core::Typeid | Core::Proc => Some(KeyHash::Fixed),
         Core::String => Some(KeyHash::String),
         Core::F32 | Core::F64 => Some(KeyHash::Float),
         _ => None,

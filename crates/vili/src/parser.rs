@@ -236,7 +236,8 @@ impl<'s> Parser<'s> {
         let t = self.cur();
         if t.kind == Tok::Semicolon && t.newline {
             let next = self.peek(1);
-            if matches!(next.kind, Tok::OpenBrace | Tok::Else) {
+            // `where` too (upstream `skip_possible_newline_for_literal`; M5).
+            if matches!(next.kind, Tok::OpenBrace | Tok::Else | Tok::Where) {
                 let between = &self.src[t.span.hi as usize..next.span.lo as usize];
                 if !between.contains('\n') {
                     self.advance();
@@ -704,6 +705,10 @@ impl<'s> Parser<'s> {
                     };
                     (Some(ty), default)
                 };
+                // Upstream reports it at the token after the default value.
+                if default.is_some() && group.len() > 1 {
+                    return self.syntax(self.cur().span, "Default parameters can only be applied to single values");
+                }
                 if flags & pflag::C_VARARG != 0 && flags & pflag::VARIADIC == 0 {
                     return self.syntax(group[0].0.span, "#c_vararg requires a variadic '..' parameter");
                 }
@@ -794,6 +799,9 @@ impl<'s> Parser<'s> {
                                 };
                                 (ty, d)
                             };
+                            if default.is_some() && group.len() > 1 {
+                                return self.syntax(self.cur().span, "Default parameters can only be applied to single values");
+                            }
                             for n in group {
                                 results.push((Some(n), ty));
                                 result_defaults.push(default);
@@ -993,6 +1001,8 @@ impl<'s> Parser<'s> {
                 let x = self.unary()?;
                 Ok(x)
             }
+            // See the statement form.
+            "type_assert" | "no_type_assert" => self.unary(),
             _ => {
                 let mut span = span;
                 let args = if self.kind() == Tok::OpenParen {
@@ -1039,9 +1049,10 @@ impl<'s> Parser<'s> {
                 Ok(x)
             }
             Tok::OpenParen => {
+                // Any expression inside parentheses (upstream: `distinct (A when C else B)`).
                 self.advance();
                 self.enter_parens();
-                let inner = self.type_expr()?;
+                let inner = self.expr()?;
                 self.level -= 1;
                 self.expect(Tok::CloseParen, "')'")?;
                 Ok(inner)
@@ -1241,6 +1252,7 @@ impl<'s> Parser<'s> {
                         _ => directives.push((n, arg)),
                     }
                 }
+                self.skip_newline_for_literal();
                 let where_clauses = self.where_clauses()?;
                 self.skip_newline_for_literal();
                 self.expect(Tok::OpenBrace, "'{'")?;
@@ -1307,6 +1319,7 @@ impl<'s> Parser<'s> {
                         _ => directives.push((n, arg)),
                     }
                 }
+                self.skip_newline_for_literal();
                 let where_clauses = self.where_clauses()?;
                 self.skip_newline_for_literal();
                 self.expect(Tok::OpenBrace, "'{'")?;
@@ -1518,7 +1531,15 @@ impl<'s> Parser<'s> {
                         let span = t.span.to(self.sspan(s));
                         Ok(self.new_stmt(span, StmtKind::Unroll(s)))
                     }
-                    "type_assert" | "no_type_assert" => self.unsupported(t.span, &format!("#{d} statements")),
+                    // `#type_assert`/`#no_type_assert` (M5): Vili keeps every type assertion's
+                    // check, as it keeps every bounds check (a documented deviation that only
+                    // matters when the assertion fails, which upstream leaves undefined with
+                    // `#no_type_assert`), so the directive marks nothing.
+                    "type_assert" | "no_type_assert" => {
+                        self.advance();
+                        self.advance();
+                        self.stmt()
+                    }
                     _ => self.simple_stmt(),
                 }
             }
@@ -1764,59 +1785,26 @@ impl<'s> Parser<'s> {
             let span = fin(self);
             return Ok(self.new_stmt(span, StmtKind::For { label, init: None, cond: None, post: None, body }));
         }
-        // Range loop: `for x in a..<b`, `for in a..<b`.
-        let is_range = self.kind() == Tok::In
-            || (self.kind() == Tok::Ident && self.peek(1).kind == Tok::In)
-            || (self.kind() == Tok::Ident && self.peek(1).kind == Tok::Comma && self.peek(2).kind == Tok::Ident && self.peek(3).kind == Tok::In)
-            || (self.kind() == Tok::Ident
-                && self.peek(1).kind == Tok::Comma
-                && self.peek(2).kind == Tok::And
-                && self.peek(3).kind == Tok::Ident
-                && self.peek(4).kind == Tok::In);
-        let is_range = is_range || (self.kind() == Tok::And && self.peek(1).kind == Tok::Ident && matches!(self.peek(2).kind, Tok::In | Tok::Comma));
+        // Range loop: `for x in a..<b`, `for in a..<b`, `for a, &b, c in x`: identifiers (any
+        // number; the checker limits them, as upstream), each possibly `&`, then `in`.
+        let is_range = self.kind() == Tok::In || {
+            let mut k = 0;
+            loop {
+                if self.peek(k).kind == Tok::And {
+                    k += 1;
+                }
+                if self.peek(k).kind != Tok::Ident {
+                    break false;
+                }
+                match self.peek(k + 1).kind {
+                    Tok::In => break true,
+                    Tok::Comma => k += 2,
+                    _ => break false,
+                }
+            }
+        };
         if is_range {
-            let by_ref = if self.kind() == Tok::And {
-                self.advance();
-                true
-            } else {
-                false
-            };
-            let var = if self.kind() == Tok::Ident { Some(self.ident()?) } else { None };
-            let mut second_ref = false;
-            let second = if self.kind() == Tok::Comma {
-                self.advance();
-                if self.kind() == Tok::And {
-                    self.advance();
-                    second_ref = true;
-                }
-                Some(self.ident()?)
-            } else {
-                None
-            };
-            self.expect(Tok::In, "'in'")?;
-            let lo = self.binary(3)?;
-            if !matches!(self.kind(), Tok::RangeHalf | Tok::RangeFull | Tok::Ellipsis) {
-                // `for v in x` / `for v, i in x`: iteration over a value.
-                let mut names = Vec::new();
-                match (var, second) {
-                    (Some(v), Some(i)) => names.extend([v, i]),
-                    (Some(v), None) => names.push(v),
-                    (None, _) => {}
-                }
-                let vals = self.f.push_list(names);
-                self.no_compound = None;
-                let body = self.body()?;
-                let span = fin(self);
-                return Ok(self.new_stmt(span, StmtKind::ForIn { label, vals, by_ref, second_ref, x: lo, body, reverse: false }));
-            }
-            if second.is_some() || by_ref || second_ref {
-                return self.unsupported(kw.span, "two-variable or by-reference interval loops");
-            }
-            let (lo, hi, inclusive) = self.range_after(lo)?;
-            self.no_compound = None;
-            let body = self.body()?;
-            let span = fin(self);
-            return Ok(self.new_stmt(span, StmtKind::ForRange { label, var, lo, hi, inclusive, body }));
+            return self.range_loop(kw.span, label);
         }
         let mut init = None;
         if self.kind() != Tok::Semicolon {
@@ -1835,6 +1823,18 @@ impl<'s> Parser<'s> {
             init = Some(self.new_stmt(sspan, skind));
         }
         self.expect(Tok::Semicolon, "';'")?;
+        // `for init; x in y { }` and `for init; x, y in z { }` (upstream `parse_for_stmt`;
+        // M5): a range loop whose own scope starts with `init`, kept as a block holding the
+        // initial statement and the loop.
+        if let Some(init) = init
+            && self.kind() == Tok::Ident
+            && matches!(self.peek(1).kind, Tok::In | Tok::Comma)
+        {
+            let lp = self.range_loop(kw.span, label)?;
+            let span = fin(self);
+            let stmts = self.f.push_list([init, lp]);
+            return Ok(self.new_stmt(span, StmtKind::Block(Block { stmts, span })));
+        }
         let cond = if self.kind() == Tok::Semicolon { None } else { Some(self.expr()?) };
         self.expect(Tok::Semicolon, "';'")?;
         let post = if self.kind() == Tok::OpenBrace { None } else { Some(self.simple_stmt()?) };
@@ -1842,6 +1842,67 @@ impl<'s> Parser<'s> {
         let body = self.body()?;
         let span = fin(self);
         Ok(self.new_stmt(span, StmtKind::For { label, init, cond, post, body }))
+    }
+
+    /// The range part of a `for` statement, from its first loop variable (or `in`).
+    fn range_loop(&mut self, kw_span: Span, label: Option<Name>) -> PResult<StmtId> {
+        let fin = |p: &Self| kw_span.to(Span::new(p.prev_end() as usize, p.prev_end() as usize));
+        let by_ref = if self.kind() == Tok::And {
+            self.advance();
+            true
+        } else {
+            false
+        };
+        let var = if self.kind() == Tok::Ident { Some(self.ident()?) } else { None };
+        let mut second_ref = false;
+        let mut second = None;
+        let mut extra = Vec::new();
+        while self.kind() == Tok::Comma {
+            self.advance();
+            let r = if self.kind() == Tok::And {
+                self.advance();
+                true
+            } else {
+                false
+            };
+            let n = self.ident()?;
+            if second.is_none() {
+                second = Some(n);
+                second_ref = r;
+            } else {
+                extra.push(n);
+            }
+        }
+        self.expect(Tok::In, "'in'")?;
+        let lo = self.binary(3)?;
+        if !matches!(self.kind(), Tok::RangeHalf | Tok::RangeFull | Tok::Ellipsis) {
+            // `for v in x` / `for v, i in x`: iteration over a value.
+            let mut names = Vec::new();
+            match (var, second) {
+                (Some(v), Some(i)) => names.extend([v, i]),
+                (Some(v), None) => names.push(v),
+                (None, _) => {}
+            }
+            names.extend(extra);
+            let vals = self.f.push_list(names);
+            self.no_compound = None;
+            let body = self.body()?;
+            let span = fin(self);
+            return Ok(self.new_stmt(span, StmtKind::ForIn { label, vals, by_ref, second_ref, x: lo, body, reverse: false }));
+        }
+        // Upstream's checker limit (`check_range_stmt`), reported here since the interval
+        // form is not checked further: at the first identifier too many.
+        if let Some(n) = extra.first() {
+            return Err(Diag::new(n.span, Category::ArgCount, format!("Expected a maximum of 2 identifiers, got {}", 2 + extra.len())));
+        }
+        if second.is_some() || by_ref || second_ref {
+            return self.unsupported(kw_span, "two-variable or by-reference interval loops");
+        }
+        let (lo, hi, inclusive) = self.range_after(lo)?;
+        self.no_compound = None;
+        let body = self.body()?;
+        let span = fin(self);
+        Ok(self.new_stmt(span, StmtKind::ForRange { label, var, lo, hi, inclusive, body }))
     }
 
     fn switch_stmt(&mut self, label: Option<Name>) -> PResult<StmtId> {
@@ -2304,21 +2365,20 @@ impl<'s> Parser<'s> {
             }
             Tok::Float => {
                 if let Some(digits) = text.strip_prefix("0h") {
-                    // Upstream `exact_value_float_from_string`: the bit pattern of an f32 (8 hex
-                    // digits) or f64 (16 digits), kept as an f64 constant. f16 patterns (4 digits)
-                    // and signalling NaNs (which a float conversion would quieten) are outside
-                    // the M1 subset.
+                    // Upstream `exact_value_float_from_string`: the bit pattern of an f16 (4 hex
+                    // digits), f32 (8) or f64 (16), kept exactly, signalling NaNs included
+                    // (`floatbits`).
                     let digits: String = digits.chars().filter(|&c| c != '_').collect();
                     let bits = u64::from_str_radix(&digits, 16).ok();
                     let value = match (digits.len(), bits) {
-                        (4, Some(b)) => Some(f16_bits_to_f64(b as u16)).filter(|f| !f.is_nan() || b & 0x0200 != 0),
-                        (8, Some(b)) => Some(f32::from_bits(b as u32)).filter(|f| !f.is_nan() || b & 0x0040_0000 != 0).map(f64::from),
-                        (16, Some(b)) => Some(f64::from_bits(b)).filter(|f| !f.is_nan() || b & 0x0008_0000_0000_0000 != 0),
+                        (4, Some(b)) => Some(crate::floatbits::f16_to_f64(b as u16)),
+                        (8, Some(b)) => Some(crate::floatbits::f32_to_f64(f32::from_bits(b as u32))),
+                        (16, Some(b)) => Some(f64::from_bits(b)),
                         _ => None,
                     };
                     match value {
                         Some(v) => ExprKind::HexFloat(self.f.add_lit(&v.to_bits().to_le_bytes())),
-                        None => return self.unsupported(t.span, "hexadecimal float literals other than f32/f64 bit patterns of quiet values"),
+                        None => return Err(Diag::new(t.span, Category::Syntax, "Invalid hexadecimal float, expected 4, 8, or 16 digits")),
                     }
                 } else {
                     ExprKind::Float(self.f.add_lit(text.as_bytes()))
@@ -2399,15 +2459,7 @@ impl<'s> Parser<'s> {
 
 /// The value of an IEEE binary16 bit pattern (exact in f64).
 pub fn f16_bits_to_f64(b: u16) -> f64 {
-    let sign = if b & 0x8000 != 0 { -1.0 } else { 1.0 };
-    let exp = ((b >> 10) & 0x1f) as i32;
-    let frac = (b & 0x3ff) as f64;
-    match exp {
-        0 => sign * frac * 2f64.powi(-24),
-        31 if frac == 0.0 => sign * f64::INFINITY,
-        31 => f64::NAN,
-        _ => sign * (1.0 + frac / 1024.0) * 2f64.powi(exp - 15),
-    }
+    crate::floatbits::f16_to_f64(b)
 }
 
 #[cfg(test)]
@@ -2444,9 +2496,19 @@ mod tests {
 
     #[test]
     fn unsupported_is_not_syntax() {
-        // Valid Odin outside Vili's support: a hexadecimal float literal of unusual width.
-        let e = parse_file("package main\nmain :: proc() { x := 0h1 }\n").unwrap_err();
+        // Valid Odin outside Vili's support (the official compiler accepts it).
+        // M5: this test used `0h1`, which is not valid Odin: official dev-2026-12 reports
+        // "Syntax Error: Invalid hexadecimal float, expected 4, 8, or 16 digits, got 1",
+        // and Vili now does too (`hex_float_digit_count_is_syntax`).
+        let e = parse_file("package main\nA, B :: 1, 2\n").unwrap_err();
         assert_eq!(e.cat, Category::Unsupported);
+    }
+
+    #[test]
+    fn hex_float_digit_count_is_syntax() {
+        // As official dev-2026-12: a hexadecimal float needs 4, 8 or 16 digits.
+        let e = parse_file("package main\nmain :: proc() { x := 0h1 }\n").unwrap_err();
+        assert_eq!(e.cat, Category::Syntax);
     }
 
     #[test]

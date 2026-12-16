@@ -22,8 +22,12 @@ pub enum ArgSrc {
     /// `#caller_expression`: the rendered text of the call or of one argument (upstream
     /// `expr_to_string_exact`).
     CallerExpr(Rc<str>),
-    /// The arguments collected by an Odin variadic parameter `..T` (a slice of `T`).
-    Variadic(Vec<ExprId>),
+    /// The arguments collected by an Odin variadic parameter `..T` (a slice of `T`):
+    /// `Expr` or `Tuple` sources.
+    Variadic(Vec<ArgSrc>),
+    /// Result `index` of a call with several results passed as several arguments (M5,
+    /// upstream `check_unpack_arguments`: `fmt.println(f())`). The call is evaluated once.
+    Tuple { call: ExprId, index: u32 },
     /// A C variadic argument (after the fixed parameters).
     CVararg(ExprId),
 }
@@ -47,6 +51,8 @@ pub(super) struct CalleeView {
     pub defaults: Vec<Option<ExprId>>,
     pub variadic: Option<usize>,
     pub c_vararg: bool,
+    /// The element type of a typed `#c_vararg ..T` (None: `..any`).
+    pub c_vararg_elem: Option<TypeId>,
     /// Compile-time (`$`) parameters of a polymorphic instance: their arguments are
     /// checked by inference and not passed (M4).
     pub consts: Vec<bool>,
@@ -62,6 +68,7 @@ impl<'a> Checker<'a> {
             defaults: p.defaults.clone(),
             variadic: p.variadic,
             c_vararg: p.c_vararg,
+            c_vararg_elem: self.out.c_vararg_elems.get(&pid).copied(),
             consts: vec![false; p.params.len()],
         };
         if p.instance.is_some()
@@ -103,7 +110,10 @@ impl<'a> Checker<'a> {
         let n = cv.params.len();
         let mut src: Vec<Option<ArgSrc>> = vec![None; n];
         let mut extras = Vec::new();
-        let mut variadic_args: Vec<ExprId> = Vec::new();
+        let mut variadic_args: Vec<ArgSrc> = Vec::new();
+        // Positional call arguments already checked (to find calls with several results).
+        let mut prechecked: FxHashSet<ExprId> = FxHashSet::default();
+        let mut tuple_tys: FxHashMap<ExprId, Vec<TypeId>> = FxHashMap::default();
         let mut spread = false;
         let mut named_seen = false;
         let mut pos = 0usize;
@@ -118,30 +128,64 @@ impl<'a> Checker<'a> {
                 if src[i].is_some() || (Some(i) == cv.variadic && !variadic_args.is_empty()) {
                     return err(at(self.ex(name).span), Category::Redeclared, format!("Duplicate parameter '{pname}' in procedure call"));
                 }
-                src[i] = Some(if Some(i) == cv.variadic { ArgSrc::Variadic(vec![value]) } else { ArgSrc::Expr(value) });
+                src[i] = Some(if Some(i) == cv.variadic { ArgSrc::Variadic(vec![ArgSrc::Expr(value)]) } else { ArgSrc::Expr(value) });
                 continue;
             }
             if named_seen {
                 return err(at(ae.span), Category::Syntax, "Positional arguments are not allowed after named arguments");
             }
-            if Some(pos) == cv.variadic {
-                if let ExprKind::Spread(x) = ae.kind {
-                    // `..s` passes a slice as the variadic parameter itself.
-                    src[pos] = Some(ArgSrc::Expr(x));
-                    spread = true;
-                    pos += 1;
-                    continue;
-                }
-                variadic_args.push(a);
+            if Some(pos) == cv.variadic
+                && let ExprKind::Spread(x) = ae.kind
+            {
+                // `..s` passes a slice as the variadic parameter itself.
+                src[pos] = Some(ArgSrc::Expr(x));
+                spread = true;
+                pos += 1;
                 continue;
             }
-            if pos < n {
-                src[pos] = Some(ArgSrc::Expr(a));
-                pos += 1;
-            } else if cv.c_vararg {
-                extras.push(a);
+            // A call with several results passes each result as an argument (M5,
+            // upstream `check_unpack_arguments`); `#optional_ok` calls pass one value.
+            let inner = strip_parens(self.file, ae);
+            let items: Vec<ArgSrc> = if let ExprKind::Call { callee: c, .. } = inner.kind
+                && self.may_have_several_results(self.ex(c))
+                && self.optional_results(inner).is_none()
+            {
+                let o = self.expr(ae, None)?;
+                prechecked.insert(a);
+                match o.kind {
+                    OpKind::Tuple(ts) => {
+                        tuple_tys.insert(a, ts.to_vec());
+                        (0..ts.len()).map(|j| ArgSrc::Tuple { call: a, index: j as u32 }).collect()
+                    }
+                    _ => vec![ArgSrc::Expr(a)],
+                }
             } else {
-                return err(at(callee.span), Category::ArgCount, format!("Too many arguments for '{}', expected {} arguments, got {}", cv.name, n, args.len()));
+                vec![ArgSrc::Expr(a)]
+            };
+            for item in items {
+                if Some(pos) == cv.variadic {
+                    variadic_args.push(item);
+                } else if pos < n {
+                    src[pos] = Some(item);
+                    pos += 1;
+                } else if cv.c_vararg {
+                    match item {
+                        ArgSrc::Expr(x) => extras.push(x),
+                        _ => {
+                            return err(
+                                at(ae.span),
+                                Category::Unsupported,
+                                "a call with several results passed as #c_vararg arguments is not supported by Vili yet",
+                            );
+                        }
+                    }
+                } else {
+                    return err(
+                        at(callee.span),
+                        Category::ArgCount,
+                        format!("Too many arguments for '{}', expected {} arguments, got {}", cv.name, n, args.len()),
+                    );
+                }
             }
         }
         if let Some(v) = cv.variadic
@@ -198,31 +242,71 @@ impl<'a> Checker<'a> {
                 continue;
             }
             match src[i].clone().unwrap() {
-                ArgSrc::Expr(a) => {
-                    let a = self.ex(a);
-                    let o = self.expr(a, Some(cv.params[i]))?;
-                    self.expect_value_for(a, &o, cv.params[i])?;
-                    self.convert(a, &o, cv.params[i], "procedure argument")?;
-                }
                 ArgSrc::Variadic(list) => {
                     let Some(TypeKind::Slice(elem)) = self.base_kind(cv.params[i]) else { unreachable!() };
                     for a in list {
-                        let a = self.ex(a);
-                        let o = self.expr(a, Some(elem))?;
-                        self.expect_value_for(a, &o, elem)?;
-                        self.convert(a, &o, elem, "procedure argument")?;
+                        self.check_arg_src(&a, elem, &prechecked, &tuple_tys)?;
                     }
                 }
-                _ => {}
+                a => self.check_arg_src(&a, cv.params[i], &prechecked, &tuple_tys)?,
             }
         }
         let mut out: Vec<ArgSrc> = src.into_iter().zip(&cv.consts).filter(|(_, c)| !**c).map(|(s, _)| s.unwrap()).collect();
         for a in extras {
-            self.c_vararg_arg(self.ex(a))?;
+            self.c_vararg_arg(self.ex(a), cv.c_vararg_elem)?;
             out.push(ArgSrc::CVararg(a));
         }
         self.out.call_args.insert(self.out.key(e.id.0), out);
         Ok(())
+    }
+
+    /// Whether a call through `callee` may have several results: not a builtin procedure
+    /// (whose results Vili types from the argument's context) or an intrinsic.
+    fn may_have_several_results(&self, callee: &Expr) -> bool {
+        let callee = strip_parens(self.file, callee);
+        let kind_of = |s: &Self, n: Sym| s.lookup(n).map(|id| s.out.syms[id].kind.clone());
+        match callee.kind {
+            ExprKind::Ident(n) => !matches!(kind_of(self, n), Some(SymKind::Builtin(_) | SymKind::TypeName(_))),
+            ExprKind::Selector { x, .. } => match self.ex(x).kind {
+                ExprKind::Ident(p) => !matches!(kind_of(self, p), Some(SymKind::Intrinsics | SymKind::BuiltinPkg)),
+                _ => true,
+            },
+            _ => true,
+        }
+    }
+
+    /// Check one argument (an expression or one result of a call) against its parameter.
+    fn check_arg_src(&mut self, a: &ArgSrc, t: TypeId, prechecked: &FxHashSet<ExprId>, tuple_tys: &FxHashMap<ExprId, Vec<TypeId>>) -> PResult<()> {
+        match *a {
+            ArgSrc::Expr(x) => {
+                let xe = self.ex(x);
+                let o = if prechecked.contains(&x) { Operand::value(self.out.ty(x), self.out.const_of(x).cloned()) } else { self.expr(xe, Some(t))? };
+                self.expect_value_for(xe, &o, t)?;
+                self.convert(xe, &o, t, "procedure argument")
+            }
+            ArgSrc::Tuple { call, index } => {
+                let from = tuple_tys[&call][index as usize];
+                if t.core() == Core::Any && from.core() != Core::Any {
+                    // Boxed: the value's type needs its type info.
+                    self.need_type_info(from);
+                    Ok(())
+                } else if from == t || self.out.tt.identical(from, t) || self.implicitly(from, t) {
+                    Ok(())
+                } else {
+                    err(
+                        at(self.ex(call).span),
+                        Category::TypeMismatch,
+                        format!(
+                            "Cannot assign value '{}' of type '{}' to '{}' in a procedure argument",
+                            self.text(self.ex(call)),
+                            self.tname(from),
+                            self.tname(t)
+                        ),
+                    )
+                }
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The source location of `span` within the current procedure.
@@ -235,9 +319,12 @@ impl<'a> Checker<'a> {
 
     /// A C variadic argument: untyped constants take their default type (an untyped
     /// string becomes a cstring); the lowering applies the C promotions.
-    fn c_vararg_arg(&mut self, a: &Expr) -> PResult<()> {
-        let o = self.expr(a, None)?;
+    fn c_vararg_arg(&mut self, a: &Expr, elem: Option<TypeId>) -> PResult<()> {
+        let o = self.expr(a, elem)?;
         self.expect_value(a, &o)?;
+        if let Some(t) = elem {
+            return self.convert(a, &o, t, "procedure argument");
+        }
         if o.ty == TypeId::UNTYPED_STRING {
             return err(
                 at(a.span),
@@ -251,7 +338,7 @@ impl<'a> Checker<'a> {
         }
         if !matches!(
             t.core(),
-            Core::Int(_) | Core::Bool | Core::F32 | Core::F64 | Core::Cstring | Core::Rawptr | Core::Pointer | Core::MultiPointer | Core::Enum
+            Core::Int(_) | Core::Bool | Core::F32 | Core::F64 | Core::Cstring | Core::Rawptr | Core::Pointer | Core::MultiPointer | Core::Enum | Core::BitSet
         ) {
             return err(at(a.span), Category::Unsupported, format!("#c_vararg arguments of type '{}' are not supported by Vili", self.tname(t)));
         }
@@ -312,6 +399,23 @@ impl<'a> Checker<'a> {
     /// (upstream: nested procedures do not capture).
     pub(super) fn proc_literal(&mut self, name: Option<&Name>, i: u32, lit: &'a ProcLit, defer_body: bool) -> PResult<usize> {
         let cc = self.calling_convention(&lit.cc, Cc::Odin)?;
+        // M5: a polymorphic procedure declared in a body is a template instantiated, like a
+        // top-level one, per call; it sees the enclosing constants, types and procedures.
+        if !self.instantiating
+            && let Some(n) = name
+            && self.lit_is_poly(lit)
+        {
+            let pid = self.poly_template(n, lit, None, cc);
+            self.out.procs[pid].lit = Some(i);
+            let scopes = self.scopes[1..]
+                .iter()
+                .map(|sc| {
+                    sc.iter().filter(|(_, v)| !matches!(self.out.syms[**v].kind, SymKind::Var { storage: Storage::Local, .. })).map(|(k, v)| (*k, *v)).collect()
+                })
+                .collect();
+            self.nested_templates.insert(pid, NestedTemplate { lit: i, name: *n, file: self.cur_file, scopes });
+            return Ok(pid);
+        }
         let sig = self.signature(lit, cc, false)?;
         self.out
             .proc_types
@@ -325,7 +429,10 @@ impl<'a> Checker<'a> {
             Some(o) => format!("{o}.{pname}-{pid}"),
             None => format!("{pkg_name}.{pname}-{pid}"),
         };
-        let SigInfo { params, names, results, result_names, c_vararg, defaults, variadic, ty } = sig;
+        let SigInfo { params, names, results, result_names, c_vararg, c_vararg_elem, defaults, variadic, ty } = sig;
+        if let Some(t) = c_vararg_elem {
+            self.out.c_vararg_elems.insert(self.out.procs.len(), t);
+        }
         self.out.procs.push(ProcInfo {
             name: pname,
             link_name,
@@ -356,6 +463,7 @@ impl<'a> Checker<'a> {
             pkg: self.cur_pkg,
             body_checked: true,
             disabled: false,
+            deferred: None,
         });
         if let Some(top) = self.dep_stack.last_mut() {
             top.push(Dep::Proc(pid));
@@ -367,7 +475,10 @@ impl<'a> Checker<'a> {
             pending.push((pid, lit));
             return Ok(pid);
         }
-        self.nested_body(pid, lit)?;
+        let was = std::mem::replace(&mut self.instantiating, false);
+        let r = self.nested_body(pid, lit);
+        self.instantiating = was;
+        r?;
         Ok(pid)
     }
 

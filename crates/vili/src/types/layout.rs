@@ -93,6 +93,11 @@ impl TypeTable {
                 Core::Typeid => basic(8),
                 Core::Any => Layout { size: 16, align: 8 },
                 Core::F16 => basic(2),
+                Core::EndianInt(i, _) => basic(i.bits() as u64 / 8),
+                Core::EndianFloat(b, _) => basic(b as u64 / 8),
+                // A complex aligns to one component, a quaternion to one of its four.
+                Core::Complex(b) => Layout { size: b as u64 / 8, align: b as u64 / 16 },
+                Core::Quaternion(b) => Layout { size: b as u64 / 8, align: (b as u64 / 32).min(MAX_ALIGN) },
                 Core::B8 => basic(1),
                 Core::B16 => basic(2),
                 Core::B32 => basic(4),
@@ -122,7 +127,7 @@ impl TypeTable {
                 let size = e.size * len;
                 Layout { size, align: size.next_power_of_two().clamp(1, MAX_ALIGN) }
             }
-            TypeKind::Array { len, elem } => {
+            TypeKind::Array { len, elem } | TypeKind::EnumArray { len, elem, .. } => {
                 let e = self.layout(elem)?;
                 // In u128: the count may be up to 2^60 (element sizes are at most MAX_SIZE).
                 let size = if len == 0 { 0 } else { align_up(e.size, e.align) as u128 * (len - 1) as u128 + e.size as u128 };

@@ -63,7 +63,11 @@ impl<'a> Lower<'a> {
                 let (r, ovf) = self.overflow(i, vt, vals[0], vals[1]);
                 vec![(V::S(r), vt), (V::S(ovf), TypeId::BOOL)]
             }
-            Intr::CountOnes | Intr::CountZeros | Intr::CountTrailingZeros | Intr::CountLeadingZeros | Intr::ByteSwap | Intr::Sqrt => {
+            Intr::CountOnes | Intr::CountZeros | Intr::CountTrailingZeros | Intr::CountLeadingZeros | Intr::ByteSwap | Intr::ReverseBits if is_wide(t) => {
+                let x = self.val(args[0]);
+                vec![(self.wide_bit_intrinsic(i, x), t)]
+            }
+            Intr::CountOnes | Intr::CountZeros | Intr::CountTrailingZeros | Intr::CountLeadingZeros | Intr::ByteSwap | Intr::ReverseBits | Intr::Sqrt => {
                 let x = self.expr(args[0]);
                 let ty = self.sty(t);
                 let un = |s: &mut Self, op: UnOp, a: ValueId| s.b.ins(InstKind::Un { op, ty, a }, ty);
@@ -83,6 +87,7 @@ impl<'a> Lower<'a> {
                         self.load(ty, a, 0)
                     }
                     Intr::ByteSwap => un(self, UnOp::Bswap, x),
+                    Intr::ReverseBits => self.reverse_bits(ty, x),
                     _ => {
                         let wide = if ty == Ty::I64 { x } else { self.b.ins(InstKind::Cast { op: CastOp::Zext, from: ty, to: Ty::I64, a: x }, Ty::I64) };
                         let ones = self.popcount(wide);

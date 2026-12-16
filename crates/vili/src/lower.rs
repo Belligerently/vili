@@ -22,7 +22,7 @@
 
 use crate::abi::{self, Part, Pass, Results, RetPass};
 use crate::ast::*;
-use crate::check::{ArgSrc, Builtin, CallTarget, Cc, Checked, Selection, Storage, SymKind};
+use crate::check::{ArgSrc, Builtin, CallTarget, Cc, Checked, DeferKind, Selection, Storage, SymKind};
 use crate::intern::FxHashMap;
 use crate::intern::Sym;
 use crate::types::{ConstVal, Core, IntTy, TypeId, TypeKind, TypeTable};
@@ -36,6 +36,7 @@ mod equal;
 mod guard;
 mod intr;
 mod maps;
+mod numconv;
 mod ops;
 mod stmt;
 mod typeinfo;
@@ -148,6 +149,22 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
     let mut m = oir::Module { name: "main".into(), ..Default::default() };
     // Item ids are assigned in checker order (declaration order), so they are stable.
     let mut callees = Vec::with_capacity(ck.procs.len());
+    // The procedures this program defines, by link name: a foreign declaration of one of
+    // them (`foreign _ { @(link_name = "X") f :: proc "odin" () --- }` with an
+    // `@(export, link_name = "X")` definition, upstream `tests/issues/test_issue_7798`; M5)
+    // calls the definition, as the linker would resolve it.
+    let mut defined: FxHashMap<&str, (u32, usize)> = FxHashMap::default();
+    {
+        let mut n = 0u32;
+        for (i, p) in ck.procs.iter().enumerate() {
+            if (p.foreign && is_runtime_synth(&p.link_name)) || (!p.foreign && p.body_checked) {
+                if !p.foreign {
+                    defined.entry(p.link_name.as_str()).or_insert((n, i));
+                }
+                n += 1;
+            }
+        }
+    }
     let mut nfuncs = 0u32;
     for p in &ck.procs {
         if p.foreign && is_runtime_synth(&p.link_name) {
@@ -158,9 +175,36 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
         } else if !p.foreign && !p.body_checked {
             // A library procedure the program never reaches: not emitted.
             callees.push(Callee::Extern(ExternId(u32::MAX)));
+        } else if p.foreign
+            && let Some(&(f, di)) = defined.get(p.link_name.as_str())
+        {
+            let same = p.abi.as_ref().map(|a| &a.sig) == ck.procs[di].abi.as_ref().map(|a| &a.sig) && p.c_vararg == ck.procs[di].c_vararg;
+            if !same {
+                guard::fail(
+                    p.span.lo,
+                    format!(
+                        "foreign procedure '{}' is declared with a different machine signature than its definition; Vili does not support this yet",
+                        p.link_name
+                    ),
+                );
+            }
+            callees.push(Callee::Func(FuncId(f)));
         } else if p.foreign {
-            m.externs.push(oir::Extern { name: p.link_name.clone(), sig: p.abi.as_ref().expect("lowered signature").sig.clone(), variadic: p.c_vararg });
-            callees.push(Callee::Extern(ExternId(m.externs.len() as u32 - 1)));
+            // Several foreign declarations of one symbol (`write` in `core:sys/posix` and
+            // `core:os`, M5) share one extern, as upstream's declarations share one LLVM
+            // function.
+            let sig = p.abi.as_ref().expect("lowered signature").sig.clone();
+            match m.externs.iter().position(|e| e.name == p.link_name) {
+                Some(i) if m.externs[i].sig == sig && m.externs[i].variadic == p.c_vararg => callees.push(Callee::Extern(ExternId(i as u32))),
+                Some(_) => guard::fail(
+                    p.span.lo,
+                    format!("foreign procedure '{}' is declared with different machine signatures; Vili does not support this yet", p.link_name),
+                ),
+                None => {
+                    m.externs.push(oir::Extern { name: p.link_name.clone(), sig, variadic: p.c_vararg });
+                    callees.push(Callee::Extern(ExternId(m.externs.len() as u32 - 1)));
+                }
+            }
         } else {
             callees.push(Callee::Func(FuncId(nfuncs)));
             nfuncs += 1;
@@ -182,10 +226,10 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
         let taken = global_syms.get(&gi).is_some_and(|s| ck.addr_taken.contains(s));
         // A cstring global initialised with a constant needs a relocation: a static.
         let reloc = matches!(g.init, Some(ConstVal::Str(_))) || g.init_expr.is_some();
-        if !abi::is_aggregate(g.ty) && !taken && !reloc && !g.thread_local {
+        if !abi::is_aggregate_in(tt, g.ty) && !taken && !reloc && !g.thread_local {
             let ty = abi::scalar_ty(tt, g.ty);
             let init = match &g.init {
-                Some(v) => const_bits(ty, v),
+                Some(v) => const_bits_of(g.ty, ty, v),
                 None => 0,
             };
             m.globals.push(oir::Global { name: g.link_name.clone(), ty, init });
@@ -207,6 +251,15 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
                     st.init[8..16].copy_from_slice(&(s.len() as u64).to_le_bytes());
                     st.relocs.push((0, AddrOf::Data(id, 0)));
                 }
+                // `string16`/`cstring16` (M5): UTF-16 data.
+                Some(ConstVal::Str(s)) if matches!(g.ty.core(), Core::String16 | Core::Cstring16) => {
+                    let id = intern_str16(&mut m, &mut strings, s);
+                    st.init = vec![0; if g.ty.core() == Core::String16 { 16 } else { 8 }];
+                    if g.ty.core() == Core::String16 {
+                        st.init[8..16].copy_from_slice(&(utf16_units(s).len() as u64).to_le_bytes());
+                    }
+                    st.relocs.push((0, AddrOf::Data(id, 0)));
+                }
                 Some(ConstVal::Str(s)) => {
                     let id = intern_str(&mut m, &mut strings, s);
                     st.init = vec![0; 8];
@@ -214,7 +267,7 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
                 }
                 Some(v) => {
                     let ty = abi::scalar_ty(tt, g.ty);
-                    st.init = const_bits(ty, v).to_le_bytes()[..ty.bytes() as usize].to_vec();
+                    st.init = const_bits_of(g.ty, ty, v).to_le_bytes()[..ty.bytes() as usize].to_vec();
                 }
                 None => {}
             }
@@ -441,6 +494,19 @@ fn is_runtime_synth(link_name: &str) -> bool {
     matches!(link_name, "__$startup_runtime" | "__$cleanup_runtime")
 }
 
+/// The UTF-16 code units of a constant's (UTF-8) text, as upstream's `string_to_string16`.
+pub(crate) fn utf16_units(s: &[u8]) -> Vec<u16> {
+    String::from_utf8_lossy(s).encode_utf16().collect()
+}
+
+/// A `string16`/`cstring16` constant's data: its UTF-16 code units, little-endian, with a
+/// terminating 0 unit (M5).
+fn intern_str16(m: &mut oir::Module, strings: &mut FxHashMap<Vec<u8>, DataId>, s: &[u8]) -> DataId {
+    let mut bytes: Vec<u8> = utf16_units(s).iter().flat_map(|u| u.to_le_bytes()).collect();
+    bytes.push(0); // `intern_str` adds the second byte of the terminator.
+    intern_str(m, strings, &bytes)
+}
+
 fn intern_str(m: &mut oir::Module, strings: &mut FxHashMap<Vec<u8>, DataId>, s: &[u8]) -> DataId {
     let mut bytes = s.to_vec();
     bytes.push(0);
@@ -523,17 +589,48 @@ fn mask(ty: Ty, v: u64) -> u64 {
     if ty.bits() >= 64 { v } else { v & ((1u64 << ty.bits()) - 1) }
 }
 
+/// The bits of constant `v` of type `t` held in a `ty` value: an endian-specific type's
+/// native bits in its byte order (M5).
+fn const_bits_of(t: TypeId, ty: Ty, v: &ConstVal) -> u64 {
+    if !t.is_endian() {
+        return const_bits(ty, v);
+    }
+    let native = t.native();
+    let nty = if native.core() == Core::F16 { Ty::I16 } else { native.oir() };
+    let bits = const_bits(nty, v);
+    let big = matches!(t.core(), Core::EndianInt(_, crate::types::Endian::Big) | Core::EndianFloat(_, crate::types::Endian::Big));
+    if !big {
+        return bits;
+    }
+    let n = ty.bytes() as usize;
+    let mut b = bits.to_le_bytes();
+    b[..n].reverse();
+    u64::from_le_bytes(b)
+}
+
 fn const_bits(ty: Ty, v: &ConstVal) -> u64 {
     match v {
         ConstVal::Int(i) => mask(ty, i.to_i128().expect("typed integer constant fits in 64 bits") as u64),
         ConstVal::Bool(b) => *b as u64,
+        // Narrowed bit-exactly (NaN payloads kept, as upstream's constants).
         ConstVal::Float(f) => match ty {
-            Ty::F32 => (f.to_f64() as f32).to_bits() as u64,
+            Ty::F32 => crate::floatbits::f64_to_f32(f.to_f64()).to_bits() as u64,
+            // An `f16` constant (M5): its binary16 bits.
+            Ty::I16 => crate::floatbits::f64_to_f16(f.to_f64()) as u64,
             _ => f.to_f64().to_bits(),
         },
         ConstVal::Str(_) => panic!("string constant has no bit pattern"),
         ConstVal::Typeid(_) => panic!("typeid constants are lowered by `constant`"),
     }
+}
+
+/// What runs when a scope closes.
+#[derive(Clone, Debug)]
+enum Deferred {
+    /// A `defer` statement.
+    Stmt(StmtId),
+    /// A `deferred_*` procedure (M5) with the values it receives, kept in temporaries.
+    Call(usize, Vec<(SlotId, TypeId)>),
 }
 
 struct Target {
@@ -560,7 +657,7 @@ struct Lower<'a> {
     vars: FxHashMap<usize, Var>,
     targets: Vec<Target>,
     /// Deferred statements of each open scope (innermost last).
-    defers: Vec<Vec<StmtId>>,
+    defers: Vec<Vec<Deferred>>,
     ctx: Option<LocalId>,
     /// Contexts replaced by `context` writes: (previous pointer local, previous owner
     /// depth, depth of the scope that made the copy) (M4).
@@ -612,7 +709,7 @@ impl<'a> Lower<'a> {
     // ------------------------------------------------------------- types
 
     fn agg(&self, t: TypeId) -> bool {
-        abi::is_aggregate(t)
+        abi::is_aggregate_in(self.tt, t)
     }
     /// The OIR type of a scalar type.
     fn sty(&mut self, t: TypeId) -> Ty {
@@ -642,6 +739,7 @@ impl<'a> Lower<'a> {
                 Some(TypeKind::Enum(e)) => e.base,
                 _ => unreachable!(),
             },
+            Core::BitSet if self.tt.is_wide_bit_set(t) => TypeId::int(IntTy::U128),
             Core::BitSet => match self.sty(t) {
                 Ty::I8 => TypeId::int(IntTy::U8),
                 Ty::I16 => TypeId::int(IntTy::U16),
@@ -806,6 +904,19 @@ impl<'a> Lower<'a> {
 
     fn constant(&mut self, t: TypeId, v: &ConstVal) -> V {
         let t = if t.is_untyped() && t != TypeId::UNTYPED_STRING { t.default_type() } else { t };
+        // A scalar constant of an array or `#simd` type (M5, `x: simd.u8x16 : u8(0xff)`):
+        // the element value in every element.
+        if let Some(TypeKind::Array { len, elem } | TypeKind::Simd { len, elem }) = self.base_kind(t)
+            && !matches!(v, ConstVal::Str(_))
+        {
+            let ev = self.constant(elem, v);
+            return self.broadcast(ev, elem, t, len as u32, elem);
+        }
+        // An endian-specific constant (M5): the native value in the type's byte order.
+        if t.is_endian() {
+            let n = self.constant(t.native(), v);
+            return self.native_to_endian(t, n);
+        }
         match v {
             ConstVal::Int(i) if is_wide(t) => self.wide_const(i),
             ConstVal::Typeid(x) => {
@@ -813,14 +924,35 @@ impl<'a> Lower<'a> {
                 V::S(self.iconst(Ty::I64, id))
             }
             ConstVal::Float(f) if is_wide(t) => self.wide_const(&f.as_integer().expect("integral constant")),
+            ConstVal::Str(s) if t.core() == Core::String16 => {
+                let id = intern_str16(self.m, self.strings, s);
+                let data = self.b.ins(InstKind::DataAddr(id), Ty::Ptr);
+                let len = self.iconst(Ty::I64, utf16_units(s).len() as u64);
+                self.make_string(data, len)
+            }
+            ConstVal::Str(s) if t.core() == Core::Cstring16 => {
+                let id = intern_str16(self.m, self.strings, s);
+                V::S(self.b.ins(InstKind::DataAddr(id), Ty::Ptr))
+            }
             ConstVal::Str(s) if t.core() == Core::String || t == TypeId::UNTYPED_STRING => {
                 let data = self.str_data(s);
                 let len = self.iconst(Ty::I64, s.len() as u64);
                 self.make_string(data, len)
             }
             ConstVal::Str(s) => V::S(self.str_data(s)),
+            // `f16` (M5): its binary16 bits in an `I16` value.
+            ConstVal::Float(f) if t.core() == Core::F16 => V::S(self.iconst(Ty::I16, crate::floatbits::f64_to_f16(f.to_f64()) as u64)),
+            ConstVal::Int(i) if t.core() == Core::F16 => V::S(self.iconst(Ty::I16, crate::floatbits::f64_to_f16(i.to_f64()) as u64)),
             ConstVal::Float(f) => {
                 let ty = self.sty(t);
+                if ty == Ty::F32 && f.to_f64().is_nan() {
+                    // An `f32` NaN keeps its exact payload and signalling state, as the
+                    // official compiler's constants do (M5): `Fconst` carries an f64 that the
+                    // backends narrow in hardware, which would quiet it. Its bits instead.
+                    let bits = crate::floatbits::f64_to_f32(f.to_f64()).to_bits();
+                    let i = self.iconst(Ty::I32, bits as u64);
+                    return V::S(self.bits_as(Ty::I32, Ty::F32, i));
+                }
                 if ty.is_float() {
                     V::S(self.b.ins(InstKind::Fconst { ty, value: f.to_f64() }, ty))
                 } else {
@@ -1007,10 +1139,15 @@ impl<'a> Lower<'a> {
             };
             self.vars.insert(sid, var);
         }
-        for (&t, &sid) in results.iter().zip(&rsyms) {
+        // Named results: zero, or their (checked constant) default value (M5).
+        let defaults = self.ck.proc_lit(self.f, self.pid).map(|l| l.result_defaults.clone()).unwrap_or_default();
+        for (k, (&t, &sid)) in results.iter().zip(&rsyms).enumerate() {
             let v = self.new_var(sid, t);
-            let z = self.zero_value(t);
-            self.store_place(Place::Var(v), t, z);
+            let init = match defaults.get(k).copied().flatten() {
+                Some(d) => self.val_as(self.ex(d), t),
+                None => self.zero_value(t),
+            };
+            self.store_place(Place::Var(v), t, init);
         }
     }
 
@@ -1162,7 +1299,7 @@ impl<'a> Lower<'a> {
                 let x = self.ex(x);
                 let sel = *self.ck.selections.get(&self.ck.key(e.id.0)).expect("checked selector");
                 let deref = match sel {
-                    Selection::Field { deref, .. } | Selection::Builtin { deref, .. } => deref,
+                    Selection::Field { deref, .. } | Selection::Builtin { deref, .. } | Selection::UsingPtr { deref, .. } => deref,
                 };
                 let (base, st) = if deref {
                     let pt = self.ty(x);
@@ -1176,6 +1313,10 @@ impl<'a> Lower<'a> {
                 let off = match sel {
                     Selection::Field { index, .. } => self.tt.field_offsets(st).expect("checked layout")[index as usize] as u32,
                     Selection::Builtin { off, .. } => off,
+                    Selection::UsingPtr { ptr_off, off, .. } => {
+                        let p = self.load(Ty::Ptr, base, ptr_off);
+                        return Place::Mem(self.ptr_add(p, off));
+                    }
                 };
                 Place::Mem(self.ptr_add(base, off))
             }
@@ -1204,12 +1345,29 @@ impl<'a> Lower<'a> {
             let p = self.mem_of(v, xt);
             return (self.load(Ty::Ptr, p, 0), Some(self.load(Ty::I64, p, 8)), TypeId::int(IntTy::U8));
         }
+        // `string16` (M5): `u16` code units.
+        if xt.core() == Core::String16 {
+            let v = self.val(x);
+            let p = self.mem_of(v, xt);
+            return (self.load(Ty::Ptr, p, 0), Some(self.load(Ty::I64, p, 8)), TypeId::int(IntTy::U16));
+        }
+        if matches!(self.base_kind(xt), Some(TypeKind::Pointer(inner)) if inner.core() == Core::String16) {
+            let p = self.expr(x);
+            return (self.load(Ty::Ptr, p, 0), Some(self.load(Ty::I64, p, 8)), TypeId::int(IntTy::U16));
+        }
+        // Through a pointer to a string (M5, upstream `type_deref`).
+        if matches!(self.base_kind(xt), Some(TypeKind::Pointer(inner)) if inner.core() == Core::String) {
+            let p = self.expr(x);
+            return (self.load(Ty::Ptr, p, 0), Some(self.load(Ty::I64, p, 8)), TypeId::int(IntTy::U8));
+        }
         let (kind, via_ptr) = match self.base_kind(xt) {
-            Some(TypeKind::Pointer(inner)) if matches!(inner.core(), Core::Array | Core::Slice | Core::DynArray) => (self.base_kind(inner), true),
+            Some(TypeKind::Pointer(inner)) if matches!(inner.core(), Core::Array | Core::Slice | Core::DynArray | Core::EnumArray) => {
+                (self.base_kind(inner), true)
+            }
             k => (k, false),
         };
         match kind {
-            Some(TypeKind::Array { len, elem }) => {
+            Some(TypeKind::Array { len, elem } | TypeKind::EnumArray { len, elem, .. }) => {
                 let p = if via_ptr {
                     self.expr(x)
                 } else {
@@ -1242,15 +1400,36 @@ impl<'a> Lower<'a> {
             let bl = self.local_of(base);
             let ll = len.map(|n| self.local_of(n));
             let iv = self.expr(i);
-            let iv = self.widen_i64(it, iv);
+            let iv = self.index_value(x, it, iv);
             let base = self.local_get(bl, Ty::Ptr);
             let len = ll.map(|l| self.local_get(l, Ty::I64));
             return self.elem_addr(base, len, elem, iv, Some(i.id.0));
         }
         let (base, len, elem) = self.seq(x);
         let iv = self.expr(i);
-        let iv = self.widen_i64(it, iv);
+        let iv = self.index_value(x, it, iv);
         self.elem_addr(base, len, elem, iv, Some(i.id.0))
+    }
+
+    /// The element number of index value `iv` (of type `it`) into `x`: an enumerated
+    /// array's index less its smallest value, subtracted in the enum's type before widening
+    /// (upstream `lb_build_addr` for `Type_EnumeratedArray`, M5).
+    fn index_value(&mut self, x: &'a Expr, it: TypeId, iv: ValueId) -> ValueId {
+        let xt = self.ty(x);
+        let xt = match self.base_kind(xt) {
+            Some(TypeKind::Pointer(inner)) => inner,
+            _ => xt,
+        };
+        if let Some(TypeKind::EnumArray { min, .. }) = self.base_kind(xt)
+            && min != 0
+        {
+            let mt = self.mt(it);
+            let ty = self.sty(mt);
+            let m = self.iconst(ty, min as u64);
+            let d = self.arith_any(BinaryOp::Sub, mt, mt, iv, m);
+            return self.widen_i64(it, d);
+        }
+        self.widen_i64(it, iv)
     }
 
     fn elem_addr(&mut self, base: ValueId, len: Option<ValueId>, elem: TypeId, iv: ValueId, at: Option<u32>) -> ValueId {
@@ -1289,6 +1468,7 @@ impl<'a> Lower<'a> {
             ExprKind::Binary { op: BinaryOp::CmpAnd | BinaryOp::CmpOr, .. }
             | ExprKind::Ternary { .. }
             | ExprKind::TypeAssert { .. }
+            | ExprKind::MaybeUnwrap(_)
             | ExprKind::OrReturn(_)
             | ExprKind::OrElse { .. }
             | ExprKind::OrBranch { .. } => true,
@@ -1386,7 +1566,12 @@ impl<'a> Lower<'a> {
         if from == to || to == TypeId::INVALID || from == TypeId::INVALID {
             return v;
         }
-        if to.core() == Core::Union && from.core() != Core::Union {
+        // A union that is itself a variant of `to` (M5: `os.Error` in a `union { .., os.Error }`)
+        // is stored like any other variant.
+        let union_variant = from.core() == Core::Union
+            && !self.tt.identical(from, to)
+            && matches!(self.base_kind(to), Some(TypeKind::Union(u)) if u.variants.iter().any(|&x| self.tt.variant_matches(x, from)));
+        if to.core() == Core::Union && (from.core() != Core::Union || union_variant) {
             if from == TypeId::UNTYPED_NIL {
                 return self.zero_value(to);
             }
@@ -1534,9 +1719,21 @@ impl<'a> Lower<'a> {
                 let lt = self.ty(l);
                 let rt = self.ty(r);
                 if op.is_comparison() {
-                    let ot = if lt.is_untyped() { rt } else { lt };
+                    // A variant compared with its union converts to the union (M5).
+                    let ot = if lt.is_untyped() || (rt.core() == Core::Union && lt.core() != Core::Union) { rt } else { lt };
+                    let mixed_union =
+                        ot.core() == Core::Union && (lt.core() != Core::Union || rt.core() != Core::Union) && !lt.is_untyped() && !rt.is_untyped();
+                    let ab = if mixed_union { self.vals_list(&[l, r], Some(&[ot, ot])) } else { self.vals_list(&[l, r], None) };
+                    if ot.is_endian() {
+                        // In the native type (M5).
+                        let (a, b) = (self.endian_to_native(ot, ab[0]), self.endian_to_native(ot, ab[1]));
+                        V::S(self.compare_v(op, ot.native(), a, b))
+                    } else {
+                        V::S(self.compare_v(op, ot, ab[0], ab[1]))
+                    }
+                } else if t.is_endian() && !matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
                     let ab = self.vals_list(&[l, r], None);
-                    V::S(self.compare_v(op, ot, ab[0], ab[1]))
+                    self.endian_arith(op, t, ab[0], ab[1])
                 } else if is_wide(t) {
                     let ab = self.vals_list(&[l, r], None);
                     self.wide_arith(op, t, rt, ab[0], ab[1])
@@ -1610,6 +1807,10 @@ impl<'a> Lower<'a> {
                     let xt = self.ty(xi);
                     let v = self.val(xi);
                     V::S(self.mem_of(v, xt))
+                } else if let ExprKind::Index { x: m, i } = xi.kind
+                    && self.is_map_index(xi)
+                {
+                    V::S(self.map_get_ptr(self.ex(m), self.ex(i)))
                 } else {
                     match self.place(x) {
                         Place::Mem(p) => V::S(p),
@@ -1624,7 +1825,7 @@ impl<'a> Lower<'a> {
             }
             ExprKind::Slice { x, lo, hi } => self.slice(e, self.ex(x), lo.map(|l| self.ex(l)), hi.map(|h| self.ex(h))),
             ExprKind::Compound { elems, .. } => self.compound(e, self.ls(elems)),
-            ExprKind::TypeAssert { x, .. } => {
+            ExprKind::TypeAssert { x, .. } | ExprKind::MaybeUnwrap(x) => {
                 // The single-value form fails when the value holds another type: with the
                 // runtime, through `runtime.type_assertion_check2_*` (upstream
                 // `lb_emit_union_cast`/`lb_emit_any_cast`), which reports and traps;
@@ -1724,7 +1925,7 @@ impl<'a> Lower<'a> {
             ExprKind::OrBranch { x, is_continue, label } => return self.or_branch(self.ex(x), is_continue, label),
             _ => {}
         }
-        if let ExprKind::TypeAssert { x, .. } = inner.kind
+        if let ExprKind::TypeAssert { x, .. } | ExprKind::MaybeUnwrap(x) = inner.kind
             && self.ck.ok_asserts.contains(&self.ck.key(inner.id.0))
         {
             let t = self.ty(inner);
@@ -1740,13 +1941,43 @@ impl<'a> Lower<'a> {
 
     fn conversion(&mut self, x: &'a Expr, to: TypeId) -> V {
         let from = self.ty(x);
+        // An explicit conversion of a constant to a union stays a constant upstream
+        // (`check_cast`), emitted with its tag: `Inner(Gen.None)` is not nil (M5).
+        if to.core() == Core::Union && from.core() != Core::Union && from != TypeId::UNTYPED_NIL && self.ck.const_of(x.id).is_some() {
+            let vt = if from.is_untyped() { from.default_type() } else { from };
+            let v = self.val_as(x, vt);
+            return self.make_union_ex(to, vt, v, false);
+        }
+        // A basic constant cast to an array type (M5, `([3]f32)(1.5)`): a run-time value,
+        // the constant converted to the element type in every element.
+        if let Some(TypeKind::Array { len, elem }) = self.base_kind(to)
+            && !self.agg(from)
+        {
+            let v = self.val(x);
+            let ev = if from == elem {
+                v
+            } else {
+                let (fm, em) = (self.mt(from), self.mt(elem));
+                V::S(self.convert(fm, em, Self::scalar(v)))
+            };
+            return self.broadcast(ev, elem, to, len as u32, elem);
+        }
         let v = self.val(x);
+        // M5: `f16`, endian-specific, complex and quaternion types.
+        let ext = |t: TypeId| t.is_endian() || t.is_complex_like() || t.core() == Core::F16;
+        if ext(from) || ext(to) {
+            let (fm, tm) = (self.mt(from), self.mt(to));
+            return self.ext_convert(fm, tm, v);
+        }
         if is_wide(from) || is_wide(to) {
             return self.wide_convert(from, to, v);
         }
         if from.core() == Core::Cstring && to.core() == Core::String {
             // Upstream `lb_emit_conv`: `runtime.cstring_to_string` (nil gives "").
             return self.runtime_call("cstring_to_string", vec![v]).swap_remove(0).0;
+        }
+        if from.core() == Core::Cstring16 && to.core() == Core::String16 {
+            return self.runtime_call("cstring16_to_string16", vec![v]).swap_remove(0).0;
         }
         if self.agg(to) || self.agg(from) {
             return self.coerce(v, from, to);
@@ -1772,6 +2003,25 @@ impl<'a> Lower<'a> {
 
     fn compound(&mut self, e: &'a Expr, elems: &'a [ExprId]) -> V {
         let t = self.ty(e);
+        if t.core() == Core::Any {
+            // `any{data, id}` (M5): the two words of an `any`.
+            let s = self.temp(t);
+            let p = self.slot_addr(s);
+            self.memzero(p, 16);
+            for &el in elems {
+                let idx = *self.ck.field_elems.get(&self.ck.key(el.0)).expect("checked field");
+                let ve = match self.ex(el).kind {
+                    ExprKind::FieldValue { value, .. } => self.ex(value),
+                    _ => self.ex(el),
+                };
+                let fty = if idx == 0 { TypeId::RAWPTR } else { TypeId::TYPEID };
+                let v = self.val_as(ve, fty);
+                let p = self.slot_addr(s);
+                let dst = self.ptr_add(p, idx * 8);
+                self.store_mem(dst, fty, v);
+            }
+            return V::M(self.slot_addr(s));
+        }
         match self.base_kind(t) {
             Some(TypeKind::Struct(st)) => {
                 let s = self.temp(t);
@@ -1793,7 +2043,7 @@ impl<'a> Lower<'a> {
                 }
                 V::M(self.slot_addr(s))
             }
-            Some(TypeKind::Array { elem, .. } | TypeKind::Simd { elem, .. }) => {
+            Some(TypeKind::Array { elem, .. } | TypeKind::Simd { elem, .. } | TypeKind::EnumArray { elem, .. }) => {
                 let s = self.temp(t);
                 let size = self.size(t);
                 let p = self.slot_addr(s);
@@ -1804,10 +2054,14 @@ impl<'a> Lower<'a> {
                         ExprKind::FieldValue { value, .. } => (*self.ck.field_elems.get(&self.ck.key(el.0)).expect("checked index") as usize, self.ex(value)),
                         _ => (k, self.ex(el)),
                     };
+                    // A ranged element (`lo..=hi = v`) evaluates its value once.
+                    let n = self.ck.field_ranges.get(&self.ck.key(el.0)).copied().unwrap_or(1);
                     let v = self.val_as(ve, elem);
-                    let p = self.slot_addr(s);
-                    let dst = self.ptr_add(p, idx as u32 * es);
-                    self.store_mem(dst, elem, v);
+                    for j in 0..n {
+                        let p = self.slot_addr(s);
+                        let dst = self.ptr_add(p, (idx as u32 + j) * es);
+                        self.store_mem(dst, elem, v);
+                    }
                 }
                 V::M(self.slot_addr(s))
             }
@@ -1999,6 +2253,11 @@ impl<'a> Lower<'a> {
                 if xt.core() == Core::Map {
                     return V::S(self.map_len_cap(p, b == Builtin::Cap));
                 }
+                if matches!(xt.core(), Core::Cstring | Core::Cstring16) {
+                    let s = if matches!(self.base_kind(self.ty(x)), Some(TypeKind::Pointer(_))) { self.load(Ty::Ptr, p, 0) } else { Self::scalar(v) };
+                    let f = if xt.core() == Core::Cstring { "cstring_len" } else { "cstring16_len" };
+                    return self.runtime_call(f, vec![V::S(s)])[0].0;
+                }
                 // `Raw_Dynamic_Array{data, len, cap, allocator}`; a slice's capacity is its length.
                 let off = if b == Builtin::Cap && xt.core() == Core::DynArray { 16 } else { 8 };
                 V::S(self.load(Ty::I64, p, off))
@@ -2048,6 +2307,22 @@ impl<'a> Lower<'a> {
                 let gt_hi = self.less(t, h, x);
                 V::S(self.select(gt_hi, h, x, ty))
             }
+            Builtin::Abs if is_wide(self.mt(self.ty(args[0]))) => {
+                // 128-bit (M5): with m = x >> 127 (arithmetic), (x ~ m) - m.
+                let t = self.mt(self.ty(args[0]));
+                let x = self.val_as(args[0], t);
+                if t.is_unsigned_int() {
+                    return x;
+                }
+                let (lo, hi) = self.halves(x);
+                let s63 = self.iconst(Ty::I64, 63);
+                let m = self.b.ins(InstKind::Bin { op: BinOp::AShr, ty: Ty::I64, a: hi, b: s63 }, Ty::I64);
+                let xl = self.b.ins(InstKind::Bin { op: BinOp::Xor, ty: Ty::I64, a: lo, b: m }, Ty::I64);
+                let xh = self.b.ins(InstKind::Bin { op: BinOp::Xor, ty: Ty::I64, a: hi, b: m }, Ty::I64);
+                let xv = self.wide(xl, xh);
+                let mv = self.wide(m, m);
+                self.wide_arith(BinaryOp::Sub, t, t, xv, mv)
+            }
             Builtin::Abs => {
                 let t = self.ty(args[0]);
                 let t = self.mt(t);
@@ -2067,6 +2342,11 @@ impl<'a> Lower<'a> {
                     let n = self.b.ins(InstKind::Un { op: UnOp::Neg, ty, a: x }, ty);
                     V::S(self.select(neg, n, x, ty))
                 }
+            }
+            Builtin::Component(k) => {
+                let t = self.ty(args[0]);
+                let v = self.val(args[0]);
+                self.component(t, v, k as u32)
             }
             Builtin::SizeOf | Builtin::AlignOf | Builtin::OffsetOf | Builtin::TypeOf | Builtin::TypeidOf => unreachable!("folded by the checker"),
             Builtin::TypeInfoOf => unreachable!("lowered by `type_info_of`"),

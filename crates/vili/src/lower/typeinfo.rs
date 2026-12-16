@@ -250,6 +250,16 @@ impl<'a> Lower<'a> {
                     let o = f(self, "signed");
                     rec.put(o, 1, i.signed() as u64);
                 }
+                // `endianness`: `.Little` = 1, `.Big` = 2 (M5).
+                Core::EndianInt(i, e) => {
+                    let (os, oe) = (f(self, "signed"), f(self, "endianness"));
+                    rec.put(os, 1, i.signed() as u64);
+                    rec.put(oe, 1, if e == crate::types::Endian::Little { 1 } else { 2 });
+                }
+                Core::EndianFloat(_, e) => {
+                    let oe = f(self, "endianness");
+                    rec.put(oe, 1, if e == crate::types::Endian::Little { 1 } else { 2 });
+                }
                 Core::String | Core::Cstring | Core::String16 | Core::Cstring16 => {
                     let (oc, oe) = (f(self, "is_cstring"), f(self, "encoding"));
                     rec.put(oc, 1, matches!(t.core(), Core::Cstring | Core::Cstring16) as u64);
@@ -267,6 +277,17 @@ impl<'a> Lower<'a> {
                 rec.put(os, 8, self.size(elem) as u64);
                 rec.put(oc, 8, len);
             }
+            TypeKind::EnumArray { elem, index, min, len, sparse } => {
+                let (oe, oi, os, oc) = (f(self, "elem"), f(self, "index"), f(self, "elem_size"), f(self, "count"));
+                let (omin, omax, osp) = (f(self, "min_value"), f(self, "max_value"), f(self, "is_sparse"));
+                self.ti_addr(&mut rec, oe, TiEntry::Type(elem));
+                self.ti_addr(&mut rec, oi, TiEntry::Type(index));
+                rec.put(os, 8, self.size(elem) as u64);
+                rec.put(oc, 8, len);
+                rec.put(omin, 8, min as i64 as u64);
+                rec.put(omax, 8, (min + len as i128 - 1).max(min) as i64 as u64);
+                rec.put(osp, 1, sparse as u64);
+            }
             TypeKind::Slice(elem) | TypeKind::DynArray(elem) => {
                 let (oe, os) = (f(self, "elem"), f(self, "elem_size"));
                 self.ti_addr(&mut rec, oe, TiEntry::Type(elem));
@@ -276,7 +297,7 @@ impl<'a> Lower<'a> {
                 let (opa, ore, ov, oc) = (f(self, "params"), f(self, "results"), f(self, "variadic"), f(self, "convention"));
                 self.ti_addr(&mut rec, opa, TiEntry::Params { proc: t, results: false });
                 self.ti_addr(&mut rec, ore, TiEntry::Params { proc: t, results: true });
-                let odin_variadic = self.tt.proc_names.get(&t).is_some_and(|n| n.variadic.is_some());
+                let odin_variadic = self.tt.proc_names(t).is_some_and(|n| n.variadic.is_some());
                 rec.put(ov, 1, (p.variadic || odin_variadic) as u64);
                 let cc = match p.cc {
                     TyCallConv::Odin => 1,
@@ -312,7 +333,7 @@ impl<'a> Lower<'a> {
                 }
                 let (oc, ofl, oeq) = (f(self, "field_count"), f(self, "flags"), f(self, "equal"));
                 rec.put(oc, 4, n as u64);
-                let fl = st.packed as u64 | (st.raw_union as u64) << 1 | ((st.align != 0) as u64) << 3;
+                let fl = st.packed as u64 | (st.raw_union as u64) << 1 | (st.all_or_none as u64) << 2 | ((st.align != 0) as u64) << 3;
                 rec.put(ofl, 1, fl);
                 if self.tt.comparable(t) && !self.tt.simple_compare(t) {
                     let h = self.helper(Helper::Equal(b));
@@ -384,7 +405,10 @@ fn record_name(tt: &TypeTable, t: TypeId) -> &'static str {
         TypeKind::Predeclared => match t.core() {
             Core::Int(IntTy::Rune) => "Type_Info_Rune",
             Core::Int(_) => "Type_Info_Integer",
-            Core::F16 | Core::F32 | Core::F64 => "Type_Info_Float",
+            Core::EndianInt(..) => "Type_Info_Integer",
+            Core::F16 | Core::F32 | Core::F64 | Core::EndianFloat(..) => "Type_Info_Float",
+            Core::Complex(_) => "Type_Info_Complex",
+            Core::Quaternion(_) => "Type_Info_Quaternion",
             Core::String | Core::Cstring | Core::String16 | Core::Cstring16 => "Type_Info_String",
             Core::Bool | Core::B8 | Core::B16 | Core::B32 | Core::B64 => "Type_Info_Boolean",
             Core::Rawptr => "Type_Info_Pointer",
@@ -404,6 +428,7 @@ fn record_name(tt: &TypeTable, t: TypeId) -> &'static str {
         TypeKind::Proc(_) => "Type_Info_Procedure",
         TypeKind::Map { .. } => "Type_Info_Map",
         TypeKind::Simd { .. } => "Type_Info_Simd_Vector",
+        TypeKind::EnumArray { .. } => "Type_Info_Enumerated_Array",
     }
 }
 
@@ -422,7 +447,7 @@ fn params_types(tt: &mut TypeTable, proc: TypeId, results: bool) -> Vec<TypeId> 
 }
 
 fn params_names(tt: &TypeTable, proc: TypeId, results: bool) -> Vec<String> {
-    let names = tt.proc_names.get(&proc);
+    let names = tt.proc_names(proc);
     let n = params_types_len(tt, proc, results);
     (0..n)
         .map(|i| {

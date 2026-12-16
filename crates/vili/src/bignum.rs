@@ -583,6 +583,29 @@ impl Rat {
     pub fn is_integer(&self) -> bool {
         self.den == BigInt::from_u128(1)
     }
+    /// Upstream `write_exact_value_to_string` of a rational: the integer, or `num.0/den`.
+    pub fn exact_string(&self) -> String {
+        if self.is_integer() { self.num.to_decimal() } else { format!("{}.0/{}", self.num.to_decimal(), self.den.to_decimal()) }
+    }
+    /// The exact value of a finite f64.
+    pub fn from_f64(f: f64) -> Option<Rat> {
+        if !f.is_finite() {
+            return None;
+        }
+        let bits = f.to_bits();
+        let neg = bits >> 63 != 0;
+        let exp = ((bits >> 52) & 0x7ff) as i64;
+        let frac = bits & ((1u64 << 52) - 1);
+        let (m, e) = if exp == 0 { (frac, -1074) } else { (frac | (1u64 << 52), exp - 1075) };
+        let m = BigInt::from_u128(m as u128);
+        let m = if neg { m.neg() } else { m };
+        let two = BigInt::from_u128(2);
+        let mut p = BigInt::from_u128(1);
+        for _ in 0..e.unsigned_abs() {
+            p = p.mul(&two);
+        }
+        Some(if e >= 0 { Rat::from_int(m.mul(&p)) } else { Rat::new(m, p) })
+    }
     /// The integer part (truncated toward zero).
     pub fn trunc(&self) -> BigInt {
         self.num.divrem(&self.den).0
@@ -645,6 +668,17 @@ impl Rat {
             }
             Rounded::Finite { neg, field, frac } => f32::from_bits((neg as u32) << 31 | (field as u32) << 23 | frac as u32),
         }
+    }
+
+    /// Correctly rounded conversion straight to binary16 (one rounding, as upstream's
+    /// `big_rat_to_float(.., 10, 15)`), as its value in f64 (M5).
+    pub fn to_f16(&self) -> f64 {
+        let bits: u16 = match self.round_binary(10, 15) {
+            Rounded::Zero(neg) => (neg as u16) << 15,
+            Rounded::Inf(neg) => (neg as u16) << 15 | 0x7c00,
+            Rounded::Finite { neg, field, frac } => (neg as u16) << 15 | (field as u16) << 10 | frac as u16,
+        };
+        crate::floatbits::f16_to_f64(bits)
     }
 
     /// Round to an IEEE binary format with `mant` stored fraction bits and exponent bias

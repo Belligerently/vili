@@ -8,8 +8,26 @@ use crate::types::TypeKind;
 impl<'a> Checker<'a> {
     pub(super) fn run(&mut self) -> PResult<()> {
         self.universe();
-        if self.nm(&self.file.package) != "main" {
-            return err(at(self.file.package.span), Category::Unsupported, "only 'package main' is supported by Vili (M1 subset)");
+        // Package names are unique in a program (upstream `check_unique_package_names`: they
+        // prefix link names). Any name is allowed for the initial package (M5; Vili required
+        // `package main` since M1).
+        let mut seen: FxHashMap<&str, usize> = FxHashMap::default();
+        for (i, p) in self.file.packages.iter().enumerate() {
+            let name = self.nm(&p.name);
+            if seen.insert(name, i).is_some() {
+                // Reported at the `package` keyword of the clause (upstream `pkg_decl`).
+                let mut span = p.name.span;
+                if let Some(src) = &self.prog.source {
+                    let lo = span.lo as usize;
+                    if let Some(k) = src.text.as_bytes()[..lo].iter().rposition(|&c| c == b'p')
+                        && src.text[k..lo].starts_with("package")
+                        && src.text[k + 7..lo].trim().is_empty()
+                    {
+                        span = Span::new(k, lo);
+                    }
+                }
+                return err(at(span), Category::Redeclared, format!("Duplicate declaration of 'package {name}'"));
+            }
         }
         self.out.tt.names.intern("_");
         // Pass 1: declare every package-level name (order independent, as in Odin), package
@@ -20,14 +38,26 @@ impl<'a> Checker<'a> {
         for &di in &self.file.top {
             self.collect_decl(di as usize, &mut foreign_procs, &mut whens)?;
         }
+        // A condition naming a constant that a `when` not yet decided declares is decided
+        // after it (M5: karl2d's `when AUDIO_BACKEND_NAME == ...` follows the `when` chain
+        // that declares the name's value in an `else when` branch); an undeclared name is
+        // reported once no other `when` can be decided.
         let mut k = 0;
+        let mut deferred = 0usize;
         while k < whens.len() {
             let (di, path) = whens[k].clone();
             k += 1;
             let prev = self.enter_file(self.file.decl_file[di] as usize);
             let r = self.collect_when(di, &path, &mut foreign_procs, &mut whens);
             self.leave(prev);
-            r?;
+            match r {
+                Err(d) if d.cat == Category::Undeclared && deferred <= whens.len() - k => {
+                    deferred += 1;
+                    whens.push((di, path));
+                }
+                Err(d) => return Err(d),
+                Ok(()) => deferred = 0,
+            }
         }
         // Foreign items are resolved on demand (like library declarations).
         for (di, path) in foreign_procs {
@@ -344,8 +374,15 @@ impl<'a> Checker<'a> {
                 }
             }
             Decl::Import { name, path, path_span, attrs, .. } => {
-                if let Some(a) = attrs.first() {
-                    return err(at(a.name.span), Category::Unsupported, format!("attribute '{}' on imports is not supported by Vili yet", self.nm(&a.name)));
+                // Upstream `import_decl_attribute`: `@(require)` only marks the import as used
+                // (for `-vet`), and `@(tag="...")` is a user tag; neither affects the program.
+                for a in attrs.iter() {
+                    match (self.nm(&a.name), a.value) {
+                        ("require", None) => {}
+                        ("require", Some(v)) => return err(at(self.ex(v).span), Category::InvalidOp, "Expected no parameter for 'require'"),
+                        ("tag", _) => {}
+                        (n, _) => return err(at(a.name.span), Category::Unsupported, format!("attribute '{n}' on imports is not supported by Vili yet")),
+                    }
                 }
                 let kind = match self.prog.imports.get(&(di as u32)) {
                     Some(crate::loader::ImportTarget::Package(p)) => SymKind::Package(*p),
@@ -353,10 +390,22 @@ impl<'a> Checker<'a> {
                     Some(crate::loader::ImportTarget::Builtin) => SymKind::BuiltinPkg,
                     None => return err(at(*path_span), Category::Unsupported, format!("import {path:?} was not loaded")),
                 };
-                // Upstream: the import name is the alias, else the imported package's name.
+                // Upstream (`check_add_import_decl`, `path_to_entity_name`): the import name is
+                // the alias, else the last element of the imported directory's path when that
+                // is an identifier (`import "core:math/bits"` declares `bits`, although the
+                // package is `math_bits`), else `_`. M5: Vili used the package's own name.
                 let name = match (name, &kind) {
                     (Some(n), _) => *n,
-                    (None, SymKind::Package(p)) => Name { sym: self.file.packages[*p].name.sym, span: *path_span },
+                    (None, SymKind::Package(p)) => {
+                        let last = self.prog.pkg_dirs[*p].trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_string();
+                        let ident = last.chars().next().is_some_and(|c| c == '_' || c.is_alphabetic()) && last.chars().all(|c| c == '_' || c.is_alphanumeric());
+                        match self.file.names.lookup(&last) {
+                            Some(sym) if ident && last != "_" => Name { sym, span: *path_span },
+                            // Not an identifier, or never spelled in the source: nothing can
+                            // refer to it.
+                            _ => return Ok(()),
+                        }
+                    }
                     (None, _) => {
                         let last = path.rsplit([':', '/']).next().unwrap_or(path);
                         match self.file.names.lookup(last) {
@@ -436,7 +485,8 @@ impl<'a> Checker<'a> {
 
     fn foreign_proc(&mut self, di: usize, path: &[usize]) -> PResult<SymKind> {
         let Decl::ForeignBlock { lib, attrs: battrs, .. } = &self.file.decls[di] else { unreachable!() };
-        if let Some(lib) = lib {
+        // `foreign _ { ... }` names no library (core:math's LLVM intrinsics).
+        if let Some(lib) = lib.as_ref().filter(|l| self.nm(l) != "_") {
             match self.lookup(lib.sym).map(|s| &self.out.syms[s].kind) {
                 Some(SymKind::ForeignLib(_)) => {}
                 Some(_) => return err(at(lib.span), Category::TypeMismatch, format!("'{}' is not a foreign library", self.nm(lib))),
@@ -496,6 +546,7 @@ impl<'a> Checker<'a> {
             _ => return Ok(()),
         };
         self.out.syms[s].kind = SymKind::InProgress;
+        self.in_progress_decls.insert(s, di);
         // Package-level declarations are resolved in their package and file scope only.
         let saved = self.scopes.split_off(1);
         let saved_breaks = std::mem::take(&mut self.breakables);
@@ -511,6 +562,11 @@ impl<'a> Checker<'a> {
             Some((fdi, path)) => self.foreign_proc(fdi, &path).map(|k| self.out.syms[s].kind = k),
             None => self.resolve_decl(s, di),
         };
+        self.in_progress_decls.remove(&s);
+        // A failed resolution can be retried (a `when` condition decided later, above).
+        if r.is_err() && matches!(self.out.syms[s].kind, SymKind::InProgress) {
+            self.out.syms[s].kind = SymKind::Pending(di);
+        }
         self.out.inst.set(saved_inst);
         self.deferred_lits = saved_lits;
         self.dep_stack = saved_deps;
@@ -520,6 +576,49 @@ impl<'a> Checker<'a> {
         self.cur_proc = saved_proc;
         self.defer_depth = saved_defer;
         r
+    }
+
+    /// A package-level type alias referred to from inside its own value (M5, upstream
+    /// `tests/issues/test_issue_5097`): `Node_Ptr :: ^Node` with `Node :: struct { next:
+    /// Node_Ptr }`, resolved from `Node_Ptr`, reaches `Node_Ptr` again while it is in
+    /// progress. Its value is a type expression whose named types are already declared
+    /// (a struct's name is declared before its fields), so it is resolved again in its own
+    /// scope; types are hash-consed, so both resolutions give the same type. A real cycle
+    /// (`A :: B; B :: A`, `P :: ^P`) reaches the alias again while it is re-resolved and is
+    /// refused. Returns `None` when `s` is not such an alias.
+    pub(super) fn reresolve_alias(&mut self, s: SymId) -> PResult<Option<TypeId>> {
+        let Some(&di) = self.in_progress_decls.get(&s) else { return Ok(None) };
+        if self.reresolving.contains(&s) {
+            return Ok(None);
+        }
+        let file = self.file;
+        let Decl::Const { ty: None, value, .. } = &file.decls[di] else { return Ok(None) };
+        let value = self.ex(*value);
+        let is_type = |k: &ExprKind| {
+            matches!(
+                k,
+                ExprKind::PointerType(_)
+                    | ExprKind::MultiPointerType(_)
+                    | ExprKind::SliceType(_)
+                    | ExprKind::DynArrayType(_)
+                    | ExprKind::MapType { .. }
+                    | ExprKind::Ident(_)
+                    | ExprKind::Selector { .. }
+            )
+        };
+        if !is_type(&super::strip_parens(file, value).kind) {
+            return Ok(None);
+        }
+        self.reresolving.push(s);
+        let saved = self.scopes.split_off(1);
+        let saved_proc = self.cur_proc.take();
+        let prev = self.enter_file(file.decl_file[di] as usize);
+        let r = self.resolve_type(value);
+        self.leave(prev);
+        self.scopes.extend(saved);
+        self.cur_proc = saved_proc;
+        self.reresolving.pop();
+        r.map(Some)
     }
 
     pub(super) fn resolve_decl(&mut self, s: SymId, di: usize) -> PResult<()> {
@@ -592,9 +691,15 @@ impl<'a> Checker<'a> {
                             None => self.default_type_of(v, &op)?,
                         };
                         self.convert(v, &op, t, "variable declaration")?;
-                        let cv = self.out.const_of(v.id).cloned();
+                        let mut cv = self.out.const_of(v.id).cloned();
                         let is_nil = matches!(self.sym_kind_of(v), Some(SymKind::Nil));
-                        if cv.is_none() && !is_nil {
+                        // A constant stored in a union (M5): written by the static
+                        // initializer, which adds the variant's tag.
+                        if cv.is_some() && t.core() == Core::Union && op.ty.core() != Core::Union {
+                            init_expr = Some((v.id, self.out.inst.get()));
+                            cv = None;
+                        }
+                        if cv.is_none() && !is_nil && init_expr.is_none() {
                             if self.static_foldable(v, t) {
                                 init_expr = Some((v.id, self.out.inst.get()));
                             } else {
@@ -642,9 +747,22 @@ impl<'a> Checker<'a> {
         let op = self.expr(value, declared)?;
         match op.kind {
             OpKind::TypeExpr(t) if declared.is_none() => return Ok(SymKind::TypeName(t)),
+            // An alias of a polymorphic record (M5).
+            OpKind::RecordTemplate(i) if declared.is_none() => return Ok(SymKind::RecordTemplate(i)),
+            OpKind::RecordTemplate(_) => return err(at(value.span), Category::TypeMismatch, "a type cannot be the value of a typed constant"),
             OpKind::TypeExpr(_) => return err(at(value.span), Category::TypeMismatch, "a type cannot be the value of a typed constant"),
+            // Aliases of built-in procedures, intrinsics and procedures (M5: upstream
+            // `log2 :: intrinsics.constant_log2` in `core:sys/posix`).
+            OpKind::Builtin(b) if declared.is_none() => return Ok(SymKind::Builtin(b)),
+            OpKind::ProcRef if declared.is_none() => {
+                let aliased = self.out.ident(strip_parens(self.file, value).id).map(|s| self.out.syms[s].kind.clone());
+                match aliased {
+                    Some(k @ (SymKind::Proc(_) | SymKind::ProcGroup(_))) => return Ok(k),
+                    _ => return err(at(value.span), Category::Unsupported, "this procedure alias is not supported by Vili yet"),
+                }
+            }
             OpKind::ProcRef | OpKind::Builtin(_) => {
-                return err(at(value.span), Category::Unsupported, "procedure aliases are not supported by Vili (M1 subset)");
+                return err(at(value.span), Category::TypeMismatch, "a procedure cannot be the value of a typed constant");
             }
             OpKind::NoValue | OpKind::Tuple(_) => return err(at(value.span), Category::TypeMismatch, "Expected a constant value"),
             OpKind::Value => {}
@@ -697,7 +815,7 @@ impl<'a> Checker<'a> {
         if let Some(v) = self.out.const_of(e.id) {
             return match v {
                 ConstVal::Str(_) => matches!(t.core(), Core::String | Core::Cstring),
-                _ => !crate::abi::is_aggregate(t) && !matches!(t.core(), Core::Union | Core::Any | Core::Typeid),
+                _ => !crate::abi::is_aggregate_in(&self.out.tt, t) && !matches!(t.core(), Core::Union | Core::Any | Core::Typeid),
             };
         }
         match e.kind {
@@ -717,10 +835,9 @@ impl<'a> Checker<'a> {
                         .ls(elems)
                         .iter()
                         .all(|&el| self.out.field_elems.get(&self.out.key(el.0)).is_some_and(|&i| self.static_foldable(value(el), st.fields[i as usize].ty))),
-                    Some(TypeKind::Array { elem, .. } | TypeKind::Simd { elem, .. }) => self.ls(elems).iter().all(|&el| {
-                        let ranged = matches!(self.ex(el).kind, ExprKind::FieldValue { field, .. } if matches!(self.ex(field).kind, ExprKind::RangeKey { .. }));
-                        !ranged && self.static_foldable(value(el), elem)
-                    }),
+                    Some(TypeKind::Array { elem, .. } | TypeKind::Simd { elem, .. } | TypeKind::EnumArray { elem, .. }) => {
+                        self.ls(elems).iter().all(|&el| self.static_foldable(value(el), elem))
+                    }
                     _ => false,
                 }
             }
@@ -740,7 +857,12 @@ impl<'a> Checker<'a> {
             self.out.const_of(x.id).is_some()
                 || self.is_const_compound(x)
                 || matches!(x.kind, ExprKind::Ident(_) | ExprKind::Selector { .. })
-                    && self.out.ident(x.id).is_some_and(|s| matches!(self.out.syms[s].kind, SymKind::ConstExpr { .. } | SymKind::Nil))
+                    && self.out.ident(x.id).is_some_and(|s| match self.out.syms[s].kind {
+                        SymKind::ConstExpr { .. } | SymKind::Nil => true,
+                        // A procedure is a constant (M5, karl2d's backend tables).
+                        SymKind::Proc(p) => !self.out.procs[p].poly,
+                        _ => false,
+                    })
         })
     }
 
@@ -811,15 +933,37 @@ impl<'a> Checker<'a> {
         block: Option<&Attrs>,
     ) -> PResult<usize> {
         let foreign = block.is_some();
+        let a = self.attrs(attrs)?;
+        // M5: a foreign `llvm.*` name is an LLVM intrinsic, not a symbol. The scalar math
+        // ones that LLVM lowers to a libm call or to one exact instruction call libm here;
+        // any other is refused when a program reaches its declaration.
+        let libm = match a.link_name.as_deref().filter(|l| foreign && l.starts_with("llvm.")) {
+            Some(l) => match llvm_libm_name(l) {
+                Some(n) => Some(n),
+                None => {
+                    return err(
+                        at(name.span),
+                        Category::Unsupported,
+                        format!("the LLVM intrinsic '{l}' (foreign procedure '{}') is not supported by Vili yet", self.nm(name)),
+                    );
+                }
+            },
+            None => None,
+        };
+        // Upstream's "none" convention passes every argument directly; for the scalar
+        // signatures of the libm-mapped intrinsics that is the C convention.
+        let named = |n: &str| if n == "none" && libm.is_some() { Some(Cc::C) } else { cc_named(n) };
         let default = match block.and_then(|b| b.default_cc.as_deref()) {
-            Some(n) => {
-                cc_named(n).ok_or_else(|| Diag::new(lit.span, Category::Unsupported, format!("calling convention {n:?} is not supported by Vili yet")))?
-            }
+            Some(n) => named(n).ok_or_else(|| Diag::new(lit.span, Category::Unsupported, format!("calling convention {n:?} is not supported by Vili yet")))?,
             None if foreign => Cc::C,
             None => Cc::Odin,
         };
-        let cc = self.calling_convention(&lit.cc, default)?;
-        let a = self.attrs(attrs)?;
+        let cc = match &lit.cc {
+            Some((s, sp)) if s == "none" => {
+                named(s).ok_or_else(|| Diag::new(*sp, Category::Unsupported, format!("calling convention {s:?} is not supported by Vili yet")))?
+            }
+            _ => self.calling_convention(&lit.cc, default)?,
+        };
         // `linkage="strong"` (the runtime's C `main`) makes the symbol visible to the linker.
         let export = a.export || a.linkage.as_deref() == Some("strong");
         let link_name = a.link_name.clone().or_else(|| {
@@ -831,10 +975,30 @@ impl<'a> Checker<'a> {
             return Ok(self.poly_template(name, lit, decl, cc));
         }
         let sig = self.signature(lit, cc, foreign)?;
-        let SigInfo { params, names, results, result_names, c_vararg, defaults, variadic, ty } = sig;
+        let SigInfo { params, names, results, result_names, c_vararg, c_vararg_elem, defaults, variadic, ty } = sig;
+        if foreign {
+            let ln = link_name.clone().unwrap_or_else(|| self.nm(name).to_string());
+            let prev = self.foreign_links.get(&ln).copied();
+            match prev {
+                Some(prev) if !self.foreign_signatures_similar(prev, ty) => {
+                    return err(at(lit.span), Category::Redeclared, format!("Redeclaration of foreign procedure '{ln}' with different type signatures"));
+                }
+                Some(_) => {}
+                None => {
+                    self.foreign_links.insert(ln, ty);
+                }
+            }
+        }
+        if let Some(t) = c_vararg_elem {
+            self.out.c_vararg_elems.insert(self.out.procs.len(), t);
+        }
         let pname = self.nm(name);
         let pkg_name = self.nm(&self.file.packages.get(self.cur_pkg).map_or(self.file.package, |p| p.name));
-        let link = if foreign || export { link_name.unwrap_or_else(|| pname.to_string()) } else { link_name.unwrap_or_else(|| format!("{pkg_name}.{pname}")) };
+        let link = match libm {
+            Some(n) => n,
+            None if foreign || export => link_name.unwrap_or_else(|| pname.to_string()),
+            None => link_name.unwrap_or_else(|| format!("{pkg_name}.{pname}")),
+        };
         self.out.procs.push(ProcInfo {
             name: pname.to_string(),
             link_name: link,
@@ -865,8 +1029,12 @@ impl<'a> Checker<'a> {
             pkg: self.cur_pkg,
             body_checked: false,
             disabled: a.disabled,
+            deferred: None,
         });
         let pid = self.out.procs.len() - 1;
+        if let Some((kind, x)) = a.deferred {
+            self.resolve_deferred(pid, kind, x)?;
+        }
         if a.init {
             self.out.init_procs.push(pid);
         }
@@ -887,9 +1055,12 @@ impl<'a> Checker<'a> {
         let mut names = Vec::new();
         let mut defaults = Vec::new();
         let mut c_vararg = false;
+        let mut c_vararg_elem = None;
         let mut variadic = None;
-        if !lit.where_clauses.is_empty() {
-            return err(at(lit.span), Category::Unsupported, "'where' clauses are not supported by Vili yet");
+        // `where` clauses: evaluated per instance (`poly::instantiate`); a procedure without
+        // polymorphic parameters evaluates them once, here.
+        if !lit.where_clauses.is_empty() && !self.instantiating && !self.lit_is_poly(lit) {
+            self.where_clauses(&lit.where_clauses)?;
         }
         for p in &lit.params {
             if p.has(pflag::POLY_CONST) {
@@ -906,9 +1077,38 @@ impl<'a> Checker<'a> {
                 );
             }
             if p.c_vararg {
+                // `#c_vararg args: ..any`, or (M5) a typed `..T` (core:sys/posix
+                // `open :: proc(path: cstring, flags: O_Flags, #c_vararg mode: ..mode_t)`):
+                // each argument converts to `T`, then takes the C promotions.
                 let pty = p.ty.map(|t| self.ex(t));
-                if !pty.is_some_and(|pty| matches!(pty.kind, ExprKind::Ident(n) if self.sym_str(n) == "any")) || cc != Cc::C {
-                    return err(at(p.name.span), Category::Unsupported, "#c_vararg is only supported as '..any' on \"c\" procedures");
+                let is_any = pty.is_some_and(|pty| matches!(pty.kind, ExprKind::Ident(n) if self.sym_str(n) == "any"));
+                if cc != Cc::C {
+                    return err(at(p.name.span), Category::Unsupported, "#c_vararg is only supported on \"c\" procedures");
+                }
+                if !is_any {
+                    let Some(pty) = pty else { return err(at(p.name.span), Category::Syntax, "Expected a type for the parameter") };
+                    let t = self.resolve_type(pty)?;
+                    if !matches!(
+                        t.core(),
+                        Core::Int(_)
+                            | Core::Bool
+                            | Core::F32
+                            | Core::F64
+                            | Core::Cstring
+                            | Core::Rawptr
+                            | Core::Pointer
+                            | Core::MultiPointer
+                            | Core::Enum
+                            | Core::BitSet
+                    ) || is_wide(t)
+                    {
+                        return err(
+                            at(p.name.span),
+                            Category::Unsupported,
+                            format!("#c_vararg parameters of type '..{}' are not supported by Vili yet", self.tname(t)),
+                        );
+                    }
+                    c_vararg_elem = Some(t);
                 }
                 c_vararg = true;
                 continue;
@@ -931,6 +1131,29 @@ impl<'a> Checker<'a> {
             };
             if !foreign {
                 self.check_storable(t, p.name.span)?;
+            }
+            // A default value is resolved in the declaration's scope (M5, upstream
+            // `handle_parameter_value`): `access :: proc(..., amode: Mode_Flags = F_OK)` in
+            // core:sys/posix is called from core:os, where `F_OK` is not visible. Calls only
+            // reuse it. (Polymorphic instances keep checking at the call, as before.)
+            if let Some(d) = p.default
+                && !self.instantiating
+                && variadic != Some(params.len())
+            {
+                let de = self.ex(d);
+                let caller_directive = match de.kind {
+                    ExprKind::Directive { .. } => true,
+                    ExprKind::Call { callee, .. } => matches!(self.ex(callee).kind, ExprKind::Directive { .. }),
+                    _ => false,
+                };
+                if !caller_directive {
+                    let o = if self.out.ty(de.id) == TypeId::INVALID {
+                        self.expr(de, Some(t))?
+                    } else {
+                        Operand::value(self.out.ty(de.id), self.out.const_of(de.id).cloned())
+                    };
+                    self.convert(de, &o, t, "default parameter")?;
+                }
             }
             params.push(t);
             names.push(self.nm(&p.name).to_string());
@@ -964,32 +1187,27 @@ impl<'a> Checker<'a> {
             Cc::Contextless => crate::types::table::CallConv::Contextless,
             Cc::Odin => crate::types::table::CallConv::Odin,
         };
+        let c_vararg_name = lit.params.iter().find(|p| p.c_vararg).map(|p| self.nm(&p.name).into());
+        let rnames: Box<[Box<str>]> = lit.results.iter().map(|(n, _)| n.as_ref().map_or("", |n| self.nm(n)).into()).collect();
+        let pnames =
+            crate::types::canon::ProcNames { params: names.iter().map(|n| n.as_str().into()).collect(), results: rnames, variadic, c_vararg: c_vararg_name };
         let ty = self.out.tt.intern(TypeKind::Proc(crate::types::ProcSig {
             params: params.clone().into(),
             results: results.clone().into(),
             cc: tcc,
             variadic: c_vararg,
+            odin_variadic: variadic.is_some(),
+            names: Some(Box::new(pnames)),
         }));
-        if !self.out.tt.proc_names.contains_key(&ty) {
-            let c_vararg_name = lit.params.iter().find(|p| p.c_vararg).map(|p| self.nm(&p.name).into());
-            let rnames: Box<[Box<str>]> = lit.results.iter().map(|(n, _)| n.as_ref().map_or("", |n| self.nm(n)).into()).collect();
-            let names = crate::types::canon::ProcNames {
-                params: names.iter().map(|n| n.as_str().into()).collect(),
-                results: rnames,
-                variadic,
-                c_vararg: c_vararg_name,
-            };
-            self.out.tt.proc_names.insert(ty, names);
-        }
         if cc == Cc::C && params.iter().chain(&results).any(|t| t.core() == Core::Simd) {
             // Upstream passes vectors in SIMD registers; Vili keeps them in memory.
             return err(at(lit.span), Category::Unsupported, "#simd parameters and results of \"c\" procedures are not supported by Vili yet");
         }
-        Ok(SigInfo { params, names, results, result_names, c_vararg, defaults, variadic, ty })
+        Ok(SigInfo { params, names, results, result_names, c_vararg, c_vararg_elem, defaults, variadic, ty })
     }
 
     /// A polymorphic template: no signature until instantiated.
-    fn poly_template(&mut self, name: &Name, lit: &ProcLit, decl: Option<usize>, cc: Cc) -> usize {
+    pub(super) fn poly_template(&mut self, name: &Name, lit: &ProcLit, decl: Option<usize>, cc: Cc) -> usize {
         let pkg_name = self.nm(&self.file.packages.get(self.cur_pkg).map_or(self.file.package, |p| p.name)).to_string();
         let pname = self.nm(name).to_string();
         self.out.procs.push(ProcInfo {
@@ -1022,12 +1240,58 @@ impl<'a> Checker<'a> {
             pkg: self.cur_pkg,
             body_checked: false,
             disabled: false,
+            deferred: None,
         });
         self.out.procs.len() - 1
     }
 
     /// The value of a default parameter expression (`#caller_location` and friends are
     /// evaluated at each call).
+    /// Upstream `are_signatures_similar_enough`: two foreign declarations of one link name
+    /// must agree in counts and variadic-ness, and parameter by parameter (results too) be
+    /// identical or interchangeable at the machine level (M5, approximated: pointer-like
+    /// types with each other, integer-like types of one size, structs of one size and
+    /// alignment, slices of similar elements).
+    fn foreign_signatures_similar(&mut self, a: TypeId, b: TypeId) -> bool {
+        let (Some(TypeKind::Proc(x)), Some(TypeKind::Proc(y))) = (self.base_kind(a), self.base_kind(b)) else {
+            return self.out.tt.identical(a, b);
+        };
+        if x.params.len() != y.params.len() || x.results.len() != y.results.len() || x.variadic != y.variadic || x.odin_variadic != y.odin_variadic {
+            return false;
+        }
+        let pairs: Vec<(TypeId, TypeId)> = x.params.iter().zip(y.params.iter()).chain(x.results.iter().zip(y.results.iter())).map(|(&p, &q)| (p, q)).collect();
+        pairs.into_iter().all(|(p, q)| self.parameter_similar(p, q))
+    }
+
+    fn parameter_similar(&mut self, x: TypeId, y: TypeId) -> bool {
+        if self.out.tt.identical(x, y) {
+            return true;
+        }
+        #[derive(PartialEq)]
+        enum Class {
+            Ptr,
+            Int(u64),
+            Struct(u64, u64, bool),
+            Slice(TypeId),
+            Other,
+        }
+        let class = |s: &mut Self, t: TypeId| -> Class {
+            let size = s.out.tt.size_of(t).unwrap_or(u64::MAX);
+            match (t.core(), s.base_kind(t)) {
+                (Core::Pointer | Core::MultiPointer | Core::Proc | Core::Rawptr | Core::Cstring | Core::Cstring16 | Core::Int(IntTy::Uintptr), _) => Class::Ptr,
+                (Core::Int(_) | Core::Enum | Core::BitSet | Core::Bool | Core::B8 | Core::B16 | Core::B32 | Core::B64, _) => Class::Int(size),
+                (Core::Struct, Some(TypeKind::Struct(st))) => Class::Struct(size, s.out.tt.align_of(t).unwrap_or(0), st.raw_union),
+                (Core::Slice, Some(TypeKind::Slice(e))) => Class::Slice(e),
+                _ => Class::Other,
+            }
+        };
+        match (class(self, x), class(self, y)) {
+            (Class::Slice(a), Class::Slice(b)) => self.parameter_similar(a, b),
+            (Class::Other, _) | (_, Class::Other) => false,
+            (a, b) => a == b,
+        }
+    }
+
     pub(super) fn default_param_operand(&mut self, d: &Expr) -> PResult<Operand> {
         if let ExprKind::Directive { name, .. } = d.kind {
             match self.nm(&name) {
@@ -1059,6 +1323,8 @@ pub(super) struct SigInfo {
     pub results: Vec<TypeId>,
     pub result_names: Vec<Name>,
     pub c_vararg: bool,
+    /// The element type of a typed `#c_vararg ..T` (None: `..any`).
+    pub c_vararg_elem: Option<TypeId>,
     pub defaults: Vec<Option<ExprId>>,
     pub variadic: Option<usize>,
     pub ty: TypeId,
@@ -1081,4 +1347,37 @@ fn cc_named(s: &str) -> Option<Cc> {
 /// Parameter names followed by result names (for redeclaration checks).
 fn params_names_and(params: &[Param], results: &[Name]) -> Vec<Name> {
     params.iter().filter(|p| !p.c_vararg).map(|p| p.name).chain(results.iter().copied()).collect()
+}
+
+/// The libm function equal to a scalar LLVM math intrinsic, `llvm.sin.f64` -> `sin`,
+/// `llvm.sin.f32` -> `sinf`. At `-o:none` LLVM lowers each of these to that call or to an
+/// instruction with the same correctly rounded or exact result (`llvm.fmuladd` fuses on
+/// AArch64, so it is `fma`). `f16` and vector forms have no libm equivalent.
+fn llvm_libm_name(link: &str) -> Option<String> {
+    let rest = link.strip_prefix("llvm.")?;
+    let (op, ty) = match rest.strip_suffix(".i32") {
+        Some(r) => r.rsplit_once('.')?,
+        None => rest.rsplit_once('.')?,
+    };
+    let suffix = match ty {
+        "f64" => "",
+        "f32" => "f",
+        _ => return None,
+    };
+    let int_arg = rest.ends_with(".i32");
+    let base = match op {
+        "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "sinh" | "cosh" | "tanh" | "exp" | "exp2" | "log" | "log2" | "log10" | "pow" | "sqrt"
+        | "floor" | "ceil" | "trunc" | "round" | "rint" | "nearbyint" | "copysign" | "fma"
+            if !int_arg =>
+        {
+            op
+        }
+        "fabs" if !int_arg => "fabs",
+        "fmuladd" if !int_arg => "fma",
+        "maxnum" if !int_arg => "fmax",
+        "minnum" if !int_arg => "fmin",
+        "ldexp" if int_arg => "ldexp",
+        _ => return None,
+    };
+    Some(format!("{base}{suffix}"))
 }

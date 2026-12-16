@@ -6,16 +6,15 @@
 //! `third_party/odin/LICENSE`) for the types Vili supports, so `typeid` values, and the
 //! runtime's type table probing, match the official compiler.
 //!
-//! Known difference: Vili interns procedure types structurally, and keeps the parameter
-//! names of the first signature of each shape; upstream hashes the names of each
-//! signature, so `proc(a: int)` and `proc(b: int)` get different typeids there (they are
-//! still the same type). See `TypeTable::proc_names`.
+//! Procedure parameter and result names are part of a procedure type's interning key, so
+//! `proc(a: int)` and `proc(b: int)` get different typeids, as upstream, while type
+//! identity ignores the names (`TypeTable::erased`).
 
 use super::table::{CallConv, TypeKind, TypeTable};
 use super::{Core, TypeId};
 
 /// Parameter and result names of a procedure type, for its canonical string.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ProcNames {
     pub params: Box<[Box<str>]>,
     pub results: Box<[Box<str>]>,
@@ -118,7 +117,7 @@ impl TypeTable {
     /// procedure type `t`.
     fn write_params(&self, t: TypeId, results: bool, s: &mut String) {
         let TypeKind::Proc(p) = self.kind(self.base(t).unwrap_or(t)) else { unreachable!("not a procedure type") };
-        let names = self.proc_names.get(&t);
+        let names = self.proc_names(t);
         s.push('(');
         if results {
             for (i, &rt) in p.results.iter().enumerate() {
@@ -197,6 +196,16 @@ impl TypeTable {
                 let _ = write!(s, "#simd[{len}]");
                 self.write_canonical(*elem, s);
             }
+            // Upstream `write_type_to_canonical_string` (M5).
+            TypeKind::EnumArray { elem, index, sparse, .. } => {
+                if *sparse {
+                    s.push_str("#sparse");
+                }
+                s.push('[');
+                self.write_canonical(*index, s);
+                s.push(']');
+                self.write_canonical(*elem, s);
+            }
             TypeKind::Map { key, value } => {
                 s.push_str("map[");
                 self.write_canonical(*key, s);
@@ -257,6 +266,9 @@ impl TypeTable {
                 if st.raw_union {
                     s.push_str("#raw_union");
                 }
+                if st.all_or_none {
+                    s.push_str("#all_or_none");
+                }
                 if st.min_field_align != 0 {
                     let _ = write!(s, "#min_field_align({})", st.min_field_align);
                 }
@@ -304,7 +316,7 @@ impl TypeTable {
 
 /// Upstream `quote_to_ascii`: a double-quoted string with non-printable and non-ASCII
 /// bytes escaped.
-fn quote_to_ascii(text: &str, s: &mut String) {
+pub(crate) fn quote_to_ascii(text: &str, s: &mut String) {
     use std::fmt::Write;
     s.push('"');
     for c in text.chars() {

@@ -1,0 +1,78 @@
+{
+ "bench_n": 3000,
+ "output": "48994186 49536410",
+ "sizes": {
+  "official -o:none": {
+   "exe_bytes": 92616,
+   "text_bytes": 32788
+  },
+  "official -o:minimal": {
+   "exe_bytes": 76056,
+   "text_bytes": 23828
+  },
+  "vili native": {
+   "exe_bytes": 89360,
+   "text_bytes": 41552
+  },
+  "vili native-baseline": {
+   "exe_bytes": 155432,
+   "text_bytes": 105948
+  },
+  "vili cranelift": {
+   "exe_bytes": 89312,
+   "text_bytes": 36076
+  }
+ },
+ "run": {
+  "official -o:none": {
+   "attempt_cvs": [
+    0.0015302688140799462
+   ],
+   "median_s": 0.3111060625,
+   "min_s": 0.3106435,
+   "cv": 0.0015302688140799462,
+   "peak_rss_median_bytes": 1736704.0,
+   "instructions_median": 4835040767.5
+  },
+  "official -o:minimal": {
+   "attempt_cvs": [
+    0.0016495853008857693
+   ],
+   "median_s": 0.29757583350000005,
+   "min_s": 0.297069625,
+   "cv": 0.0016495853008857693,
+   "peak_rss_median_bytes": 1703936.0,
+   "instructions_median": 5003518731.5
+  },
+  "vili native": {
+   "attempt_cvs": [
+    0.00380429940841625
+   ],
+   "median_s": 0.4066592090000001,
+   "min_s": 0.405731542,
+   "cv": 0.00380429940841625,
+   "peak_rss_median_bytes": 1736704.0,
+   "instructions_median": 9407482395.0
+  },
+  "vili native-baseline": {
+   "attempt_cvs": [
+    0.0016198620108882843
+   ],
+   "median_s": 2.450076833,
+   "min_s": 2.442710125,
+   "cv": 0.0016198620108882843,
+   "peak_rss_median_bytes": 1720320.0,
+   "instructions_median": 22150393892.0
+  },
+  "vili cranelift": {
+   "attempt_cvs": [
+    0.006320295341209707
+   ],
+   "median_s": 0.25837108350000004,
+   "min_s": 0.25788775,
+   "cv": 0.006320295341209707,
+   "peak_rss_median_bytes": 1720320.0,
+   "instructions_median": 6134351555.0
+  }
+ }
+}

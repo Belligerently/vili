@@ -1,0 +1,43 @@
+{
+ "kind": "branch",
+ "size": 1000000,
+ "seed": 1,
+ "backend": "native-baseline",
+ "modules": 1,
+ "funcs": 4216,
+ "blocks": 211716,
+ "oir_insts": 1037893,
+ "gen_ns": 24100750,
+ "verify_ns": 8270209,
+ "first_ns": 59310916,
+ "reps_ns": [
+  52401209,
+  51424667,
+  51959958
+ ],
+ "median_ns": 51959958,
+ "min_ns": 51424667,
+ "cv": 0.0077,
+ "ns_per_inst": 50.06,
+ "instructions_median": 969335706,
+ "instructions_per_inst": 933.9,
+ "codegen_ns": 48677353,
+ "object_ns": 3391932,
+ "translate_ns": 0,
+ "setup_ns": 0,
+ "alloc_bytes": 63159055,
+ "alloc_calls": 12968,
+ "footprint_peak_before": 47530440,
+ "footprint_peak_after": 75170296,
+ "obj_bytes": 12427504,
+ "text_bytes": 12102756,
+ "process": {
+  "wall_s": 0.26,
+  "user_s": 0.24,
+  "sys_s": 0.01,
+  "max_rss_bytes": 113262592,
+  "peak_footprint_bytes": 111804968,
+  "instructions_retired": 4211627083,
+  "cycles_elapsed": 809112080
+ }
+}

@@ -23,7 +23,7 @@ use std::fmt::Write;
 fn kind_name(k: &SymKind) -> Option<&'static str> {
     Some(match k {
         SymKind::Const { .. } | SymKind::ConstExpr { .. } => "Constant",
-        SymKind::TypeName(_) => "Type",
+        SymKind::TypeName(_) | SymKind::RecordTemplate(_) => "Type",
         SymKind::Var { is_param: true, .. } => "Parameter",
         SymKind::Var { .. } => "Variable",
         SymKind::Proc(_) => "Procedure",

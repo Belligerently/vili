@@ -29,6 +29,9 @@ pub(super) struct Attrs {
     pub disabled: bool,
     pub default_cc: Option<String>,
     pub rodata: bool,
+    /// `@(deferred_in=P)`, `deferred_out`, `deferred_in_out`, `deferred_none` (M5): the
+    /// procedure expression, resolved once the procedure is declared.
+    pub deferred: Option<(DeferKind, ExprId)>,
 }
 
 /// Attributes accepted without effect (see the module documentation).
@@ -52,6 +55,12 @@ const IGNORED: &[&str] = &[
     "priority_index",
     "extra_linker_flags",
     "ignore_duplicates",
+    // Inputs of upstream's atomics analysis (`check_atomics.cpp`: "None of these
+    // attributes affect code generation"); Vili does not run that analysis (M5).
+    "futex",
+    "futex_parameter",
+    "synchronizes",
+    "synchronizes_shared",
 ];
 
 impl<'a> Checker<'a> {
@@ -111,6 +120,21 @@ impl<'a> Checker<'a> {
                 }
                 "static" => r.static_ = true,
                 "rodata" => r.rodata = true,
+                "deferred_in" | "deferred_out" | "deferred_in_out" | "deferred_none" => {
+                    let Some(v) = a.value else {
+                        return err(at(a.name.span), Category::Syntax, format!("'{name}' expects a procedure"));
+                    };
+                    let kind = match name.as_str() {
+                        "deferred_in" => DeferKind::In,
+                        "deferred_out" => DeferKind::Out,
+                        "deferred_in_out" => DeferKind::InOut,
+                        _ => DeferKind::None,
+                    };
+                    if r.deferred.is_some() {
+                        return err(at(a.name.span), Category::InvalidOp, "A procedure can only have one 'deferred_*' attribute");
+                    }
+                    r.deferred = Some((kind, v));
+                }
                 "disabled" => r.disabled = self.attr_bool(a)?,
                 n if IGNORED.contains(&n) => {}
                 _ => return err(at(a.name.span), Category::Unsupported, format!("attribute '{name}' is not supported by Vili yet")),
@@ -128,5 +152,45 @@ impl<'a> Checker<'a> {
     /// The `builtin` attribute alone, read without evaluating the others (pass 1).
     pub(super) fn has_builtin_attr(&self, list: &[Attribute]) -> bool {
         list.iter().any(|a| self.nm(&a.name) == "builtin")
+    }
+}
+
+impl<'a> Checker<'a> {
+    /// Resolve procedure `pid`'s `deferred_*` attribute (upstream `check_proc_decl`'s
+    /// checks of `deferred_procedure`): the deferred procedure takes the call's arguments
+    /// (`in`), results (`out`), both (`in_out`) or nothing (`none`), with identical types.
+    pub(super) fn resolve_deferred(&mut self, pid: usize, kind: DeferKind, x: ExprId) -> PResult<()> {
+        let xe = self.ex(x);
+        self.expr(xe, None)?;
+        let target = self.out.ident(strip_parens(self.file, xe).id).and_then(|s| match &self.out.syms[s].kind {
+            SymKind::Proc(p) => Some(*p),
+            _ => None,
+        });
+        let Some(d) = target else {
+            return err(at(xe.span), Category::InvalidOp, format!("'{}' is not a procedure", self.text(xe)));
+        };
+        if self.out.procs[d].poly {
+            return err(at(xe.span), Category::Unsupported, "a polymorphic 'deferred_*' procedure is not supported by Vili yet");
+        }
+        let p = &self.out.procs[pid];
+        let want: Vec<TypeId> = match kind {
+            DeferKind::In => p.params.clone(),
+            DeferKind::Out => p.results.clone(),
+            DeferKind::InOut => p.params.iter().chain(&p.results).copied().collect(),
+            DeferKind::None => Vec::new(),
+        };
+        let got = self.out.procs[d].params.clone();
+        let same = want.len() == got.len() && want.iter().zip(&got).all(|(&a, &b)| self.out.tt.identical(a, b));
+        if !same || self.out.procs[d].variadic.is_some() || self.out.procs[d].c_vararg {
+            let what = match kind {
+                DeferKind::In => "the parameters of",
+                DeferKind::Out => "the results of",
+                DeferKind::InOut => "the parameters and results of",
+                DeferKind::None => "no parameters, as",
+            };
+            return err(at(xe.span), Category::TypeMismatch, format!("Deferred procedure '{}' must take {what} '{}'", self.text(xe), self.out.procs[pid].name));
+        }
+        self.out.procs[pid].deferred = Some((kind, d));
+        Ok(())
     }
 }

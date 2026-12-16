@@ -1,0 +1,26 @@
+SAME hello native
+SAME hello cranelift
+SAME p01_format native
+SAME p01_format cranelift
+SAME p02_unicode native
+SAME p02_unicode cranelift
+SAME p03_containers native
+SAME p03_containers cranelift
+SAME p04_generics native
+SAME p04_generics cranelift
+VILI-BUILD-FAIL p05_reflection native: <repo>/third_party/odin/core/reflect/reflect.odin(748:53) Error: [unsupported] '#soa' types are not supported by Vili yet
+VILI-BUILD-FAIL p05_reflection cranelift: <repo>/third_party/odin/core/reflect/reflect.odin(748:53) Error: [unsupported] '#soa' types are not supported by Vili yet
+SAME p06_file_io native
+SAME p06_file_io cranelift
+VILI-BUILD-FAIL p07_memory native: <repo>/third_party/odin/core/sync/atomic.odin(330:40) Error: [unsupported] intrinsics.atomic_exchange_explicit is not supported by Vili yet
+VILI-BUILD-FAIL p07_memory cranelift: <repo>/third_party/odin/core/sync/atomic.odin(330:40) Error: [unsupported] intrinsics.atomic_exchange_explicit is not supported by Vili yet
+SAME p08_packages native
+SAME p08_packages cranelift
+SAME p09_callbacks native
+SAME p09_callbacks cranelift
+SAME p10_errors native
+SAME p10_errors cranelift
+SAME p11_strings_builder native
+SAME p11_strings_builder cranelift
+SAME p12_parse_numbers native
+SAME p12_parse_numbers cranelift

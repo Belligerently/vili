@@ -48,6 +48,8 @@ pub struct StructType {
     pub fields: Box<[Field]>,
     pub packed: bool,
     pub raw_union: bool,
+    /// `#all_or_none` (M5): a literal sets every field or none.
+    pub all_or_none: bool,
     /// `#align(N)`: 0 when absent.
     pub align: u64,
     /// `#min_field_align(N)` / `#max_field_align(N)`: 0 when absent.
@@ -75,7 +77,15 @@ pub struct ProcSig {
     pub params: Box<[TypeId]>,
     pub results: Box<[TypeId]>,
     pub cc: CallConv,
+    /// `#c_vararg`.
     pub variadic: bool,
+    /// An Odin `..T` parameter (upstream `Proc.variadic`); its index is in `names`.
+    pub odin_variadic: bool,
+    /// Parameter and result names. They are part of the interning key, so signatures that
+    /// differ only in names are different types with different typeids, as upstream
+    /// (`type_to_canonical_string` writes the names). Type identity ignores them: see
+    /// `TypeTable::erased`.
+    pub names: Option<Box<super::canon::ProcNames>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -116,6 +126,15 @@ pub enum TypeKind {
         len: u64,
         elem: TypeId,
     },
+    /// `[Enum]T` and `#sparse [Enum]T` (M5): `len` elements, element `k` for the enum value
+    /// `min + k` (upstream `Type_EnumeratedArray`).
+    EnumArray {
+        elem: TypeId,
+        index: TypeId,
+        min: i128,
+        len: u64,
+        sparse: bool,
+    },
 }
 
 impl TypeKind {
@@ -134,6 +153,7 @@ impl TypeKind {
             TypeKind::Map { .. } => Core::Map,
             TypeKind::DynArray(_) => Core::DynArray,
             TypeKind::Simd { .. } => Core::Simd,
+            TypeKind::EnumArray { .. } => Core::EnumArray,
         }
     }
 }
@@ -149,8 +169,11 @@ pub struct TypeTable {
     pub(super) in_progress: Vec<TypeId>,
     /// Canonical entity names of named types (`pkg::Name`; `canon.rs`).
     pub canon: FxHashMap<TypeId, Box<str>>,
-    /// Parameter names of procedure types, those of the first signature of each shape.
-    pub proc_names: FxHashMap<TypeId, super::canon::ProcNames>,
+    /// For each type, the same type with every procedure parameter and result name removed,
+    /// recursively (itself when it has none). Upstream type identity
+    /// (`are_types_identical`, `check_tuple_names = false`) ignores those names, so identity
+    /// is equality of erased ids.
+    erased: Vec<TypeId>,
 }
 
 impl Default for TypeTable {
@@ -175,7 +198,7 @@ impl TypeTable {
             offsets: FxHashMap::default(),
             in_progress: Vec::new(),
             canon: FxHashMap::default(),
-            proc_names: FxHashMap::default(),
+            erased: (0..NUM_PREDECLARED as u8).map(TypeId::predeclared).collect(),
         }
     }
 
@@ -193,6 +216,7 @@ impl TypeTable {
         let id = TypeId::new(self.kinds.len(), core);
         self.kinds.push(kind);
         self.layouts.push(None);
+        self.erased.push(id);
         id
     }
 
@@ -201,9 +225,62 @@ impl TypeTable {
         if let Some(&t) = self.map.get(&kind) {
             return t;
         }
+        let erased_kind = self.erase_kind(&kind);
         let id = self.push(kind.clone(), kind.core());
-        self.map.insert(kind, id);
+        self.map.insert(kind.clone(), id);
+        if erased_kind != kind {
+            // Its components are already erased, so the erased type is its own erasure.
+            let e = self.intern(erased_kind);
+            self.erased[id.index()] = e;
+        }
         id
+    }
+
+    /// `t` without procedure parameter and result names (see the `erased` field).
+    pub fn erased(&self, t: TypeId) -> TypeId {
+        self.erased[t.index()]
+    }
+
+    /// `kind` with its component types erased and, for a procedure, its names dropped.
+    /// Named types are nominal, so they are their own erasure.
+    fn erase_kind(&self, kind: &TypeKind) -> TypeKind {
+        let e = |t: &TypeId| self.erased[t.index()];
+        match kind {
+            TypeKind::Predeclared | TypeKind::Named { .. } => kind.clone(),
+            TypeKind::Pointer(t) => TypeKind::Pointer(e(t)),
+            TypeKind::MultiPointer(t) => TypeKind::MultiPointer(e(t)),
+            TypeKind::Array { len, elem } => TypeKind::Array { len: *len, elem: e(elem) },
+            TypeKind::Slice(t) => TypeKind::Slice(e(t)),
+            TypeKind::DynArray(t) => TypeKind::DynArray(e(t)),
+            TypeKind::Simd { len, elem } => TypeKind::Simd { len: *len, elem: e(elem) },
+            TypeKind::EnumArray { elem, index, min, len, sparse } => {
+                TypeKind::EnumArray { elem: e(elem), index: e(index), min: *min, len: *len, sparse: *sparse }
+            }
+            TypeKind::Map { key, value } => TypeKind::Map { key: e(key), value: e(value) },
+            TypeKind::Struct(st) => {
+                TypeKind::Struct(StructType { fields: st.fields.iter().map(|f| Field { ty: e(&f.ty), ..f.clone() }).collect(), ..st.clone() })
+            }
+            TypeKind::Union(u) => TypeKind::Union(UnionType { variants: u.variants.iter().map(e).collect(), ..u.clone() }),
+            TypeKind::Enum(en) => TypeKind::Enum(EnumType { base: e(&en.base), ..en.clone() }),
+            TypeKind::BitSet { elem, lo, hi, underlying } => TypeKind::BitSet { elem: e(elem), lo: *lo, hi: *hi, underlying: underlying.as_ref().map(e) },
+            TypeKind::Proc(p) => TypeKind::Proc(ProcSig {
+                params: p.params.iter().map(e).collect(),
+                results: p.results.iter().map(e).collect(),
+                cc: p.cc,
+                variadic: p.variadic,
+                odin_variadic: p.odin_variadic,
+                names: None,
+            }),
+        }
+    }
+
+    /// The parameter and result names of procedure type `t` (or of a named procedure type's
+    /// base), for its canonical string and its `Type_Info`.
+    pub fn proc_names(&self, t: TypeId) -> Option<&super::canon::ProcNames> {
+        match self.kind(self.base(t)?) {
+            TypeKind::Proc(p) => p.names.as_deref(),
+            _ => None,
+        }
     }
     pub fn pointer(&mut self, elem: TypeId) -> TypeId {
         self.intern(TypeKind::Pointer(elem))
@@ -245,20 +322,26 @@ impl TypeTable {
 
     // ---- relations ----------------------------------------------------------------------
 
-    /// Type identity. Interning makes this id equality (aliases share the aliased id).
+    /// Type identity. Interning makes this id equality (aliases share the aliased id), up to
+    /// procedure parameter and result names, which identity ignores.
     pub fn identical(&self, a: TypeId, b: TypeId) -> bool {
-        a == b
+        a == b || self.erased(a) == self.erased(b)
+    }
+    /// Whether a value of type `t` is the union variant `v`: identical types, or a
+    /// procedure variant whose base type is `t` (upstream `check_distance_between_types`).
+    pub fn variant_matches(&self, v: TypeId, t: TypeId) -> bool {
+        self.identical(v, t) || (v.core() == Core::Proc && self.base(v).is_some_and(|b| self.identical(b, t)))
     }
     /// Structural equivalence: same underlying type (e.g. a distinct type and its base, or
     /// two named types over the same literal shape). This is what explicit conversion
     /// between non-numeric types requires.
     pub fn same_base(&self, a: TypeId, b: TypeId) -> bool {
-        a == b || (self.base(a).is_some() && self.base(a) == self.base(b))
+        self.identical(a, b) || (self.base(a).is_some() && self.base(a).map(|t| self.erased(t)) == self.base(b).map(|t| self.erased(t)))
     }
     /// Assignability of a *typed* value of type `from` to `to` (implicit conversion).
     /// Untyped constants are handled by the checker's representability rules.
     pub fn assignable(&self, from: TypeId, to: TypeId) -> bool {
-        if from == to {
+        if self.identical(from, to) {
             return true;
         }
         match (from.core(), to.core()) {
@@ -275,7 +358,10 @@ impl TypeTable {
             }
             // Procedure types with identical signatures, named or not (upstream
             // `check_distance_between_types`: `is_type_proc(dst)` and identical base types).
-            (Core::Proc, Core::Proc) => self.base(from).is_some() && self.base(from) == self.base(to),
+            (Core::Proc, Core::Proc) => {
+                (self.base(from).is_some() && self.base(from).map(|t| self.erased(t)) == self.base(to).map(|t| self.erased(t)))
+                    || self.proc_params_assignable(from, to)
+            }
             // nil to anything nillable.
             (Core::UntypedNil, c) => Self::nillable(c),
             // Through `using` fields (upstream `check_is_assignable_to_using_subtype`):
@@ -289,13 +375,28 @@ impl TypeTable {
         }
     }
 
+    /// A `bit_set` of more than 64 bits (M5): a 16-byte memory value, like a 128-bit
+    /// integer.
+    pub fn is_wide_bit_set(&self, t: TypeId) -> bool {
+        if t.core() != Core::BitSet {
+            return false;
+        }
+        match self.kind(self.base(t).unwrap_or(t)) {
+            TypeKind::BitSet { lo, hi, underlying, .. } => match underlying {
+                Some(u) => u.int_ty().is_some_and(|i| i.is_wide()),
+                None => hi - lo >= 64,
+            },
+            _ => false,
+        }
+    }
+
     /// Upstream `is_type_comparable`, for the types Vili supports.
     pub fn comparable(&self, t: TypeId) -> bool {
         let b = self.base(t).unwrap_or(t);
         match self.kind(b) {
             TypeKind::Predeclared => !matches!(b, TypeId::ANY | TypeId::UNTYPED_NIL),
             TypeKind::Pointer(_) | TypeKind::MultiPointer(_) | TypeKind::Proc(_) | TypeKind::BitSet { .. } | TypeKind::Simd { .. } | TypeKind::Enum(_) => true,
-            TypeKind::Array { elem, .. } => self.comparable(*elem),
+            TypeKind::Array { elem, .. } | TypeKind::EnumArray { elem, .. } => self.comparable(*elem),
             TypeKind::Struct(st) if st.raw_union => self.simple_compare(t),
             TypeKind::Struct(st) => st.fields.iter().all(|f| self.comparable(f.ty)),
             TypeKind::Union(u) => u.variants.iter().all(|&v| self.comparable(v)),
@@ -307,9 +408,13 @@ impl TypeTable {
     pub fn simple_compare(&self, t: TypeId) -> bool {
         let b = self.base(t).unwrap_or(t);
         match self.kind(b) {
-            TypeKind::Predeclared => matches!(b.core(), Core::Int(_) | Core::Bool | Core::B8 | Core::B16 | Core::B32 | Core::B64 | Core::Rawptr | Core::Typeid),
+            // Upstream `BasicFlag_SimpleCompare`: booleans, integers (endian-specific ones too,
+            // M5), runes and `rawptr`; and `typeid`.
+            TypeKind::Predeclared => {
+                matches!(b.core(), Core::Int(_) | Core::EndianInt(..) | Core::Bool | Core::B8 | Core::B16 | Core::B32 | Core::B64 | Core::Rawptr | Core::Typeid)
+            }
             TypeKind::Pointer(_) | TypeKind::MultiPointer(_) | TypeKind::Proc(_) | TypeKind::BitSet { .. } | TypeKind::Enum(_) => true,
-            TypeKind::Array { elem, .. } | TypeKind::Simd { elem, .. } => self.simple_compare(*elem),
+            TypeKind::Array { elem, .. } | TypeKind::Simd { elem, .. } | TypeKind::EnumArray { elem, .. } => self.simple_compare(*elem),
             TypeKind::Struct(st) => st.fields.iter().all(|f| self.simple_compare(f.ty)),
             TypeKind::Union(u) => u.variants.iter().all(|&v| self.simple_compare(v)) && u.variants.len() == 1,
             TypeKind::Slice(_) | TypeKind::DynArray(_) | TypeKind::Map { .. } | TypeKind::Named { .. } => false,
@@ -319,6 +424,47 @@ impl TypeTable {
     /// The `using` field indices leading from struct `src` to a (nested) `using` field of
     /// type `dst`, searched in field order, depth first (upstream
     /// `check_is_assignable_to_using_subtype`).
+    /// Upstream `check_proc_params_assignable` (M5, karl2d): same calling convention,
+    /// variadic forms and identical results, and each parameter identical or a pointer to a
+    /// struct whose `using` field at offset 0 is (or leads to) the other's pointee.
+    fn proc_params_assignable(&self, from: TypeId, to: TypeId) -> bool {
+        let (Some(TypeKind::Proc(s)), Some(TypeKind::Proc(d))) = (self.base(from).map(|b| self.kind(b)), self.base(to).map(|b| self.kind(b))) else {
+            return false;
+        };
+        if s.cc != d.cc || s.variadic != d.variadic || s.odin_variadic != d.odin_variadic || s.params.len() != d.params.len() {
+            return false;
+        }
+        if s.results.len() != d.results.len() || s.results.iter().zip(d.results.iter()).any(|(a, b)| !self.identical(*a, *b)) {
+            return false;
+        }
+        s.params.iter().zip(d.params.iter()).all(|(&ps, &pd)| {
+            self.identical(ps, pd)
+                || match (self.base(ps).map(|b| self.kind(b)), self.base(pd).map(|b| self.kind(b))) {
+                    (Some(TypeKind::Pointer(es)), Some(TypeKind::Pointer(ed))) => es.core() == Core::Struct && self.offset_zero_subtype(*es, *ed),
+                    _ => false,
+                }
+        })
+    }
+
+    /// Upstream `check_is_assignable_to_using_offset_zero_subtype`, for `using` fields that
+    /// are the first field (or any field of a `#raw_union`): a `using` field after other
+    /// fields is taken as not at offset 0, even when those fields are empty.
+    fn offset_zero_subtype(&self, src: TypeId, dst: TypeId) -> bool {
+        let Some(TypeKind::Struct(st)) = self.base(src).map(|b| self.kind(b)) else { return false };
+        for (i, f) in st.fields.iter().enumerate() {
+            if !f.using {
+                continue;
+            }
+            if i != 0 && !st.raw_union {
+                return false;
+            }
+            if self.identical(f.ty, dst) || self.offset_zero_subtype(f.ty, dst) {
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn using_path(&self, src: TypeId, dst: TypeId) -> Option<Vec<usize>> {
         let Some(TypeKind::Struct(s)) = self.base(src).map(|b| self.kind(b)) else { return None };
         for (i, f) in s.fields.iter().enumerate() {
@@ -373,6 +519,9 @@ impl TypeTable {
     fn u8_pointer(&self, t: TypeId) -> bool {
         matches!(self.base(t).map(|b| self.kind(b)), Some(TypeKind::Pointer(e) | TypeKind::MultiPointer(e)) if e.core() == Core::Int(IntTy::U8))
     }
+    fn u16_pointer(&self, t: TypeId) -> bool {
+        matches!(self.base(t).map(|b| self.kind(b)), Some(TypeKind::Pointer(e) | TypeKind::MultiPointer(e)) if e.core() == Core::Int(IntTy::U16))
+    }
     /// Explicit conversion `T(x)` / `cast(T)x` of a typed value (upstream `check_is_castable_to`,
     /// for the types Vili supports).
     pub fn convertible(&self, from: TypeId, to: TypeId) -> bool {
@@ -384,12 +533,30 @@ impl TypeTable {
         let pointer = |c: Core| matches!(c, Core::Pointer | Core::MultiPointer | Core::Rawptr);
         match (f, t) {
             _ if numeric(f) && numeric(t) => true,
-            (Core::Bool, Core::Int(_)) | (Core::Int(_), Core::Bool) => true,
-            (Core::Bool, Core::Bool) => true,
+            // M5: `f16`, endian types, complex and quaternion types (upstream
+            // `check_is_castable_to`).
+            _ if from.is_number() && to.is_number() => true,
+            (Core::Complex(_), Core::Complex(_) | Core::Quaternion(_)) | (Core::Quaternion(_), Core::Quaternion(_)) => true,
+            (_, Core::Complex(_) | Core::Quaternion(_)) if from.is_any_float() => true,
+            // Every boolean type (`b8`..`b64` too, M5) converts to and from integers and
+            // other booleans.
+            _ if (from.is_boolean() || matches!(f, Core::Int(_)))
+                && (to.is_boolean() || matches!(t, Core::Int(_)))
+                && (from.is_boolean() || to.is_boolean()) =>
+            {
+                true
+            }
             _ if pointer(f) && pointer(t) => true,
             (Core::Int(IntTy::Uintptr), _) if pointer(t) => true,
             (_, Core::Int(IntTy::Uintptr)) if pointer(f) => true,
             (Core::Cstring, Core::Rawptr) | (Core::Rawptr, Core::Cstring) => true,
+            // M5: procedures <-> `rawptr` and between procedure types (upstream
+            // `check_cast_internal`; polymorphic procedures have no value to cast).
+            (Core::Proc, Core::Rawptr) | (Core::Rawptr, Core::Proc) | (Core::Proc, Core::Proc) => true,
+            // M5: `cstring16` <-> `rawptr`, `^u16`, `[^]u16`.
+            (Core::Cstring16, Core::Rawptr) | (Core::Rawptr, Core::Cstring16) => true,
+            (Core::Cstring16, Core::Pointer | Core::MultiPointer) => self.u16_pointer(to),
+            (Core::Pointer | Core::MultiPointer, Core::Cstring16) => self.u16_pointer(from),
             // `cstring` <-> `^u8` / `[^]u8` (upstream `check_is_castable_to`).
             (Core::Cstring, Core::Pointer | Core::MultiPointer) => self.u8_pointer(to),
             (Core::Pointer | Core::MultiPointer, Core::Cstring) => self.u8_pointer(from),
@@ -466,6 +633,15 @@ impl TypeTable {
                 let _ = write!(s, "#simd[{len}]");
                 self.write_name(*elem, s);
             }
+            TypeKind::EnumArray { elem, index, sparse, .. } => {
+                if *sparse {
+                    s.push_str("#sparse");
+                }
+                s.push('[');
+                self.write_name(*index, s);
+                s.push(']');
+                self.write_name(*elem, s);
+            }
             TypeKind::Struct(st) => {
                 s.push_str("struct");
                 if st.packed {
@@ -476,6 +652,9 @@ impl TypeTable {
                 }
                 if st.align != 0 {
                     let _ = write!(s, " #align({})", st.align);
+                }
+                if st.all_or_none {
+                    s.push_str(" #all_or_none");
                 }
                 s.push_str(" {");
                 for (i, f) in st.fields.iter().enumerate() {

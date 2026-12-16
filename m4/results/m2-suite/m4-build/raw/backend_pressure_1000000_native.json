@@ -1,0 +1,43 @@
+{
+ "kind": "pressure",
+ "size": 1000000,
+ "seed": 1,
+ "backend": "native",
+ "modules": 1,
+ "funcs": 5251,
+ "blocks": 5254,
+ "oir_insts": 1047045,
+ "gen_ns": 16842333,
+ "verify_ns": 6020584,
+ "first_ns": 60613625,
+ "reps_ns": [
+  59631292,
+  114577042,
+  59158500
+ ],
+ "median_ns": 59631292,
+ "min_ns": 59158500,
+ "cv": 0.3344,
+ "ns_per_inst": 56.95,
+ "instructions_median": 1146319891,
+ "instructions_per_inst": 1094.8,
+ "codegen_ns": 56019171,
+ "object_ns": 3471238,
+ "translate_ns": 0,
+ "setup_ns": 0,
+ "alloc_bytes": 41342765,
+ "alloc_calls": 31711,
+ "footprint_peak_before": 50823624,
+ "footprint_peak_after": 71287264,
+ "obj_bytes": 8751024,
+ "text_bytes": 8315448,
+ "process": {
+  "wall_s": 0.32,
+  "user_s": 0.26,
+  "sys_s": 0.01,
+  "max_rss_bytes": 98058240,
+  "peak_footprint_bytes": 96616976,
+  "instructions_retired": 4945705300,
+  "cycles_elapsed": 907197492
+ }
+}

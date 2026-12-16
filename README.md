@@ -160,7 +160,7 @@ Method, raw data and reproduction commands: [m2/report/M2-GateB-report.md](m2/re
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md). M0–M3 are complete, pending review of M3. The next milestones cover frontend architecture, the type system and aggregates, the real runtime, the standard library, native backend parity, incremental compilation, broader language coverage, optimized builds and more platforms. No release dates are planned.
+See [ROADMAP.md](ROADMAP.md). M0–M4 are complete; M5 (standard library compatibility) is in progress. It is followed by M5.5 (stabilization and a final audit) and, only with explicit approval, a first public alpha. Later milestones cover native backend parity, incremental compilation, broader language coverage, optimized builds and more platforms. No release dates are planned.
 
 ## Project history and documents
 

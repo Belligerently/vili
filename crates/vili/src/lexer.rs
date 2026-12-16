@@ -640,12 +640,15 @@ pub fn decode_string(text: &str) -> Result<Vec<u8>, String> {
 pub fn decode_rune(text: &str) -> Result<u32, String> {
     let as_str = format!("\"{}\"", &text[1..text.len() - 1]);
     let bytes = decode_string(&as_str)?;
+    // Byte escapes such as '\xff' or '\377' are not valid UTF-8 on their own (M5 fix:
+    // this was tested after the UTF-8 decoding, which rejected them).
+    if bytes.len() == 1 {
+        return Ok(bytes[0] as u32);
+    }
     let s = std::str::from_utf8(&bytes).map_err(|_| "invalid rune literal".to_string())?;
     let mut it = s.chars();
     match (it.next(), it.next()) {
         (Some(c), None) => Ok(c as u32),
-        // Byte escapes such as '\xff' are not valid UTF-8 on their own.
-        _ if bytes.len() == 1 => Ok(bytes[0] as u32),
         _ => Err("rune literal must contain exactly one character".into()),
     }
 }

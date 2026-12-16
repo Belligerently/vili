@@ -1,0 +1,43 @@
+{
+ "kind": "pressure",
+ "size": 1000000,
+ "seed": 1,
+ "backend": "cranelift",
+ "modules": 1,
+ "funcs": 5251,
+ "blocks": 5254,
+ "oir_insts": 1047045,
+ "gen_ns": 22665208,
+ "verify_ns": 7146375,
+ "first_ns": 1191731625,
+ "reps_ns": [
+  1199183167,
+  1182027292,
+  1200238250
+ ],
+ "median_ns": 1199183167,
+ "min_ns": 1182027292,
+ "cv": 0.007,
+ "ns_per_inst": 1145.3,
+ "instructions_median": 20540124568,
+ "instructions_per_inst": 19617.2,
+ "codegen_ns": 1155760482,
+ "object_ns": 1323625,
+ "translate_ns": 40541886,
+ "setup_ns": 1483958,
+ "alloc_bytes": 848212507,
+ "alloc_calls": 1400394,
+ "footprint_peak_before": 50807240,
+ "footprint_peak_after": 74219976,
+ "obj_bytes": 8014632,
+ "text_bytes": 7788604,
+ "process": {
+  "wall_s": 4.81,
+  "user_s": 4.74,
+  "sys_s": 0.06,
+  "max_rss_bytes": 100712448,
+  "peak_footprint_bytes": 97927696,
+  "instructions_retired": 82558461655,
+  "cycles_elapsed": 16206813051
+ }
+}

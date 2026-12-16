@@ -1,7 +1,7 @@
 //! Differential testing against the pinned official Odin compiler.
 //!
 //! ```text
-//! difftest corpus [FILTER]   run/, abi/, reject/, unsupported/ and package/ under tests/odin
+//! difftest corpus [FILTER]   run/, abi/, reject/, unsupported/, runtime/, runtime_package/ and package/ under tests/odin
 //! difftest gen N [SEED]      N generated programs (official vs each vili backend vs interp)
 //! difftest fuzz N [SEED]     lexer/parser/checker robustness fuzzing (in-process)
 //! difftest abi N [SEED]      randomized C <-> Odin ABI matrix with embedded-literal oracle
@@ -146,13 +146,22 @@ pub fn official_build(env: &Env, src: &Path, extra_key: &[u8]) -> Result<PathBuf
 /// Build the package in directory `dir` with the official compiler (`odin build DIR`,
 /// cached by the contents of its files); returns the executable or the error text.
 pub fn official_build_dir(env: &Env, dir: &Path) -> Result<PathBuf, String> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok().map(|e| e.path())).collect();
-    files.sort();
-    let mut key_bytes = dir.file_name().unwrap().as_encoded_bytes().to_vec();
-    for f in &files {
-        key_bytes.extend(f.file_name().unwrap().as_encoded_bytes());
-        key_bytes.extend(std::fs::read(f).unwrap_or_default());
+    // The key covers every file below `dir` (M5: imported subpackages too; it used to
+    // cover the top-level files only, so an edit in `dir/a/` reused a stale build).
+    fn walk(d: &Path, root: &Path, out: &mut Vec<u8>) {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(d).map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect()).unwrap_or_default();
+        entries.sort();
+        for e in entries {
+            if e.is_dir() {
+                walk(&e, root, out);
+            } else {
+                out.extend(e.strip_prefix(root).unwrap_or(&e).as_os_str().as_encoded_bytes());
+                out.extend(std::fs::read(&e).unwrap_or_default());
+            }
+        }
     }
+    let mut key_bytes = dir.file_name().unwrap().as_encoded_bytes().to_vec();
+    walk(dir, dir, &mut key_bytes);
     let key = fnv(&key_bytes) ^ 0x7061_636b; // "pack"
     let exe = env.work.join("ref").join(format!("{key:016x}"));
     if exe.exists() {
@@ -374,6 +383,44 @@ fn corpus(env: &Env, filter: &str) -> bool {
         },
     );
     report("runtime (official vs each vili backend with base:runtime: stdout, stderr, status)", &t, &mut summary);
+
+    // M5: multi-package programs with the official `base:runtime` (directories under
+    // tests/odin/runtime_package), compared like the runtime suite.
+    let rp: Vec<PathBuf> = std::fs::read_dir(base.join("runtime_package"))
+        .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_dir()).collect())
+        .unwrap_or_default();
+    let mut rp: Vec<PathBuf> = rp.into_iter().filter(|p| p.to_string_lossy().contains(filter)).collect();
+    rp.sort();
+    let t = parallel(
+        &rp,
+        |p| p.file_name().unwrap().to_string_lossy().into(),
+        |p| {
+            let name = p.file_name().unwrap().to_string_lossy().to_string();
+            let ref_exe = official_build_dir(env, p).map_err(|e| format!("official build failed: {e}"))?;
+            let expect = run_exe_full(&ref_exe, &[]);
+            let mut errs = Vec::new();
+            for backend in &env.backends {
+                let exe = env.work.join("out").join(format!("rtp_{name}.{backend}"));
+                let b = vili(env, &["build", p.to_str().unwrap(), "--runtime", "-o", exe.to_str().unwrap(), "--backend", backend]);
+                if !b.status.success() {
+                    errs.push(format!("vili build ({backend}) failed: {}", String::from_utf8_lossy(&b.stderr).trim()));
+                    continue;
+                }
+                let got = run_exe_full(&exe, &[]);
+                if got != expect {
+                    errs.push(format!(
+                        "{backend} differs\n  official: {} stderr {:?}\n  {backend}: {} stderr {:?}",
+                        show(&expect.0),
+                        String::from_utf8_lossy(&expect.1),
+                        show(&got.0),
+                        String::from_utf8_lossy(&got.1)
+                    ));
+                }
+            }
+            if errs.is_empty() { Ok(()) } else { Err(errs.join("\n")) }
+        },
+    );
+    report("runtime_package (multi-package programs with base:runtime: stdout, stderr, status)", &t, &mut summary);
 
     // Packages (M3B minimal multi-file support): each directory is one package.
     let mut pkgs: Vec<PathBuf> =

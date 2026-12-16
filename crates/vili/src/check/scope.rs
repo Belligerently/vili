@@ -139,10 +139,19 @@ impl<'a> Checker<'a> {
         let san_flags = self.out.tt.declare_named("Odin_Sanitizer_Flags", Core::BitSet, false);
         self.out.tt.set_base(san_flags, san_bits);
         let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as i128);
+        let project = {
+            let first = self.file.packages.first().and_then(|p| p.files.first()).map(|&f| self.file_path(f as usize)).unwrap_or_default();
+            let dir = std::path::Path::new(&first).parent().map(|d| std::fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf()));
+            match dir.as_ref().and_then(|d| d.file_name()) {
+                Some(n) => n.to_string_lossy().into_owned(),
+                None => "/".to_string(),
+            }
+        };
         vec![
             ("ODIN_VENDOR", st("odin")),
             ("ODIN_VERSION", st("dev-2026-12")),
-            ("ODIN_BUILD_PROJECT_NAME", st("")),
+            // Upstream: the name of the initial package's directory (M5; was "").
+            ("ODIN_BUILD_PROJECT_NAME", st(&project)),
             ("ODIN_BEDROCK", b(false)),
             ("ODIN_WINDOWS_SUBSYSTEM", k(winsub, 0)),
             ("ODIN_WINDOWS_SUBSYSTEM_STRING", st("UNKNOWN")),
@@ -252,6 +261,10 @@ impl<'a> Checker<'a> {
         for (n, t) in types {
             bind(self, n, SymKind::TypeName(*t));
         }
+        // Endian-specific, complex and quaternion types (M5).
+        for (n, t) in TypeId::extra_types() {
+            bind(self, n, SymKind::TypeName(t));
+        }
         for (n, v) in [("true", true), ("false", false)] {
             bind(self, n, SymKind::Const { ty: TypeId::UNTYPED_BOOL, val: ConstVal::Bool(v) });
         }
@@ -271,6 +284,13 @@ impl<'a> Checker<'a> {
             ("type_of", Builtin::TypeOf),
             ("typeid_of", Builtin::TypeidOf),
             ("type_info_of", Builtin::TypeInfoOf),
+            ("real", Builtin::Component(0)),
+            ("imag", Builtin::Component(1)),
+            ("jmag", Builtin::Component(2)),
+            ("kmag", Builtin::Component(3)),
+            // `unreachable :: proc() -> !` (M5): lowered as `intrinsics.trap()`, as upstream
+            // (`lb_emit_unreachable`: `llvm.trap`).
+            ("unreachable", Builtin::Intr(super::intrinsics::Intr::Trap)),
         ] {
             bind(self, n, SymKind::Builtin(b));
         }

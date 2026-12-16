@@ -38,6 +38,7 @@ impl<'a> Checker<'a> {
                 err(at(e.span), Category::TypeMismatch, format!("'{name}' is a package, not a value"))
             }
             SymKind::Unsupported => err(at(e.span), Category::Unsupported, format!("'{name}' is not supported by Vili (M1 subset)")),
+            SymKind::RecordTemplate(i) => Ok(Operand { ty: TypeId::INVALID, val: None, kind: OpKind::RecordTemplate(*i), addr: false }),
             SymKind::Pending(_) | SymKind::InProgress => err(at(e.span), Category::InvalidOp, format!("Cyclic reference to '{name}'")),
         }
     }
@@ -55,7 +56,15 @@ impl<'a> Checker<'a> {
                 self.out.set_ident(x.id, s);
                 Ok(Some(self.intrinsic_sym(name)?))
             }
-            SymKind::BuiltinPkg => err(at(name.span), Category::Unsupported, format!("builtin.{} is not supported by Vili yet", self.nm(name))),
+            // `base:builtin` names the universe scope (upstream: its members are the
+            // predeclared entities, M5).
+            SymKind::BuiltinPkg => {
+                self.out.set_ident(x.id, s);
+                match self.scopes[0].get(&name.sym) {
+                    Some(&m) => Ok(Some(m)),
+                    None => err(at(name.span), Category::Undeclared, format!("'{}' is not declared by 'builtin'", self.nm(name))),
+                }
+            }
             _ => Ok(None),
         }
     }
@@ -70,7 +79,7 @@ impl<'a> Checker<'a> {
         match op.kind {
             OpKind::Value => {}
             OpKind::NoValue => return err(at(e.span), Category::TypeMismatch, "Expression does not produce a value"),
-            OpKind::TypeExpr(_) => return err(at(e.span), Category::TypeMismatch, "A type is not an expression"),
+            OpKind::TypeExpr(_) | OpKind::RecordTemplate(_) => return err(at(e.span), Category::TypeMismatch, "A type is not an expression"),
             OpKind::ProcRef | OpKind::Builtin(_) => return err(at(e.span), Category::Unsupported, "procedure values are not supported by Vili (M1 subset)"),
             OpKind::Tuple(ref ts) => return err(at(e.span), Category::ArgCount, format!("Assignment count mismatch '1' = '{}'", ts.len())),
         }
@@ -217,7 +226,9 @@ impl<'a> Checker<'a> {
         match op.kind {
             OpKind::Value => Ok(()),
             OpKind::NoValue => err(at(e.span), Category::TypeMismatch, format!("'{}' used as a value but it does not return one", self.text(e))),
-            OpKind::TypeExpr(_) => err(at(e.span), Category::TypeMismatch, format!("'{}' is a type, not an expression", self.text(e))),
+            OpKind::TypeExpr(_) | OpKind::RecordTemplate(_) => {
+                err(at(e.span), Category::TypeMismatch, format!("'{}' is a type, not an expression", self.text(e)))
+            }
             OpKind::ProcRef | OpKind::Builtin(_) => err(at(e.span), Category::Unsupported, "procedure values are not supported by Vili (M1 subset)"),
             OpKind::Tuple(ref ts) => err(at(e.span), Category::ArgCount, format!("Assignment count mismatch '1' = '{}'", ts.len())),
         }
@@ -233,6 +244,13 @@ impl<'a> Checker<'a> {
         let Some(crate::types::TypeKind::BitSet { elem, lo, hi, .. }) = self.base_kind(ro.ty) else {
             return err(at(op_span), Category::InvalidOp, format!("Expected a bit_set on the right of '{}', got '{}'", op.symbol(), self.tname(ro.ty)));
         };
+        if self.out.tt.is_wide_bit_set(ro.ty) {
+            return err(
+                at(op_span),
+                Category::Unsupported,
+                "operations on bit_sets of more than 64 bits are not supported by Vili yet (only copies, transmutes and 'for in')",
+            );
+        }
         let lo_ = self.expr(l, Some(elem))?;
         self.expect_value_for(l, &lo_, elem)?;
         self.convert(l, &lo_, elem, "'in' expression")?;
@@ -273,6 +291,39 @@ impl<'a> Checker<'a> {
                 err(op_pos, Category::TypeMismatch, format!("Mismatched types '{}' vs '{}'", self.tname(lt), self.tname(rt)))
             }
             (false, false) => {
+                // Identical types (procedure types may differ in parameter names, M5).
+                if self.out.tt.identical(lt, rt) {
+                    return Ok(lt);
+                }
+                // A pointer against `rawptr` (upstream `check_comparison`: either operand
+                // assignable to the other's type); both are addresses, so nothing converts.
+                if lt.core() == Core::Rawptr && self.implicitly(rt, lt) {
+                    return Ok(lt);
+                }
+                if rt.core() == Core::Rawptr && self.implicitly(lt, rt) {
+                    return Ok(rt);
+                }
+                // Procedure (or pointer) values whose types are mutually assignable, such as
+                // two declared procedure types differing only in parameter names (025).
+                if lt.core() == rt.core() && matches!(lt.core(), Core::Proc | Core::Pointer | Core::MultiPointer) {
+                    if self.implicitly(rt, lt) {
+                        return Ok(lt);
+                    }
+                    if self.implicitly(lt, rt) {
+                        return Ok(rt);
+                    }
+                }
+                // A union against one of its variants (M5, upstream `check_comparison`: either
+                // operand assignable to the other's type): the variant converts to the union
+                // (core:os `read_err == .EOF`).
+                if lt.core() == Core::Union && rt.core() != Core::Union && self.implicitly(rt, lt) {
+                    self.convert(r, ro, lt, "binary expression")?;
+                    return Ok(lt);
+                }
+                if rt.core() == Core::Union && lt.core() != Core::Union && self.implicitly(lt, rt) {
+                    self.convert(l, lo, rt, "binary expression")?;
+                    return Ok(rt);
+                }
                 if lt != rt {
                     return err(
                         op_pos,
@@ -311,14 +362,35 @@ impl<'a> Checker<'a> {
         let ro = self.expr(r, if lo.ty.is_untyped() || (op.is_comparison() && !needs_hint) { None } else { Some(lo.ty) })?;
         let ro = if op.is_comparison() { self.typeid_operand(r, ro) } else { ro };
         self.expect_value(r, &ro)?;
+        // Element-wise operators on arrays, `#simd` vectors and matrices are valid Odin that
+        // Vili does not implement yet (M5): an explicit diagnostic, not "invalid".
+        let elementwise = |t: TypeId| matches!(t.core(), Core::Array | Core::EnumArray | Core::Simd);
+        if !op.is_comparison() && !op.is_logical() && (elementwise(lo.ty) || elementwise(ro.ty)) {
+            let t = if elementwise(lo.ty) { lo.ty } else { ro.ty };
+            return err(at(op_span), Category::Unsupported, format!("operator '{}' on '{}' values is not supported by Vili yet", op.symbol(), self.tname(t)));
+        }
         let t = self.unify(l, &lo, r, &ro, at(op_span))?;
         if t == TypeId::INVALID {
             return Ok(Operand::invalid());
+        }
+        // M5: `f16`, complex and quaternion values convert, but Vili has no operators for
+        // them yet. Endian-specific integers and 32/64-bit floats operate in their native
+        // type (upstream converts both operands, operates, and converts back).
+        let endian_ok = t.is_endian() && !is_wide(t.native()) && t.native().core() != Core::F16;
+        if ((t.is_endian() && !endian_ok) || t.is_complex_like() || t.core() == Core::F16) && (lo.val.is_none() || ro.val.is_none()) {
+            return err(at(op_span), Category::Unsupported, format!("operator '{}' on '{}' values is not supported by Vili yet", op.symbol(), self.tname(t)));
         }
         let lv = self.out.const_of(l.id).cloned().or(lo.val.clone());
         let rv = self.out.const_of(r.id).cloned().or(ro.val.clone());
         let lv = lv.map(|v| self.coerce_untyped(&v, lo.ty, t));
         let rv = rv.map(|v| self.coerce_untyped(&v, ro.ty, t));
+        if self.out.tt.is_wide_bit_set(t) {
+            return err(
+                at(op_span),
+                Category::Unsupported,
+                "operations on bit_sets of more than 64 bits are not supported by Vili yet (only copies, transmutes and 'for in')",
+            );
+        }
         if op.is_comparison() {
             let ordered = !matches!(op, BinaryOp::Eq | BinaryOp::NotEq);
             let nil_cmp = (lo.ty == TypeId::UNTYPED_NIL || ro.ty == TypeId::UNTYPED_NIL) && !ordered;
@@ -327,9 +399,11 @@ impl<'a> Checker<'a> {
                 Core::String | Core::UntypedString | Core::Enum => true,
                 Core::BitSet => true,
                 Core::Pointer | Core::MultiPointer | Core::Rawptr | Core::Typeid => true,
+                // Procedure values: `==` and `!=` (M5).
+                Core::Proc if !ordered => true,
                 Core::Struct | Core::Array | Core::Union if !ordered => self.out.tt.comparable(t),
-                _ if ordered => t.is_numeric(),
-                _ => t.is_numeric() || t.is_boolean(),
+                _ if ordered => t.native().is_numeric(),
+                _ => t.native().is_numeric() || t.is_boolean(),
             };
             if !ok {
                 let lt = lo.ty.default_type();
@@ -422,26 +496,26 @@ impl<'a> Checker<'a> {
         }
         match op {
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Quo => {
-                if !t.is_numeric() {
+                if !t.native().is_numeric() {
                     return err(at(op_span), Category::InvalidOp, format!("Operator '{}' is only allowed with numeric expressions", op.symbol()));
                 }
             }
             BinaryOp::Mod | BinaryOp::ModMod => {
-                if !t.is_integer() {
+                if !t.native().is_integer() {
                     return err(at(op_span), Category::InvalidOp, format!("Operator '{}' is only allowed with integers", op.symbol()));
                 }
             }
             BinaryOp::And | BinaryOp::Or | BinaryOp::Xor | BinaryOp::AndNot => {
-                if !(t.is_integer() || t.is_boolean()) {
+                if !(t.native().is_integer() || t.is_boolean()) {
                     return err(at(op_span), Category::InvalidOp, format!("Operator '{}' is only allowed with integers or booleans", op.symbol()));
                 }
             }
-            _ => unreachable!(),
+            _ => unreachable!("binary operator {op:?}"),
         }
         // Upstream (check_expr.cpp, check_binary_expr) rejects a constant zero divisor only
         // when the dividend is constant or of integer type: a runtime float divided by a
         // constant zero is allowed (IEEE infinity or NaN).
-        if matches!(op, BinaryOp::Quo | BinaryOp::Mod | BinaryOp::ModMod) && (lv.is_some() || t.is_integer()) {
+        if matches!(op, BinaryOp::Quo | BinaryOp::Mod | BinaryOp::ModMod) && (lv.is_some() || t.native().is_integer()) {
             let zero = match &rv {
                 Some(ConstVal::Int(i)) => i.is_zero(),
                 Some(ConstVal::Float(f)) => f.is_zero(),
@@ -457,11 +531,13 @@ impl<'a> Checker<'a> {
             }
         }
         if matches!(op, BinaryOp::Quo | BinaryOp::Mod | BinaryOp::ModMod) && is_wide(t) && (lv.is_none() || rv.is_none()) {
-            return no_wide(op_span, "division");
+            // M5: the runtime's compiler-rt procedures (`__divti3`, `__umodti3`, ...).
+            let (q, m) = if t.signed() { ("divti3", "modti3") } else { ("udivti3", "umodti3") };
+            self.runtime_proc(if op == BinaryOp::Quo { q } else { m }, op_span)?;
         }
         if let (Some(a), Some(b)) = (lv, rv) {
-            let v = fold_arith(op, &a, &b, t).map_err(|m| Diag::new(at(l.span), Category::Unsupported, m))?;
-            let v = self.check_typed_const(l, op, r, v, t)?;
+            let v = fold_arith(op, &a, &b, t.native()).map_err(|m| Diag::new(at(l.span), Category::Unsupported, m))?;
+            let v = self.check_typed_const(l, op, r, v, t.native())?;
             return Ok(Operand::value(t, Some(v)));
         }
         Ok(Operand::value(t, None))
@@ -583,6 +659,9 @@ impl<'a> Checker<'a> {
         }
         match op {
             UnaryOp::Pos | UnaryOp::Neg => {
+                if t.is_endian() || t.is_complex_like() || t.core() == Core::F16 || matches!(t.core(), Core::Array | Core::EnumArray | Core::Simd) {
+                    return err(at(e.span), Category::Unsupported, format!("unary operators on '{}' values are not supported by Vili yet", self.tname(t)));
+                }
                 if !t.is_numeric() {
                     return err(
                         at(e.span),
@@ -625,6 +704,14 @@ impl<'a> Checker<'a> {
                     }),
                 ))
             }
+            UnaryOp::BitNot if matches!(t.core(), Core::Array | Core::EnumArray | Core::Simd) => {
+                err(at(e.span), Category::Unsupported, format!("unary operators on '{}' values are not supported by Vili yet", self.tname(t)))
+            }
+            UnaryOp::BitNot if self.out.tt.is_wide_bit_set(t) => err(
+                at(e.span),
+                Category::Unsupported,
+                "operations on bit_sets of more than 64 bits are not supported by Vili yet (only copies, transmutes and 'for in')",
+            ),
             UnaryOp::BitNot => {
                 if t.is_untyped() && o.val.is_some() && t.is_integer() {
                     return err(at(e.span), Category::InvalidOp, format!("Bitwise not cannot be applied to untyped constants '~{}'", self.text(x)));

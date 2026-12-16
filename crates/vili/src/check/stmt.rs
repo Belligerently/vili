@@ -25,8 +25,21 @@ impl<'a> Checker<'a> {
             syms.push(s);
         }
         self.out.procs[pid].param_syms = syms;
-        // Named results are variables of the parameter scope, initialised to zero.
+        // Named results are variables of the parameter scope, initialised to zero or to
+        // their default value (M5: `-> (hash: u32 = 0, pow: u32 = 1)`; upstream
+        // `handle_parameter_value`, checked before the results are in scope). Vili supports
+        // constant and `nil` defaults.
         let (rnames, rtys) = (self.out.procs[pid].result_names.clone(), self.out.procs[pid].results.clone());
+        for (&d, &t) in lit.result_defaults.iter().zip(&rtys) {
+            let Some(d) = d else { continue };
+            let d = self.ex(d);
+            let o = self.expr(d, Some(t))?;
+            self.expect_value(d, &o)?;
+            if o.val.is_none() && o.ty != TypeId::UNTYPED_NIL {
+                return err(at(d.span), Category::Unsupported, "non-constant default values of named results are not supported by Vili yet");
+            }
+            self.convert(d, &o, t, "parameter value")?;
+        }
         let mut rsyms = Vec::new();
         for (n, &t) in rnames.iter().zip(&rtys) {
             let s = self.declare(n, SymKind::Var { ty: t, storage: Storage::Local, mutable: true, is_param: false })?;
@@ -75,8 +88,38 @@ impl<'a> Checker<'a> {
     }
 
     fn block_stmts(&mut self, stmts: StmtList) -> PResult<()> {
+        // A block's constant, type and procedure declarations are checked first, in source
+        // order, so that the block's statements can use them before they are declared
+        // (upstream `check_scope_decls`, M5). Like upstream, they cannot see the block's
+        // variables. (Vili does not yet resolve forward references among them.)
+        // A `when` whose branches hold only constant declarations is one of them (M5,
+        // upstream collects the chosen branch's entities: core:slice declares `K :: E` /
+        // `K :: u32` in a `when`, then `SIGN :: K(0) ...`).
+        fn is_const(c: &Checker<'_>, s: &Stmt) -> bool {
+            match s.kind {
+                StmtKind::Const { .. } => true,
+                StmtKind::Attributed { stmt, .. } => matches!(c.st(stmt).kind, StmtKind::Const { .. }),
+                StmtKind::When { then_, else_, .. } => {
+                    c.ls(then_.stmts).iter().all(|&x| is_const(c, c.st(x)))
+                        && else_.is_none_or(|e| match c.st(e).kind {
+                            StmtKind::Block(b) => c.ls(b.stmts).iter().all(|&x| is_const(c, c.st(x))),
+                            _ => is_const(c, c.st(e)),
+                        })
+                }
+                _ => false,
+            }
+        }
         for &s in self.ls(stmts) {
-            self.stmt(self.st(s))?;
+            let st = self.st(s);
+            if is_const(self, st) {
+                self.stmt(st)?;
+            }
+        }
+        for &s in self.ls(stmts) {
+            let st = self.st(s);
+            if !is_const(self, st) {
+                self.stmt(st)?;
+            }
         }
         Ok(())
     }
@@ -213,8 +256,9 @@ impl<'a> Checker<'a> {
                 let hop = self.expr(hi, None)?;
                 let t = self.unify(lo, &lop, hi, &hop, at(lo.span))?;
                 let t = if t.is_untyped() { t.default_type() } else { t };
-                if t.int_ty().is_none() {
-                    return err(at(lo.span), Category::Unsupported, "only integer ranges are supported by Vili (M1 subset)");
+                // Integers, and enums (M5: their integer values from lo to hi, typed as the enum).
+                if t.int_ty().is_none() && t.core() != Core::Enum {
+                    return err(at(lo.span), Category::Unsupported, "only integer and enum ranges are supported by Vili");
                 }
                 self.convert(lo, &lop, t, "range")?;
                 self.convert(hi, &hop, t, "range")?;
@@ -247,7 +291,22 @@ impl<'a> Checker<'a> {
                         let op = self.expr(t, None)?;
                         let ty = self.default_type_of(t, &op)?;
                         self.convert(t, &op, ty, "switch")?;
-                        if !(matches!(ty.core(), Core::Int(_) | Core::F32 | Core::F64 | Core::Bool | Core::Enum | Core::String | Core::Typeid)) {
+                        // M5: pointer-like and procedure tags too (upstream accepts any type
+                        // whose case values compare with `==`).
+                        if !(matches!(
+                            ty.core(),
+                            Core::Int(_)
+                                | Core::F32
+                                | Core::F64
+                                | Core::Bool
+                                | Core::Enum
+                                | Core::String
+                                | Core::Typeid
+                                | Core::Pointer
+                                | Core::MultiPointer
+                                | Core::Rawptr
+                                | Core::Proc
+                        )) {
                             return err(at(t.span), Category::Unsupported, "switch on this type is not supported by Vili (M1 subset)");
                         }
                         Some(ty)
@@ -379,7 +438,12 @@ impl<'a> Checker<'a> {
                 self.breakables.pop();
                 r
             }
-            StmtKind::ForIn { reverse: true, .. } => err(at(s.span), Category::Unsupported, "#reverse loops are not supported by Vili (M1 subset)"),
+            // `#reverse for` (M5): arrays, slices, dynamic arrays and strings, last first.
+            StmtKind::ForIn { label, vals, by_ref, second_ref, x, body, reverse: true } => {
+                let xe = self.ex(x);
+                self.out.reverse_loops.insert(self.out.key(xe.id.0));
+                self.for_in(label, self.ls(vals), (by_ref, second_ref), xe, body)
+            }
             StmtKind::When { cond, then_, else_ } => {
                 // Only the chosen branch is checked (upstream `check_when_stmt`). A `when`
                 // body opens no scope: its declarations belong to the enclosing block.
@@ -401,7 +465,38 @@ impl<'a> Checker<'a> {
             // `#bounds_check`/`#no_bounds_check`: Vili keeps every bounds check (a documented
             // deviation: only programs that index out of bounds behave differently).
             StmtKind::BoundsCheck { stmt, .. } => self.stmt(self.st(stmt)),
-            StmtKind::Unroll(_) => err(at(s.span), Category::Unsupported, "'#unroll' is not supported by Vili yet"),
+            // `#unroll for` (M5): upstream unrolls the loop, but its variables are ordinary
+            // (immutable) variables, so running it as a loop is observably the same. The
+            // iterated range or value must be known at compile time, as upstream requires.
+            StmtKind::Unroll(inner) => {
+                let st = self.st(inner);
+                self.stmt(st)?;
+                match st.kind {
+                    StmtKind::ForRange { lo, hi, .. } => {
+                        if self.out.const_of(lo).is_none() || self.out.const_of(hi).is_none() {
+                            return err(at(self.ex(lo).span), Category::InvalidOp, "An '#unroll for' expression must be known at compile time");
+                        }
+                        Ok(())
+                    }
+                    StmtKind::ForIn { x, reverse: false, .. } => {
+                        let xe = self.ex(x);
+                        let t = self.out.ty(xe.id);
+                        let ok = match self.base_kind(t) {
+                            Some(crate::types::TypeKind::Array { .. } | crate::types::TypeKind::EnumArray { .. }) => true,
+                            _ => t.core() == Core::String && self.out.const_of(x).is_some(),
+                        };
+                        if !ok {
+                            return err(
+                                at(xe.span),
+                                Category::InvalidOp,
+                                format!("Cannot iterate over '{}' of type '{}' in an '#unroll for' statement", self.text(xe), self.tname(t)),
+                            );
+                        }
+                        Ok(())
+                    }
+                    _ => err(at(s.span), Category::Syntax, "#unroll can only be applied to a 'for' loop"),
+                }
+            }
             StmtKind::Attributed { attrs, stmt } => {
                 let inner = self.st(stmt);
                 match inner.kind {
@@ -611,6 +706,18 @@ impl<'a> Checker<'a> {
                     let o = self.expr(r, Some(t))?;
                     self.convert(r, &o, t, "assignment")?;
                 }
+                // `x &&= y`, `x ||= y` (M5): boolean target and operand.
+                (Some(bop), Some(t)) if bop.is_logical() => {
+                    if !t.is_boolean() {
+                        return err(at(op_span), Category::InvalidOp, format!("Operator '{}' is only allowed with boolean expressions", bop.symbol()));
+                    }
+                    let o = self.expr(r, Some(t))?;
+                    self.expect_value(r, &o)?;
+                    if !o.ty.is_boolean() {
+                        return err(at(op_span), Category::InvalidOp, format!("Operator '{}' is only allowed with boolean expressions", bop.symbol()));
+                    }
+                    self.convert(r, &o, t, "assignment")?;
+                }
                 (Some(bop), Some(t)) => {
                     let lop = Operand::value(t, None);
                     let res = self.binary_typed(bop, op_span, self.ex(lhs[0]), lop, r, Some(t))?;
@@ -634,10 +741,21 @@ impl<'a> Checker<'a> {
             StmtKind::Return(_) => true,
             StmtKind::Expr(e) => match self.out.call(strip_parens(f, self.ex(e)).id) {
                 Some(CallTarget::Proc(p)) => self.out.procs[p].diverging,
+                // `unreachable()` and `intrinsics.trap()` diverge (M5).
+                Some(CallTarget::Builtin(Builtin::Intr(super::intrinsics::Intr::Trap))) => true,
                 _ => false,
             },
             StmtKind::Block(b) => self.block_terminates(b.stmts),
             StmtKind::Labeled { label, stmt } => self.terminates(self.st(stmt)) && !has_break(f, &[stmt], Some(label.sym), false),
+            // A `when` terminates when its chosen branch does (M5, upstream
+            // `check_is_terminating`: the constant condition decides).
+            StmtKind::When { cond, then_, else_ } if matches!(self.out.const_of(cond), Some(ConstVal::Bool(_))) => {
+                if matches!(self.out.const_of(cond), Some(ConstVal::Bool(true))) {
+                    self.block_terminates(then_.stmts)
+                } else {
+                    else_.is_some_and(|e| self.terminates(self.st(e)))
+                }
+            }
             StmtKind::If { then_, else_: Some(e), .. } | StmtKind::When { then_, else_: Some(e), .. } => {
                 self.block_terminates(then_.stmts) && self.terminates(self.st(e))
             }
@@ -695,7 +813,7 @@ impl<'a> Checker<'a> {
     pub(super) fn multi_value(&mut self, v: &Expr, n: usize, span: Span) -> PResult<Vec<TypeId>> {
         let inner = strip_parens(self.file, v);
         let op = self.expr(v, None)?;
-        if (matches!(inner.kind, ExprKind::TypeAssert { .. }) || self.is_map_index(inner)) && n == 2 {
+        if (matches!(inner.kind, ExprKind::TypeAssert { .. } | ExprKind::MaybeUnwrap(_)) || self.is_map_index(inner)) && n == 2 {
             self.out.ok_asserts.insert(self.out.key(inner.id.0));
             return Ok(vec![op.ty, TypeId::BOOL]);
         }
@@ -732,7 +850,9 @@ impl<'a> Checker<'a> {
         if vs.len() == 1 && results.len() > 1 {
             let v = self.ex(vs[0]);
             let tys = self.multi_value(v, results.len(), v.span)?;
-            if tys != results {
+            // Each value must be assignable to its result (M5: `return io.query_utility(..)`
+            // returns an `io.Error` as an `os.Error` union).
+            if tys.iter().zip(&results).any(|(&t, &r)| t != r && !self.implicitly(t, r)) {
                 return err(at(v.span), Category::TypeMismatch, "Mismatched result types in return statement");
             }
             return Ok(());
@@ -774,6 +894,52 @@ impl<'a> Checker<'a> {
 
     fn for_in(&mut self, label: Option<Name>, names: &'a [Name], (by_ref, second_ref): (bool, bool), x: &Expr, body: Block) -> PResult<()> {
         let o = self.expr(x, None)?;
+        // At most two identifiers, or one fewer than an iterator call's results (upstream
+        // `check_range_stmt`: reported at the first identifier too many).
+        let max = match &o.kind {
+            OpKind::Tuple(ts) => ts.len().saturating_sub(1),
+            _ => 2,
+        };
+        if names.len() > max {
+            return err(
+                at(names[max].span),
+                Category::ArgCount,
+                format!("Expected a maximum of {max} identifier{}, got {}", if max == 1 { "" } else { "s" }, names.len()),
+            );
+        }
+        // `for a, b in next(&it)` (M5, upstream `check_range_stmt`'s tuple case): the call
+        // runs before every iteration; the loop ends when its last (boolean) result is false.
+        let reverse = self.out.reverse_loops.contains(&self.out.key(x.id.0));
+        if let OpKind::Tuple(ref ts) = o.kind {
+            if reverse {
+                return err(at(x.span), Category::InvalidOp, "#reverse for is not supported for multiple return valued parameters");
+            }
+            let n = ts.len();
+            if !ts[n - 1].is_boolean() {
+                return err(
+                    at(x.span),
+                    Category::TypeMismatch,
+                    format!("The final type of {n}-valued expression must be a boolean, got {}", self.tname(ts[n - 1])),
+                );
+            }
+            if names.len() > n - 1 {
+                return err(at(x.span), Category::ArgCount, format!("Expected a {}-valued expression on the rhs, got {n} values", names.len() + 1));
+            }
+            if by_ref || second_ref {
+                return err(at(x.span), Category::NotAssignable, format!("Cannot iterate by reference over '{}'", self.text(x)));
+            }
+            self.out.iter_calls.insert(self.out.key(x.id.0));
+            self.scopes.push(Scope::default());
+            for (n, &t) in names.iter().zip(ts.iter()) {
+                let sid = self.declare(n, SymKind::Var { ty: t, storage: Storage::Local, mutable: false, is_param: false })?;
+                self.out.decl_syms.insert(self.out.key(n.span.lo), sid);
+            }
+            self.breakables.push(Breakable { label: label.map(|l| l.sym), kind: BreakKind::Loop });
+            let r = self.block_of(body);
+            self.breakables.pop();
+            self.scopes.pop();
+            return r;
+        }
         if let OpKind::TypeExpr(_) = o.kind {
             // Upstream iterates over an enum type's values (`for e in Enum`); Vili does not yet.
             return err(at(x.span), Category::Unsupported, "iterating over the values of a type is not supported by Vili yet");
@@ -784,6 +950,12 @@ impl<'a> Checker<'a> {
             Some(crate::types::TypeKind::Pointer(inner)) if matches!(inner.core(), Core::Array | Core::Slice | Core::DynArray | Core::Map) => (inner, true),
             _ => (o.ty, o.addr),
         };
+        if reverse && self.map_parts(ty).is_some() {
+            return err(at(x.span), Category::InvalidOp, "#reverse for is not supported for map types, as maps are unordered");
+        }
+        if reverse && ty.core() == Core::BitSet {
+            return err(at(x.span), Category::Unsupported, "#reverse for over a bit_set is not supported by Vili yet");
+        }
         if let Some((k, v)) = self.map_parts(ty) {
             // `for k, v in m` (upstream `lb_build_range_map`); only the value may be taken by
             // reference.
@@ -821,6 +993,18 @@ impl<'a> Checker<'a> {
                 elem
             }
             Some(crate::types::TypeKind::Slice(elem)) => elem,
+            // M5: the members of a bit_set, lowest first (upstream `lb_build_range_tuple`'s
+            // bit_set case); one variable, not by reference.
+            Some(crate::types::TypeKind::BitSet { elem, .. }) => {
+                if by_ref {
+                    return err(at(x.span), Category::NotAssignable, format!("Cannot iterate by reference over '{}', value is not addressable", self.text(x)));
+                }
+                if names.len() > 1 {
+                    return err(at(names[1].span), Category::ArgCount, "Too many variables in a 'for in' loop over a bit_set");
+                }
+                self.need_type_info(o.ty);
+                elem
+            }
             Some(crate::types::TypeKind::DynArray(elem)) => {
                 // Iterated in place (upstream `lb_build_addr`): the operand must be addressable.
                 if !addr {
@@ -840,7 +1024,7 @@ impl<'a> Checker<'a> {
                 if o.ty == TypeId::UNTYPED_STRING {
                     self.convert(x, &o, TypeId::STRING, "range")?;
                 }
-                self.runtime_proc("string_decode_rune", x.span)?;
+                self.runtime_proc(if reverse { "string_decode_last_rune" } else { "string_decode_rune" }, x.span)?;
                 TypeId::int(IntTy::Rune)
             }
             _ => return err(at(x.span), Category::InvalidOp, format!("Cannot iterate over '{}' of type '{}'", self.text(x), self.tname(o.ty))),
@@ -963,7 +1147,8 @@ impl<'a> Checker<'a> {
         let Decl::ForeignBlock { lib, items, attrs, .. } = d else {
             return err(Span::default(), Category::Unsupported, "unsupported local declaration");
         };
-        if let Some(lib) = lib {
+        // `foreign _` names no library (as at package level).
+        if let Some(lib) = lib.as_ref().filter(|l| self.nm(l) != "_") {
             match self.lookup(lib.sym).map(|s| &self.out.syms[s].kind) {
                 Some(SymKind::ForeignLib(_)) => {}
                 Some(_) => return err(at(lib.span), Category::TypeMismatch, format!("'{}' is not a foreign library", self.nm(lib))),

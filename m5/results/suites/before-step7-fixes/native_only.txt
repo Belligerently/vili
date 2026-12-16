@@ -1,0 +1,7 @@
+# native-only check 2026-12-16 14:40
+cargo build --release -p vili --no-default-features --features native --target-dir target/native-only
+deps: cfg-if codegen_native crc32fast equivalent foldhash hashbrown indexmap memchr object oir vili 
+target/native-only/release/vili:
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)
+hello.odin, p03_containers, p11_strings_builder, RS2_fmt_builder: output identical to official -o:none
+--backend cranelift: refused (not available in this build)

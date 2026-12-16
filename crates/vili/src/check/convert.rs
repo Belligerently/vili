@@ -47,12 +47,31 @@ impl<'a> Checker<'a> {
         if op.ty.is_untyped() {
             let val = op.val.clone().expect("untyped operands are constant");
             if target.core() == Core::Union {
-                // An untyped constant goes to the variant its default type names.
-                let dt = if op.ty == TypeId::UNTYPED_STRING { TypeId::STRING } else { op.ty.default_type() };
-                if self.union_variants(target).contains(&dt) {
-                    let converted = self.represent(e, &val, op.ty, dt, false)?;
-                    self.set_final(e, dt, Some(converted));
+                // An untyped constant goes to the variant it is closest to (upstream
+                // `convert_to_typed` with `check_distance_between_types`; M5: before, only
+                // the variant its default type names, so `union{^T, i64}` refused `5`).
+                let mut best: Vec<(u32, TypeId)> = Vec::new();
+                for v in self.union_variants(target) {
+                    let Some(d) = self.untyped_const_distance(e, &val, op.ty, v) else { continue };
+                    match best.first() {
+                        Some(&(bd, _)) if d > bd => {}
+                        Some(&(bd, _)) if d == bd => best.push((d, v)),
+                        _ => best = vec![(d, v)],
+                    }
+                }
+                if best.len() == 1 {
+                    let vt = best[0].1;
+                    let converted = self.represent(e, &val, op.ty, vt, false)?;
+                    self.set_final(e, vt, Some(converted));
                     return Ok(());
+                }
+                if best.len() > 1 {
+                    let names: Vec<String> = best.iter().map(|&(_, v)| format!("'{}'", self.tname(v))).collect();
+                    return err(
+                        at(e.span),
+                        Category::TypeMismatch,
+                        format!("Ambiguous type conversion to '{}', which variant did you mean: {}", self.tname(target), names.join(", ")),
+                    );
                 }
             }
             let converted = self.represent(e, &val, op.ty, target, false)?;
@@ -73,6 +92,35 @@ impl<'a> Checker<'a> {
         }
         self.set_final(e, target, op.val.clone());
         Ok(())
+    }
+
+    /// Upstream `check_distance_between_types` for an untyped constant and a basic type:
+    /// 1 for the constant's default type, 2 for another type of its family, 3 for a type of
+    /// another family that represents it; `None` when it does not fit (non-basic types).
+    fn untyped_const_distance(&self, e: &Expr, val: &ConstVal, from: TypeId, to: TypeId) -> Option<u32> {
+        let base = self.out.tt.base(to)?;
+        let family = |t: TypeId| match t.core() {
+            Core::Int(_) | Core::EndianInt(..) | Core::UntypedInt | Core::UntypedRune => 1,
+            Core::F16 | Core::F32 | Core::F64 | Core::EndianFloat(..) | Core::UntypedFloat => 2,
+            c if t.is_boolean() || c == Core::UntypedBool => 3,
+            Core::String | Core::Cstring | Core::String16 | Core::Cstring16 | Core::UntypedString => 4,
+            Core::Complex(_) => 5,
+            Core::Quaternion(_) => 6,
+            Core::Rawptr | Core::Typeid => 7,
+            _ => 0,
+        };
+        let fb = family(base);
+        if fb == 0 || self.represent(e, val, from, to, false).is_err() {
+            return None;
+        }
+        let dt = if from == TypeId::UNTYPED_STRING { TypeId::STRING } else { from.default_type() };
+        Some(if fb != family(from) {
+            3
+        } else if self.out.tt.identical(base, dt) {
+            1
+        } else {
+            2
+        })
     }
 
     /// The element type a value of type `from` is broadcast to when assigned to `target`
@@ -104,6 +152,10 @@ impl<'a> Checker<'a> {
 
     /// Representability of a constant in a target type (untyped conversion or explicit cast).
     pub(super) fn represent(&self, e: &Expr, v: &ConstVal, from: TypeId, to: TypeId, cast: bool) -> PResult<ConstVal> {
+        // An endian-specific type holds the values of its native type (M5).
+        if to.is_endian() && !matches!(v, ConstVal::Str(_) | ConstVal::Typeid(_)) {
+            return self.represent(e, v, from, to.native(), cast);
+        }
         let fail_cat = |cat: Category, msg: String| -> PResult<ConstVal> { err(at(e.span), cat, msg) };
         // The value's text is only needed for a diagnostic (formatting a constant allocates).
         let cannot = |kind: &str| {
@@ -121,14 +173,27 @@ impl<'a> Checker<'a> {
         //   `check_update_float_precision`), which can differ from one rounding at halfway points;
         // * an already-rounded f64 value is narrowed with one rounding.
         // Overflow to infinity is an error only for exact (integer or rational) sources.
+        // f16 (M5), as upstream: an exact rational rounds once to binary16; anything else is
+        // only rounded to f32 precision here (`check_update_float_precision`, an upstream TODO)
+        // and narrowed to binary16 when emitted; an exact source that overflows binary16 is an
+        // error. NaN payloads are kept (`floatbits`).
         let to_float = |t: TypeId| -> PResult<ConstVal> {
+            use crate::floatbits::{f16_to_f64, f64_to_f16, round_to_f32};
+            let narrow = matches!(t.core(), Core::F32 | Core::F16);
             let (r, exact) = match v {
-                ConstVal::Float(FVal::Exact(q)) => (if t.core() == Core::F32 { q.to_f32() as f64 } else { q.to_f64() }, true),
-                ConstVal::Int(i) => (if t.core() == Core::F32 { i.to_f64() as f32 as f64 } else { i.to_f64() }, true),
-                ConstVal::Float(FVal::F64(f)) => (if t.core() == Core::F32 { *f as f32 as f64 } else { *f }, false),
+                ConstVal::Float(FVal::Exact(q)) => (
+                    match t.core() {
+                        Core::F16 => q.to_f16(),
+                        Core::F32 => q.to_f32() as f64,
+                        _ => q.to_f64(),
+                    },
+                    true,
+                ),
+                ConstVal::Int(i) => (if narrow { round_to_f32(i.to_f64()) } else { i.to_f64() }, true),
+                ConstVal::Float(FVal::F64(f)) => (if narrow { round_to_f32(*f) } else { *f }, false),
                 _ => unreachable!("only numeric constants reach float conversion"),
             };
-            if exact && r.is_infinite() {
+            if exact && (r.is_infinite() || r.is_nan() || (t.core() == Core::F16 && f16_to_f64(f64_to_f16(r)).is_infinite())) {
                 return fail_cat(Category::ConstOverflow, cannot("convert"));
             }
             Ok(ConstVal::Float(FVal::F64(r)))
@@ -145,13 +210,24 @@ impl<'a> Checker<'a> {
                 _ => fail_cat(Category::ConstOverflow, cannot("convert")),
             },
             (ConstVal::Bool(b), Core::Int(_)) if cast => Ok(ConstVal::Int(BigInt::from_i128(*b as i128))),
-            (ConstVal::Int(_) | ConstVal::Float(_), Core::F32 | Core::F64) => to_float(to),
-            (ConstVal::Bool(b), Core::Bool) => Ok(ConstVal::Bool(*b)),
-            (ConstVal::Str(s), Core::Cstring | Core::String) => Ok(ConstVal::Str(s.clone())),
+            (ConstVal::Int(_) | ConstVal::Float(_), Core::F16 | Core::F32 | Core::F64) => to_float(to),
+            (ConstVal::Bool(b), Core::Bool | Core::B8 | Core::B16 | Core::B32 | Core::B64) => Ok(ConstVal::Bool(*b)),
+            // `string16`/`cstring16` constants (M5) keep their UTF-8 text; the lowering
+            // encodes them as UTF-16, as upstream's `string_to_string16`.
+            (ConstVal::Str(s), Core::Cstring | Core::String | Core::String16 | Core::Cstring16) => Ok(ConstVal::Str(s.clone())),
             (ConstVal::Int(i), Core::Enum) if cast => {
                 let bt = self.enum_base(to);
                 match bt.int_ty() {
                     Some(it) if it.contains(i) => Ok(ConstVal::Int(i.clone())),
+                    _ => fail_cat(Category::ConstOverflow, cannot("convert")),
+                }
+            }
+            // An integral float constant cast to an enum (M5: `Flag(f64(2))`; upstream's
+            // `core_type` of an enum is its integer base type).
+            (ConstVal::Float(f), Core::Enum) if cast => {
+                let bt = self.enum_base(to);
+                match (f.as_integer(), bt.int_ty()) {
+                    (Some(i), Some(it)) if it.contains(&i) => Ok(ConstVal::Int(i)),
                     _ => fail_cat(Category::ConstOverflow, cannot("convert")),
                 }
             }
@@ -183,21 +259,54 @@ impl<'a> Checker<'a> {
         if from == TypeId::INVALID {
             return Ok(Operand::invalid());
         }
+        // A basic constant cast to an array or `#simd` type of a basic element (upstream
+        // `check_cast_internal`, M5: `#simd[4]u8(u8(0xff))`, `simd.u8x16(0xff)`): the value,
+        // representable as the element, in every element; still a constant.
+        if let Some(v) = &o.val
+            && let Some(TypeKind::Array { elem, .. } | TypeKind::Simd { elem, .. }) = self.base_kind(to)
+            && from.is_predeclared()
+            && elem.is_predeclared()
+            && elem != to
+        {
+            let v = self.represent(x, v, from, elem, true)?;
+            if from.is_untyped() {
+                self.set_final(x, elem, Some(v.clone()));
+            }
+            // Upstream keeps a `#simd` result constant, but not an array one ("is not a
+            // compile-time known constant" as a constant's value).
+            let simd = matches!(self.base_kind(to), Some(TypeKind::Simd { .. }));
+            return Ok(Operand::value(to, simd.then_some(v)));
+        }
         let ok = match (from.core(), to.core()) {
             _ if from == to => true,
-            (Core::UntypedString, Core::Cstring | Core::String) => true,
-            (Core::UntypedBool | Core::Bool, Core::Bool) => true,
+            (Core::UntypedString, Core::Cstring | Core::String | Core::String16 | Core::Cstring16) => true,
+            // Any boolean type to any other (M5: `b8(true)`).
+            _ if from.is_boolean() && to.is_boolean() => true,
             (Core::UntypedBool | Core::Bool, Core::Int(_)) => true,
             (_, Core::Int(_) | Core::F32 | Core::F64) if from.is_numeric() => true,
+            // M5: `f16`, endian, complex and quaternion targets of untyped constants.
+            (Core::UntypedInt | Core::UntypedFloat | Core::UntypedRune, _) if to.is_number() || to.is_complex_like() => true,
             (Core::Enum, Core::Int(_) | Core::F32 | Core::F64) | (Core::Int(_) | Core::UntypedInt | Core::UntypedRune, Core::Enum) => true,
+            // Upstream's `core_type` of an enum is its integer base type (M5): enums cast
+            // to and from other enums, floats and booleans like integers.
+            (Core::Enum, Core::Enum) | (Core::F32 | Core::F64, Core::Enum) => true,
+            (Core::Enum, _) if to.is_boolean() => true,
+            (_, Core::Enum) if from.is_boolean() => true,
             (Core::UntypedNil, c) => TypeTable::nillable(c),
             // `[]u8` -> `string` (upstream `check_is_castable_to`; not the reverse).
             (Core::Slice, Core::String) => matches!(self.base_kind(from), Some(crate::types::TypeKind::Slice(el)) if el.core() == Core::Int(IntTy::U8)),
+            // `[]u16` -> `string16` (M5).
+            (Core::Slice, Core::String16) => matches!(self.base_kind(from), Some(crate::types::TypeKind::Slice(el)) if el.core() == Core::Int(IntTy::U16)),
             // `cstring` -> `string`: a runtime call (`cstring_to_string`) unless constant.
             (Core::Cstring, Core::String) => {
                 if o.val.is_none() {
                     self.runtime_proc("cstring_to_string", x.span)?;
                 }
+                true
+            }
+            // `cstring16` -> `string16` (M5): `runtime.cstring16_to_string16`.
+            (Core::Cstring16, Core::String16) if o.val.is_none() => {
+                self.runtime_proc("cstring16_to_string16", x.span)?;
                 true
             }
             _ if !from.is_untyped() => self.out.tt.convertible(from, to) || self.implicitly(from, to),
@@ -206,8 +315,34 @@ impl<'a> Checker<'a> {
         if !ok {
             return err(at(x.span), Category::TypeMismatch, format!("Cannot cast '{}' as '{}' from '{}'", self.text(x), self.tname(to), self.tname(from)));
         }
-        if o.val.is_none() && ((is_wide(from) && !to.is_integer()) || (is_wide(to) && !(from.is_integer() || from.is_boolean()))) {
-            return no_wide(x.span, "this conversion");
+        let (nf, nt) = (from.native(), to.native());
+        if o.val.is_none() && (is_wide(nf) || is_wide(nt)) {
+            // M5: 128-bit integers <-> floats call the runtime's compiler-rt procedures
+            // (`__floattidf`, `__fixdfti`, ...), as the official compiler's code does. A
+            // float source converts exactly to `f64` first; an `f32`/`f16` target would
+            // round twice through `f64` (the runtime has no `__floattisf`), so it is refused.
+            if is_wide(nf) && nt.core() == Core::F64 {
+                self.runtime_proc(if nf.signed() { "floattidf" } else { "floattidf_unsigned" }, x.span)?;
+            } else if is_wide(nt) && nf.is_any_float() {
+                self.runtime_proc(if nt.signed() { "fixdfti" } else { "fixunsdfti" }, x.span)?;
+                if nf.core() == Core::F16 {
+                    self.runtime_proc("f16_to_f32", x.span)?;
+                }
+            } else if (is_wide(nf) && !nt.is_integer()) || (is_wide(nt) && !(nf.is_integer() || nf.is_boolean())) {
+                return no_wide(x.span, "this conversion");
+            }
+        }
+        // `f16` conversions call the runtime's helpers (`lower/numconv.rs`).
+        let f16ish = |t: TypeId| matches!(t.native().core(), Core::F16 | Core::Complex(32) | Core::Quaternion(64));
+        if o.val.is_none() && from != to && (f16ish(from) || f16ish(to)) {
+            for h in ["f16_to_f32", "f32_to_f16", "f64_to_f16"] {
+                self.runtime_proc(h, x.span)?;
+            }
+        }
+        if from == TypeId::UNTYPED_NIL {
+            // `rawptr(nil)`: `nil` takes the (nillable) target type.
+            self.convert(x, &o, to, "conversion")?;
+            return Ok(Operand::value(to, None));
         }
         if from.is_untyped() && o.val.is_none() {
             // `u8(1 << n)`: the shifted constant takes the target type (or `int` for floats).
@@ -215,7 +350,24 @@ impl<'a> Checker<'a> {
             self.retype(x, t)?;
             return Ok(Operand::value(to, None));
         }
-        let const_target = matches!(to.core(), Core::Int(_) | Core::F32 | Core::F64 | Core::Bool | Core::Enum | Core::String | Core::Cstring);
+        // Basic targets keep a constant, which must be representable (upstream
+        // `check_cast_internal`): only a boolean constant is a boolean (M5: `b32(i64(1))` is
+        // refused, as upstream).
+        let const_target = matches!(
+            to.core(),
+            Core::Int(_)
+                | Core::F16
+                | Core::F32
+                | Core::F64
+                | Core::Bool
+                | Core::B8
+                | Core::B16
+                | Core::B32
+                | Core::B64
+                | Core::Enum
+                | Core::String
+                | Core::Cstring
+        );
         if o.val.is_some() && !const_target {
             if from.is_untyped() {
                 let dt = self.default_type_of(x, &o)?;
@@ -240,7 +392,10 @@ impl<'a> Checker<'a> {
         if from == to || self.out.tt.assignable(from, to) {
             return true;
         }
-        to.core() == Core::Union && self.union_variants(to).contains(&from)
+        // A variant by type identity, or (upstream `check_distance_between_types`) a
+        // procedure variant whose base type is the value's (M5: a `proc "contextless"()`
+        // is a `Thread_Local_Cleaner_Contextless :: #type proc "contextless" ()`).
+        to.core() == Core::Union && self.union_variants(to).iter().any(|&v| self.out.tt.variant_matches(v, from))
     }
 
     pub(super) fn union_variants(&self, t: TypeId) -> Vec<TypeId> {
