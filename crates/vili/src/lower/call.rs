@@ -10,6 +10,12 @@ impl<'a> Lower<'a> {
         if let Some(CallTarget::Builtin(Builtin::Intr(i))) = self.ck.call(e.id) {
             return self.intrinsic(i, e);
         }
+        // A call to a disabled procedure: nothing, its arguments included (M5.5).
+        if let Some(CallTarget::Proc(pid)) = self.ck.call(e.id)
+            && self.ck.procs[pid].disabled
+        {
+            return Vec::new();
+        }
         let srcs = self.ck.call_args.get(&self.ck.key(e.id.0)).cloned().expect("checked call arguments");
         match self.ck.call(e.id) {
             Some(CallTarget::Proc(pid)) => self.call(CallKind::Direct(pid), &srcs),
@@ -78,6 +84,13 @@ impl<'a> Lower<'a> {
                     pre[i] = Some(self.keep(&[(v, params[i])])[0]);
                 }
                 ArgSrc::Location(loc) => pre[i] = Some(Kept::Mem(self.location_value(loc))),
+                // In the instance's context (M5.5 hardening).
+                ArgSrc::InstDefault { expr, inst } => {
+                    let saved = self.ck.inst.replace(*inst);
+                    let v = self.val_as(self.ex(*expr), params[i]);
+                    self.ck.inst.set(saved);
+                    pre[i] = Some(self.keep(&[(v, params[i])])[0]);
+                }
                 ArgSrc::CallerExpr(text) => {
                     let d = self.str_data(text.as_bytes());
                     let n = self.iconst(Ty::I64, text.len() as u64);

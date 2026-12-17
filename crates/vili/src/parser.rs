@@ -55,12 +55,15 @@ pub fn parse_into(f: &mut File, src: &str, file_starts: &[u32]) -> PResult<usize
         p: 0,
         level: 0,
         depth: 0,
+        nest: 0,
+        peak: 0,
         heights,
         f: f_owned,
         pkg_files: file_starts.to_vec(),
         pkg: pkg as u32,
         cur_file: 0,
         s_exprs: Vec::new(),
+        extra_decls: Vec::new(),
         s_stmts: Vec::new(),
         s_names: Vec::new(),
         s_clauses: Vec::new(),
@@ -88,6 +91,8 @@ struct Parser<'s> {
     /// and moved into the file's shared buffer when the list is complete (nested lists are
     /// completed first, so they never interleave).
     s_exprs: Vec<ExprId>,
+    /// Declarations after the first of `a, b :: x, y` (see `multi_const`).
+    extra_decls: Vec<Decl>,
     s_stmts: Vec<StmtId>,
     s_names: Vec<Name>,
     s_clauses: Vec<CaseClause>,
@@ -96,6 +101,11 @@ struct Parser<'s> {
     level: i32,
     /// Recursion depth of `stmt`/`unary`, bounded so hostile input cannot exhaust the stack.
     depth: u32,
+    /// Upstream's syntax-tree depth (`nesting_depth`) and the deepest level reached by the
+    /// expression being parsed (`nesting_peak`): code deeper than `NESTING_LIMIT` is a
+    /// syntax error, as in the official compiler (M5.5 hardening).
+    nest: i32,
+    peak: i32,
     /// Height of every expression tree built so far, indexed by `ExprId`.
     heights: Vec<u32>,
     /// Inside an `if`/`for`/`switch` header (at this paren level) a `{` after an operand
@@ -109,6 +119,8 @@ struct Parser<'s> {
 /// use `crate::FRONTEND_STACK`): unoptimized builds need several KiB per nesting level.
 pub const MAX_NESTING: u32 = 1000;
 pub const MAX_EXPR_HEIGHT: u32 = 4000;
+/// Upstream `PARSER_MAX_NESTING_DEPTH`.
+pub const NESTING_LIMIT: i32 = 100;
 
 fn token_desc(t: &Token, src: &str) -> String {
     match t.kind {
@@ -155,7 +167,7 @@ impl<'s> Parser<'s> {
         Err(Diag::new(span, Category::Syntax, msg))
     }
     fn unsupported<T>(&self, span: Span, what: &str) -> PResult<T> {
-        Err(Diag::new(span, Category::Unsupported, format!("{what} is not supported by Vili (M1 subset)")))
+        Err(Diag::new(span, Category::Unsupported, format!("{what} is not supported by Vili yet")))
     }
     fn expect(&mut self, k: Tok, what: &str) -> PResult<Token> {
         if self.kind() == k {
@@ -201,11 +213,27 @@ impl<'s> Parser<'s> {
         self.s_stmts.truncate(mark);
         l
     }
+    /// Upstream `parse_check_nesting`.
+    fn nest_check(&self, depth: i32, at: Span) -> PResult<()> {
+        if depth <= NESTING_LIMIT {
+            return Ok(());
+        }
+        self.syntax(at, format!("Code nested too deeply: the limit is {NESTING_LIMIT} levels. Break it apart into smaller pieces"))
+    }
+    /// Upstream `parse_nesting_push` (`nest_pop` undoes it).
+    fn nest_push(&mut self) -> PResult<()> {
+        self.nest += 1;
+        self.peak = self.peak.max(self.nest);
+        self.nest_check(self.nest, self.cur().span)
+    }
+    fn nest_pop(&mut self) {
+        self.nest -= 1;
+    }
     fn too_deep<T>(&self, span: Span) -> PResult<T> {
         Err(Diag::new(
             span,
             Category::Unsupported,
-            format!("nesting deeper than {MAX_NESTING} levels (or expressions taller than {MAX_EXPR_HEIGHT}) is not supported by Vili (M1 subset)"),
+            format!("nesting deeper than {MAX_NESTING} levels (or expressions taller than {MAX_EXPR_HEIGHT}) is not supported by Vili yet"),
         ))
     }
     fn ident(&mut self) -> PResult<Name> {
@@ -327,6 +355,10 @@ impl<'s> Parser<'s> {
                     let d = self.top_decl()?;
                     let di = self.push_decl(d);
                     self.f.top.push(di);
+                    for d in std::mem::take(&mut self.extra_decls) {
+                        let di = self.push_decl(d);
+                        self.f.top.push(di);
+                    }
                     self.expect_semi()?;
                 }
             }
@@ -370,7 +402,15 @@ impl<'s> Parser<'s> {
         Ok(attrs)
     }
 
+    /// A file-scope declaration: a statement for the nesting limit (upstream `parse_stmt`).
     fn top_decl(&mut self) -> PResult<Decl> {
+        self.nest_push()?;
+        let r = self.top_decl_inner();
+        self.nest_pop();
+        r
+    }
+
+    fn top_decl_inner(&mut self) -> PResult<Decl> {
         let t = self.cur();
         match t.kind {
             Tok::At => {
@@ -415,7 +455,7 @@ impl<'s> Parser<'s> {
                 if self.kind() == Tok::Colon {
                     self.advance();
                     if names.len() != 1 {
-                        return self.unsupported(names[1].span, "multiple constant declarations");
+                        return self.multi_const(names, None);
                     }
                     return self.const_value(names.pop().unwrap(), None);
                 }
@@ -424,7 +464,7 @@ impl<'s> Parser<'s> {
                     Tok::Colon => {
                         self.advance();
                         if names.len() != 1 {
-                            return self.unsupported(names[1].span, "multiple constant declarations");
+                            return self.multi_const(names, ty);
                         }
                         self.const_value(names.pop().unwrap(), ty)
                     }
@@ -452,13 +492,20 @@ impl<'s> Parser<'s> {
             self.advance();
             let name = if self.kind() == Tok::Ident { Some(self.ident()?) } else { None };
             let mut paths = Vec::new();
+            let mut exprs = Vec::new();
             if self.kind() == Tok::OpenBrace {
                 self.advance();
                 self.enter_parens();
-                while self.kind() != Tok::CloseBrace {
-                    let pt = self.expect(Tok::Str, "a library path string")?;
-                    let path = lexer::decode_string(self.text(pt)).map_err(|e| Diag::new(pt.span, Category::Syntax, e))?;
-                    paths.push((String::from_utf8_lossy(&path).into_owned(), pt.span));
+                while self.kind() != Tok::CloseBrace && self.kind() != Tok::Eof {
+                    // Upstream `parse_foreign_decl`: each entry is an expression, checked as a
+                    // constant string (M5.5).
+                    let e = self.expr()?;
+                    let x = &self.f.exprs[e.0 as usize];
+                    if let ExprKind::Str(l) = x.kind {
+                        paths.push((String::from_utf8_lossy(self.f.lit(l)).into_owned(), x.span));
+                    } else {
+                        exprs.push(e);
+                    }
                     if self.kind() == Tok::Comma {
                         self.advance();
                     } else {
@@ -472,7 +519,7 @@ impl<'s> Parser<'s> {
                 let path = lexer::decode_string(self.text(pt)).map_err(|e| Diag::new(pt.span, Category::Syntax, e))?;
                 paths.push((String::from_utf8_lossy(&path).into_owned(), pt.span));
             }
-            return Ok(Decl::ForeignImport { name, paths, attrs: Vec::new() });
+            return Ok(Decl::ForeignImport { name, paths, exprs, attrs: Vec::new() });
         }
         let lib = if self.kind() == Tok::Ident { Some(self.ident()?) } else { None };
         let items = self.foreign_items()?;
@@ -553,7 +600,10 @@ impl<'s> Parser<'s> {
         let else_ = if self.kind() == Tok::Else {
             self.advance();
             if self.kind() == Tok::When {
-                let d = self.when_decl()?;
+                self.nest_push()?;
+                let d = self.when_decl();
+                self.nest_pop();
+                let d = d?;
                 vec![self.push_decl(d)]
             } else {
                 self.decl_block()?
@@ -571,6 +621,13 @@ impl<'s> Parser<'s> {
         self.skip_newline_for_literal();
         self.expect(Tok::OpenBrace, "'{'")?;
         let mut decls = Vec::new();
+        let r = self.nest_push().and_then(|_| self.decl_block_items(&mut decls));
+        self.nest_pop();
+        r?;
+        Ok(decls)
+    }
+
+    fn decl_block_items(&mut self, decls: &mut Vec<u32>) -> PResult<()> {
         loop {
             match self.kind() {
                 Tok::CloseBrace => break,
@@ -581,12 +638,15 @@ impl<'s> Parser<'s> {
                 _ => {
                     let d = self.top_decl()?;
                     decls.push(self.push_decl(d));
+                    for d in std::mem::take(&mut self.extra_decls) {
+                        decls.push(self.push_decl(d));
+                    }
                     self.expect_semi()?;
                 }
             }
         }
         self.advance();
-        Ok(decls)
+        Ok(())
     }
 
     /// Is `#force_inline proc` / `#force_no_inline proc` next?
@@ -595,6 +655,25 @@ impl<'s> Parser<'s> {
             && self.peek(1).kind == Tok::Ident
             && matches!(self.text(self.peek(1)), "force_inline" | "force_no_inline")
             && self.peek(2).kind == Tok::Proc
+    }
+
+    /// `a, b :: x, y` (M5.5): one constant declaration per name. The first is returned; the
+    /// others wait in `extra_decls` for the declaration list (upstream checks them as
+    /// separate entities of one `ValueDecl`).
+    fn multi_const(&mut self, names: Vec<Name>, ty: Option<ExprId>) -> PResult<Decl> {
+        let mut values = vec![self.expr()?];
+        while self.kind() == Tok::Comma {
+            self.advance();
+            values.push(self.expr()?);
+        }
+        if values.len() != names.len() {
+            // Upstream `parse_value_decl`, at the first value.
+            return self.syntax(self.espan(values[0]), format!("Expected {} expressions on the right hand side, got {}", names.len(), values.len()));
+        }
+        let mut decls: Vec<Decl> = names.into_iter().zip(values).map(|(name, value)| Decl::Const { name, ty, value, attrs: Vec::new() }).collect();
+        let first = decls.remove(0);
+        self.extra_decls.extend(decls);
+        Ok(first)
     }
 
     fn const_value(&mut self, name: Name, ty: Option<ExprId>) -> PResult<Decl> {
@@ -607,7 +686,11 @@ impl<'s> Parser<'s> {
             } else {
                 None
             };
-            let mut lit = self.proc_lit()?;
+            // Upstream parses the value as an expression: one unary level.
+            self.nest_push()?;
+            let lit = self.proc_lit();
+            self.nest_pop();
+            let mut lit = lit?;
             lit.inline = inline;
             if lit.is_type {
                 let idx = self.f.procs.len() as u32;
@@ -648,6 +731,10 @@ impl<'s> Parser<'s> {
     fn named_params_ahead(&self) -> bool {
         let mut i = 0;
         loop {
+            // `#any_int a, #any_int b: T` (M5.5: `core:time`): directives before each name.
+            while self.peek(i).kind == Tok::Hash && self.peek(i + 1).kind == Tok::Ident {
+                i += 2;
+            }
             if self.peek(i).kind == Tok::Dollar {
                 i += 1;
             }
@@ -674,6 +761,9 @@ impl<'s> Parser<'s> {
             if self.named_params_ahead() {
                 let mut group = Vec::new();
                 loop {
+                    if !group.is_empty() {
+                        flags |= self.param_directives()?;
+                    }
                     let poly = if self.kind() == Tok::Dollar {
                         self.advance();
                         true
@@ -788,7 +878,11 @@ impl<'s> Parser<'s> {
                             }
                             self.expect(Tok::Colon, "':'")?;
                             let (ty, default) = if self.kind() == Tok::Eq {
-                                return self.unsupported(self.cur().span, "results with inferred types");
+                                // `name := value` (M5.5): the type is the value's; see
+                                // `ProcLit::result_inferred`.
+                                self.advance();
+                                let d = self.expr()?;
+                                (d, Some(d))
                             } else {
                                 let ty = self.type_expr()?;
                                 let d = if self.kind() == Tok::Eq {
@@ -980,6 +1074,11 @@ impl<'s> Parser<'s> {
                 let span = span.to(self.espan(ty));
                 Ok(self.new_expr(span, ExprKind::TypeDirective { name, arg: Some(arg), ty }))
             }
+            "must_tail" => {
+                let x = self.unary()?;
+                let span = span.to(self.espan(x));
+                Ok(self.new_expr(span, ExprKind::MustTail(x)))
+            }
             "force_inline" | "force_no_inline" => {
                 let inline = self.f.name(&name) == "force_inline";
                 if self.kind() == Tok::Proc {
@@ -1030,7 +1129,19 @@ impl<'s> Parser<'s> {
         }
     }
 
+    /// A type (upstream `parse_type`: one level deeper).
     fn type_expr(&mut self) -> PResult<ExprId> {
+        self.nest_push()?;
+        let outer = self.peak;
+        self.peak = self.nest;
+        let r = self.type_operand();
+        self.peak = self.peak.max(outer);
+        self.nest_pop();
+        r
+    }
+
+    /// A type without the level `parse_type` adds (upstream `parse_operand` on a type).
+    fn type_operand(&mut self) -> PResult<ExprId> {
         let t = self.cur();
         match t.kind {
             Tok::Ident => {
@@ -1238,6 +1349,21 @@ impl<'s> Parser<'s> {
         Ok(Some(self.f.add_lit(&bytes)))
     }
 
+    /// At a struct field: is it `a, b: T` (identifiers, then `:`)?
+    fn named_fields_ahead(&self) -> bool {
+        let mut k = 0;
+        loop {
+            if self.peek(k).kind != Tok::Ident {
+                return false;
+            }
+            match self.peek(k + 1).kind {
+                Tok::Colon => return true,
+                Tok::Comma => k += 2,
+                _ => return false,
+            }
+        }
+    }
+
     fn type_lit(&mut self) -> PResult<ExprId> {
         let t = self.advance();
         let lit = match t.kind {
@@ -1258,13 +1384,49 @@ impl<'s> Parser<'s> {
                 self.expect(Tok::OpenBrace, "'{'")?;
                 self.enter_parens();
                 let mut fields = Vec::new();
+                let mut unnamed_list: Option<bool> = None;
                 while self.kind() != Tok::CloseBrace {
-                    let using = if self.kind() == Tok::Using {
-                        self.advance();
-                        true
-                    } else {
-                        false
-                    };
+                    // Field prefixes in any order (upstream `parse_field_prefixes`:
+                    // `using`, `#subtype`, `#soa_split`).
+                    let (mut using, mut subtype, mut soa_split) = (false, false, None);
+                    loop {
+                        if self.kind() == Tok::Using {
+                            self.advance();
+                            using = true;
+                        } else if self.kind() == Tok::Hash && self.peek(1).kind == Tok::Ident {
+                            let n = self.peek(1);
+                            match self.text(n) {
+                                "subtype" => subtype = true,
+                                "soa_split" => soa_split = Some(n.span),
+                                _ => break,
+                            }
+                            self.advance();
+                            self.advance();
+                        } else {
+                            break;
+                        }
+                    }
+                    // `struct{int, f32}` (M5.5): a list of types without names is a list of
+                    // fields named `_`. The first entry decides for the whole list (upstream
+                    // `parse_field_list`).
+                    let unnamed = *unnamed_list.get_or_insert_with(|| !self.named_fields_ahead());
+                    if unnamed {
+                        let ty = self.type_expr()?;
+                        let tag = self.field_tag()?;
+                        let blank = Name { sym: self.f.names.intern("_"), span: self.espan(ty) };
+                        fields.push(StructField { names: vec![blank], ty, using, subtype, soa_split, tag });
+                        if self.kind() == Tok::Colon {
+                            // Upstream read the entries as names: the first that is not an
+                            // identifier is the error.
+                            let bad = fields.iter().map(|f| f.ty).find(|&t| !matches!(self.f.exprs[t.0 as usize].kind, ExprKind::Ident(_))).unwrap_or(ty);
+                            return self.syntax(self.espan(bad), "Expected an identifier");
+                        }
+                        if self.kind() == Tok::Comma {
+                            self.advance();
+                            continue;
+                        }
+                        break;
+                    }
                     let mut names = vec![self.ident()?];
                     while self.kind() == Tok::Comma {
                         self.advance();
@@ -1273,7 +1435,7 @@ impl<'s> Parser<'s> {
                     self.expect(Tok::Colon, "':'")?;
                     let ty = self.type_expr()?;
                     let tag = self.field_tag()?;
-                    fields.push(StructField { names, ty, using, tag });
+                    fields.push(StructField { names, ty, using, subtype, soa_split, tag });
                     if self.kind() == Tok::Comma {
                         self.advance();
                     } else {
@@ -1396,6 +1558,7 @@ impl<'s> Parser<'s> {
     fn block(&mut self) -> PResult<Block> {
         let open = self.expect(Tok::OpenBrace, "'{'")?;
         let mark = self.s_stmts.len();
+        self.nest_push()?;
         loop {
             match self.kind() {
                 Tok::CloseBrace => break,
@@ -1410,6 +1573,7 @@ impl<'s> Parser<'s> {
                 }
             }
         }
+        self.nest_pop();
         let close = self.advance();
         let stmts = self.close_stmts(mark);
         Ok(Block { stmts, span: open.span.to(close.span) })
@@ -1436,7 +1600,9 @@ impl<'s> Parser<'s> {
         if self.depth > MAX_NESTING {
             return self.too_deep(self.cur().span);
         }
+        self.nest_push()?;
         let r = self.stmt_inner();
+        self.nest_pop();
         self.depth -= 1;
         r
     }
@@ -1445,7 +1611,11 @@ impl<'s> Parser<'s> {
         let t = self.cur();
         match t.kind {
             Tok::OpenBrace => {
-                let b = self.block()?;
+                // The block is both the statement and its body: one level (upstream).
+                self.nest -= 1;
+                let b = self.block();
+                self.nest += 1;
+                let b = b?;
                 Ok(self.new_stmt(b.span, StmtKind::Block(b)))
             }
             Tok::If => self.if_stmt(),
@@ -1477,6 +1647,23 @@ impl<'s> Parser<'s> {
                 self.advance();
                 self.advance();
                 let s = self.switch_stmt(None)?;
+                self.set_partial(s);
+                Ok(s)
+            }
+            // `#partial label: switch` (M5.5: `core:text/regex`; upstream parses the directive,
+            // then the labelled statement).
+            Tok::Hash
+                if self.peek(1).kind == Tok::Ident
+                    && self.text(self.peek(1)) == "partial"
+                    && self.peek(2).kind == Tok::Ident
+                    && self.peek(3).kind == Tok::Colon
+                    && self.peek(4).kind == Tok::Switch =>
+            {
+                self.advance();
+                self.advance();
+                let label = self.ident()?;
+                self.advance();
+                let s = self.switch_stmt(Some(label))?;
                 self.set_partial(s);
                 Ok(s)
             }
@@ -1524,8 +1711,14 @@ impl<'s> Parser<'s> {
                     "unroll" => {
                         self.advance();
                         self.advance();
+                        // `#unroll(N)` (M5.5): a hint for how many iterations to unroll, which
+                        // does not change the loop's meaning; Vili parses and ignores it.
                         if self.kind() == Tok::OpenParen {
-                            return self.unsupported(self.cur().span, "#unroll with a factor");
+                            self.advance();
+                            self.enter_parens();
+                            self.expr()?;
+                            self.level -= 1;
+                            self.expect(Tok::CloseParen, "')'")?;
                         }
                         let s = self.stmt()?;
                         let span = t.span.to(self.sspan(s));
@@ -1571,6 +1764,20 @@ impl<'s> Parser<'s> {
                     let s = self.switch_stmt(Some(label))?;
                     self.set_partial(s);
                     Ok(s)
+                } else if after == Tok::Hash && self.peek(3).kind == Tok::Ident && self.text(self.peek(3)) == "reverse" {
+                    // `label: #reverse for ...` (M5.5; upstream does not allow a label before `#unroll`).
+                    let label = self.ident()?;
+                    self.advance();
+                    let s = self.stmt()?;
+                    let inner = match self.f.stmts[s.index()].kind {
+                        StmtKind::Unroll(x) => x,
+                        _ => s,
+                    };
+                    match &mut self.f.stmts[inner.index()].kind {
+                        StmtKind::For { label: l, .. } | StmtKind::ForRange { label: l, .. } | StmtKind::ForIn { label: l, .. } => *l = Some(label),
+                        _ => return self.syntax(t.span, "Expected a 'for' loop after the label"),
+                    }
+                    Ok(s)
                 } else if matches!(after, Tok::If | Tok::OpenBrace) {
                     let label = self.ident()?;
                     self.advance();
@@ -1600,7 +1807,9 @@ impl<'s> Parser<'s> {
                 if self.depth > MAX_NESTING {
                     return self.too_deep(self.cur().span);
                 }
+                self.nest_push()?;
                 let r = self.when_stmt();
+                self.nest_pop();
                 self.depth -= 1;
                 Some(r?)
             } else {
@@ -1742,7 +1951,9 @@ impl<'s> Parser<'s> {
                 if self.depth > MAX_NESTING {
                     return self.too_deep(self.cur().span);
                 }
+                self.nest_push()?;
                 let r = self.if_stmt();
+                self.nest_pop();
                 self.depth -= 1;
                 Some(r?)
             } else {
@@ -1895,14 +2106,14 @@ impl<'s> Parser<'s> {
         if let Some(n) = extra.first() {
             return Err(Diag::new(n.span, Category::ArgCount, format!("Expected a maximum of 2 identifiers, got {}", 2 + extra.len())));
         }
-        if second.is_some() || by_ref || second_ref {
-            return self.unsupported(kw_span, "two-variable or by-reference interval loops");
+        if by_ref || second_ref {
+            return self.unsupported(kw_span, "by-reference interval loops");
         }
         let (lo, hi, inclusive) = self.range_after(lo)?;
         self.no_compound = None;
         let body = self.body()?;
         let span = fin(self);
-        Ok(self.new_stmt(span, StmtKind::ForRange { label, var, lo, hi, inclusive, body }))
+        Ok(self.new_stmt(span, StmtKind::ForRange { label, var, index: second, lo, hi, inclusive, body }))
     }
 
     fn switch_stmt(&mut self, label: Option<Name>) -> PResult<StmtId> {
@@ -1941,9 +2152,12 @@ impl<'s> Parser<'s> {
         self.skip_newline_for_literal();
         self.expect(Tok::OpenBrace, "'{'")?;
         let cmark = self.s_clauses.len();
+        // The clause list and each clause are a level deeper (upstream).
+        self.nest_push()?;
         loop {
             match self.kind() {
                 Tok::CloseBrace => {
+                    self.nest_pop();
                     self.advance();
                     break;
                 }
@@ -1951,6 +2165,7 @@ impl<'s> Parser<'s> {
                     self.advance();
                 }
                 Tok::Case => {
+                    self.nest_push()?;
                     let ct = self.advance();
                     let imark = self.s_items.len();
                     while self.kind() != Tok::Colon {
@@ -1995,6 +2210,7 @@ impl<'s> Parser<'s> {
                     }
                     let body = self.close_stmts(smark);
                     self.s_clauses.push(CaseClause { items, body, span: ct.span });
+                    self.nest_pop();
                 }
                 _ => {
                     let t = self.cur();
@@ -2051,81 +2267,94 @@ impl<'s> Parser<'s> {
         }
     }
 
+    /// Upstream `parse_binary_expr`: each operator makes a node above everything parsed so
+    /// far, so a chain is as deep as it is long.
     fn binary(&mut self, prec_in: i32) -> PResult<ExprId> {
+        let outer = self.peak;
+        self.peak = self.nest;
         let mut x = self.unary()?;
+        let mut chain = self.peak;
         loop {
             let t = self.cur();
             let prec = self.precedence(t.kind);
             if prec == 0 || prec < prec_in {
-                return Ok(x);
+                break;
             }
-            match t.kind {
-                Tok::Question => {
-                    self.advance();
-                    let a = self.expr()?;
-                    self.expect(Tok::Colon, "':' in ternary expression")?;
-                    let b = self.expr()?;
-                    let span = self.espan(x).to(self.espan(b));
-                    x = self.new_expr(span, ExprKind::Ternary { cond: x, then_: a, else_: b });
-                    continue;
-                }
-                Tok::If => {
-                    self.advance();
-                    let cond = self.expr()?;
-                    self.expect(Tok::Else, "'else' in ternary expression")?;
-                    let b = self.expr()?;
-                    let span = self.espan(x).to(self.espan(b));
-                    x = self.new_expr(span, ExprKind::Ternary { cond, then_: x, else_: b });
-                    continue;
-                }
-                Tok::When => {
-                    self.advance();
-                    let cond = self.expr()?;
-                    self.expect(Tok::Else, "'else' in 'when' ternary expression")?;
-                    let b = self.expr()?;
-                    let span = self.espan(x).to(self.espan(b));
-                    x = self.new_expr(span, ExprKind::WhenTernary { cond, then_: x, else_: b });
-                    continue;
-                }
-                Tok::OrElse => {
-                    self.advance();
-                    let y = self.binary(prec + 1)?;
-                    let span = self.espan(x).to(self.espan(y));
-                    x = self.new_expr(span, ExprKind::OrElse { x, y });
-                    continue;
-                }
-                _ => {}
-            }
-            let op = match t.kind {
-                Tok::CmpOr => BinaryOp::CmpOr,
-                Tok::CmpAnd => BinaryOp::CmpAnd,
-                Tok::CmpEq => BinaryOp::Eq,
-                Tok::NotEq => BinaryOp::NotEq,
-                Tok::Lt => BinaryOp::Lt,
-                Tok::Gt => BinaryOp::Gt,
-                Tok::LtEq => BinaryOp::LtEq,
-                Tok::GtEq => BinaryOp::GtEq,
-                Tok::Add => BinaryOp::Add,
-                Tok::Sub => BinaryOp::Sub,
-                Tok::Or => BinaryOp::Or,
-                Tok::Xor => BinaryOp::Xor,
-                Tok::Mul => BinaryOp::Mul,
-                Tok::Quo => BinaryOp::Quo,
-                Tok::Mod => BinaryOp::Mod,
-                Tok::ModMod => BinaryOp::ModMod,
-                Tok::And => BinaryOp::And,
-                Tok::AndNot => BinaryOp::AndNot,
-                Tok::Shl => BinaryOp::Shl,
-                Tok::Shr => BinaryOp::Shr,
-                Tok::In => BinaryOp::In,
-                Tok::NotIn => BinaryOp::NotIn,
-                _ => unreachable!(),
-            };
-            self.advance();
-            let y = self.binary(prec + 1)?;
-            let span = self.espan(x).to(self.espan(y));
-            x = self.new_expr(span, ExprKind::Binary { op, op_span: t.span, l: x, r: y });
+            self.nest += 1;
+            self.peak = self.nest;
+            x = self.binary_step(x, t, prec)?;
+            self.nest -= 1;
+            chain = (chain + 1).max(self.peak);
+            self.nest_check(chain, t.span)?;
         }
+        self.peak = outer.max(chain);
+        Ok(x)
+    }
+
+    /// One operator of `binary` (at the operator `t`), applied to `x`.
+    fn binary_step(&mut self, x: ExprId, t: Token, prec: i32) -> PResult<ExprId> {
+        match t.kind {
+            Tok::Question => {
+                self.advance();
+                let a = self.expr()?;
+                self.expect(Tok::Colon, "':' in ternary expression")?;
+                let b = self.expr()?;
+                let span = self.espan(x).to(self.espan(b));
+                return Ok(self.new_expr(span, ExprKind::Ternary { cond: x, then_: a, else_: b }));
+            }
+            Tok::If => {
+                self.advance();
+                let cond = self.expr()?;
+                self.expect(Tok::Else, "'else' in ternary expression")?;
+                let b = self.expr()?;
+                let span = self.espan(x).to(self.espan(b));
+                return Ok(self.new_expr(span, ExprKind::Ternary { cond, then_: x, else_: b }));
+            }
+            Tok::When => {
+                self.advance();
+                let cond = self.expr()?;
+                self.expect(Tok::Else, "'else' in 'when' ternary expression")?;
+                let b = self.expr()?;
+                let span = self.espan(x).to(self.espan(b));
+                return Ok(self.new_expr(span, ExprKind::WhenTernary { cond, then_: x, else_: b }));
+            }
+            Tok::OrElse => {
+                self.advance();
+                let y = self.binary(prec + 1)?;
+                let span = self.espan(x).to(self.espan(y));
+                return Ok(self.new_expr(span, ExprKind::OrElse { x, y }));
+            }
+            _ => {}
+        }
+        let op = match t.kind {
+            Tok::CmpOr => BinaryOp::CmpOr,
+            Tok::CmpAnd => BinaryOp::CmpAnd,
+            Tok::CmpEq => BinaryOp::Eq,
+            Tok::NotEq => BinaryOp::NotEq,
+            Tok::Lt => BinaryOp::Lt,
+            Tok::Gt => BinaryOp::Gt,
+            Tok::LtEq => BinaryOp::LtEq,
+            Tok::GtEq => BinaryOp::GtEq,
+            Tok::Add => BinaryOp::Add,
+            Tok::Sub => BinaryOp::Sub,
+            Tok::Or => BinaryOp::Or,
+            Tok::Xor => BinaryOp::Xor,
+            Tok::Mul => BinaryOp::Mul,
+            Tok::Quo => BinaryOp::Quo,
+            Tok::Mod => BinaryOp::Mod,
+            Tok::ModMod => BinaryOp::ModMod,
+            Tok::And => BinaryOp::And,
+            Tok::AndNot => BinaryOp::AndNot,
+            Tok::Shl => BinaryOp::Shl,
+            Tok::Shr => BinaryOp::Shr,
+            Tok::In => BinaryOp::In,
+            Tok::NotIn => BinaryOp::NotIn,
+            _ => unreachable!(),
+        };
+        self.advance();
+        let y = self.binary(prec + 1)?;
+        let span = self.espan(x).to(self.espan(y));
+        Ok(self.new_expr(span, ExprKind::Binary { op, op_span: t.span, l: x, r: y }))
     }
 
     fn unary(&mut self) -> PResult<ExprId> {
@@ -2133,9 +2362,22 @@ impl<'s> Parser<'s> {
         if self.depth > MAX_NESTING {
             return self.too_deep(self.cur().span);
         }
+        self.nest_push()?;
         let r = self.unary_inner();
+        self.nest_pop();
         self.depth -= 1;
         r
+    }
+
+    /// An operand and its postfix chain (upstream `parse_operand` + `parse_atom_expr`, with
+    /// the peak saved as in `parse_unary_expr`).
+    fn operand_chain(&mut self, operand: impl FnOnce(&mut Self) -> PResult<ExprId>) -> PResult<ExprId> {
+        let outer = self.peak;
+        self.peak = self.nest;
+        let x = operand(self)?;
+        let x = self.postfix(x)?;
+        self.peak = self.peak.max(outer);
+        Ok(x)
     }
 
     fn unary_inner(&mut self) -> PResult<ExprId> {
@@ -2145,10 +2387,17 @@ impl<'s> Parser<'s> {
             Tok::Sub => Some(UnaryOp::Neg),
             Tok::Not => Some(UnaryOp::Not),
             Tok::Xor => Some(UnaryOp::BitNot),
+            // `**` (adjacent) is `expand_values`; a lone `*` is parsed for the checker's
+            // error (upstream `parse_unary_expr`).
+            Tok::Mul if self.peek(1).kind == Tok::Mul && self.peek(1).span.lo == t.span.hi => Some(UnaryOp::ExpandValues),
+            Tok::Mul => Some(UnaryOp::CDeref),
             _ => None,
         };
         if let Some(op) = op {
             self.advance();
+            if op == UnaryOp::ExpandValues {
+                self.advance();
+            }
             let x = self.unary()?;
             let span = t.span.to(self.espan(x));
             return Ok(self.new_expr(span, ExprKind::Unary { op, x }));
@@ -2162,8 +2411,7 @@ impl<'s> Parser<'s> {
             }
             Tok::Caret => {
                 // `^T` in expression position is a pointer type (e.g. `^int(nil)`, `size_of(^T)`).
-                let ty = self.type_expr()?;
-                return self.postfix(ty);
+                return self.operand_chain(|p| p.type_operand());
             }
             Tok::Transmute => {
                 self.advance();
@@ -2195,8 +2443,7 @@ impl<'s> Parser<'s> {
             }
             _ => {}
         }
-        let x = self.primary()?;
-        self.postfix(x)
+        self.operand_chain(|p| p.primary())
     }
 
     fn compound_allowed(&self) -> bool {
@@ -2209,6 +2456,11 @@ impl<'s> Parser<'s> {
         self.enter_parens();
         let saved = self.no_compound.take();
         let mark = self.s_exprs.len();
+        // The elements count one level further in (upstream `parse_literal_value`).
+        let elems_nest = self.kind() != Tok::CloseBrace;
+        if elems_nest {
+            self.nest_push()?;
+        }
         while self.kind() != Tok::CloseBrace {
             let mut e = self.expr()?;
             if matches!(self.kind(), Tok::RangeHalf | Tok::RangeFull) {
@@ -2232,6 +2484,9 @@ impl<'s> Parser<'s> {
                 break;
             }
         }
+        if elems_nest {
+            self.nest_pop();
+        }
         self.no_compound = saved;
         self.level -= 1;
         let close = self.expect(Tok::CloseBrace, "'}'")?;
@@ -2239,13 +2494,43 @@ impl<'s> Parser<'s> {
         Ok(self.new_expr(start.to(close.span), ExprKind::Compound { ty, elems }))
     }
 
+    fn unparen_kind(&self, mut x: ExprId) -> ExprKind {
+        while let ExprKind::Paren(inner) = self.f.expr(x).kind {
+            x = inner;
+        }
+        self.f.expr(x).kind
+    }
+
+    /// Upstream `parse_atom_expr`: each step wraps the operand in a new node, one level
+    /// above everything parsed so far.
     fn postfix(&mut self, mut x: ExprId) -> PResult<ExprId> {
+        let mut chain = self.peak;
         loop {
+            self.peak = self.nest;
+            let prev = x;
+            x = match self.postfix_step(x)? {
+                Some(next) => next,
+                None => break,
+            };
+            if x != prev {
+                chain = (chain + 1).max(self.peak);
+                self.nest_check(chain, self.espan(x))?;
+            }
+        }
+        self.peak = chain;
+        Ok(x)
+    }
+
+    /// One postfix step on `x`, or `None` at the end of the chain.
+    fn postfix_step(&mut self, mut x: ExprId) -> PResult<Option<ExprId>> {
+        {
             match self.kind() {
+                // Upstream `is_literal_type` looks through parentheses (M5.5:
+                // `&([dynamic]string){}` in `core:encoding/csv`).
                 Tok::OpenBrace
                     if self.compound_allowed()
                         && matches!(
-                            self.f.expr(x).kind,
+                            self.unparen_kind(x),
                             ExprKind::Ident(_)
                                 | ExprKind::Selector { .. }
                                 | ExprKind::Call { .. }
@@ -2331,7 +2616,7 @@ impl<'s> Parser<'s> {
                             let span = self.espan(x).to(close.span);
                             let row = lo.expect("row index");
                             x = self.new_expr(span, ExprKind::MatrixIndex { x, row, col });
-                            continue;
+                            return Ok(Some(x));
                         }
                         self.level -= 1;
                         let close = self.expect(Tok::CloseBracket, "']'")?;
@@ -2346,9 +2631,67 @@ impl<'s> Parser<'s> {
                 }
                 Tok::Question => {
                     // `x.?` is handled by Period; a bare '?' here is the ternary operator.
-                    return Ok(x);
+                    return Ok(None);
                 }
-                _ => return Ok(x),
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some(x))
+    }
+
+    /// An inline assembly template, `asm(params) -> results [specs] { instructions }`, or an
+    /// `asm { ... }` group (upstream `parse_asm_template`). Vili does not implement inline
+    /// assembly: the parser skips the balanced brackets and the checker reports the
+    /// expression as unsupported, so the contents are not validated.
+    fn asm_template(&mut self) -> PResult<ExprId> {
+        let start = self.advance().span;
+        if self.kind() == Tok::OpenBrace {
+            self.skip_balanced()?;
+        } else {
+            self.skip_balanced()?;
+            if self.kind() == Tok::ArrowRight {
+                self.advance();
+                match self.kind() {
+                    Tok::OpenParen => self.skip_balanced()?,
+                    Tok::Not => {
+                        self.advance();
+                    }
+                    _ => {
+                        self.type_expr()?;
+                    }
+                }
+            }
+            self.skip_newline_for_literal();
+            if self.kind() == Tok::OpenBracket {
+                self.skip_balanced()?;
+            }
+            self.skip_newline_for_literal();
+            if self.kind() != Tok::OpenBrace {
+                let t = self.cur();
+                return self.syntax(t.span, "Expected a body for an asm template");
+            }
+            self.skip_balanced()?;
+        }
+        let span = start.to(Span::new(self.prev_end() as usize, self.prev_end() as usize));
+        Ok(self.new_expr(span, ExprKind::Asm))
+    }
+
+    /// Skips a bracketed token group (at `(`, `[` or `{`), nested groups included.
+    fn skip_balanced(&mut self) -> PResult<()> {
+        let open = self.cur();
+        let mut depth = 0usize;
+        loop {
+            let t = self.advance();
+            match t.kind {
+                Tok::OpenParen | Tok::OpenBracket | Tok::OpenBrace => depth += 1,
+                Tok::CloseParen | Tok::CloseBracket | Tok::CloseBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Ok(());
+                    }
+                }
+                Tok::Eof => return self.syntax(open.span, "Unclosed bracket"),
+                _ => {}
             }
         }
     }
@@ -2356,6 +2699,10 @@ impl<'s> Parser<'s> {
     fn primary(&mut self) -> PResult<ExprId> {
         let t = self.cur();
         let text = self.text(t);
+        // `asm` is an upstream keyword (M5.5).
+        if t.kind == Tok::Ident && text == "asm" && matches!(self.peek(1).kind, Tok::OpenParen | Tok::OpenBrace) {
+            return self.asm_template();
+        }
         let kind = match t.kind {
             Tok::Ident => ExprKind::Ident(self.f.names.intern(text)),
             Tok::Int => {
@@ -2387,7 +2734,10 @@ impl<'s> Parser<'s> {
             Tok::Imag => ExprKind::Imag(self.f.add_lit(text.as_bytes())),
             Tok::Rune => ExprKind::Rune(lexer::decode_rune(text).map_err(|e| Diag::new(t.span, Category::Syntax, e))?),
             Tok::Str => {
-                let bytes = lexer::decode_string(text).map_err(|e| Diag::new(t.span, Category::Syntax, e))?;
+                let bytes = lexer::decode_string_at(text).map_err(|(e, off)| {
+                    let at = (t.span.lo as usize + off).min(t.span.hi as usize);
+                    Diag::new(Span::new(at, at), Category::Syntax, e)
+                })?;
                 ExprKind::Str(self.f.add_lit(&bytes))
             }
             Tok::OpenParen => {
@@ -2441,10 +2791,10 @@ impl<'s> Parser<'s> {
             // Upstream `parse_operand`: `{` in operand position is always a compound literal.
             Tok::OpenBrace => return self.compound(None, t.span),
             Tok::OpenBracket | Tok::Struct | Tok::Enum | Tok::Union | Tok::BitSet | Tok::Distinct => {
-                return self.type_expr();
+                return self.type_operand();
             }
             Tok::Map | Tok::BitField | Tok::Matrix | Tok::Typeid | Tok::Dollar => {
-                return self.type_expr();
+                return self.type_operand();
             }
             Tok::Uninit => {
                 self.advance();
@@ -2473,10 +2823,14 @@ mod tests {
         for src in ["package main\nmain :: proc() {\n\ty := !", "package main\nx := -", "package main\nx :: (1 +"] {
             assert!(parse_file(src).is_err(), "{src:?}");
         }
-        // The nesting limit assumes the driver's large stack (see main.rs), not a test thread's.
+        // Deep nesting stops at upstream's 100-level limit, a syntax error at the 100th `(`
+        // (M5.5 hardening; before, Vili's own deeper limit was `[unsupported]`). Run on the
+        // driver's large stack (see main.rs), not a test thread's.
         let deep = format!("package main\nx :: {}1{}\n", "(".repeat(5000), ")".repeat(5000));
-        let cat = std::thread::Builder::new().stack_size(crate::FRONTEND_STACK).spawn(move || parse_file(&deep).unwrap_err().cat).unwrap().join().unwrap();
-        assert_eq!(cat, Category::Unsupported);
+        let e = std::thread::Builder::new().stack_size(crate::FRONTEND_STACK).spawn(move || parse_file(&deep).unwrap_err()).unwrap().join().unwrap();
+        assert_eq!(e.cat, Category::Syntax);
+        assert!(e.msg.contains("nested too deeply"), "{}", e.msg);
+        assert_eq!(e.span.lo, "package main\nx :: ".len() as u32 + 99); // 2:105, as the official compiler
     }
 
     #[test]
@@ -2499,8 +2853,9 @@ mod tests {
         // Valid Odin outside Vili's support (the official compiler accepts it).
         // M5: this test used `0h1`, which is not valid Odin: official dev-2026-12 reports
         // "Syntax Error: Invalid hexadecimal float, expected 4, 8, or 16 digits, got 1",
-        // and Vili now does too (`hex_float_digit_count_is_syntax`).
-        let e = parse_file("package main\nA, B :: 1, 2\n").unwrap_err();
+        // and Vili now does too (`hex_float_digit_count_is_syntax`). M5.5: `A, B :: 1, 2`,
+        // used next, is now supported; a by-reference interval loop is not.
+        let e = parse_file("package main\nmain :: proc() { for &i in 0..<3 {} }\n").unwrap_err();
         assert_eq!(e.cat, Category::Unsupported);
     }
 

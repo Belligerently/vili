@@ -1,0 +1,9 @@
+== run (official vs each vili backend vs interpreter): 135 passed, 0 failed
+== abi (official vs each vili backend, C objects): 6 passed, 0 failed
+== reject (position + category): 92 passed, 0 failed
+== unsupported (refused, never miscompiled): 15 passed, 0 failed
+== runtime (official vs each vili backend with base:runtime: stdout, stderr, status): 56 passed, 0 failed
+== runtime_package (multi-package programs with base:runtime: stdout, stderr, status): 2 passed, 0 failed
+== package (directories: official vs each vili backend vs interpreter; reject_*: file + position + category): 12 passed, 0 failed
+== TOTAL: 318 passed, 0 failed
+target/release/difftest corpus  36.85s user 15.84s system 144% cpu 36.463 total

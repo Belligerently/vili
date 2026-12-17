@@ -42,6 +42,7 @@ mod scope;
 mod stmt;
 pub mod typeinfo;
 mod typeres;
+mod whencycle;
 
 use consteval::{fold_arith, fold_compare};
 
@@ -88,6 +89,7 @@ pub enum SymKind {
     Proc(usize),
     /// A procedure group `proc{a, b}`: candidate procedure indices (resolved per call).
     ProcGroup(Vec<usize>),
+    /// A `foreign import` name: its declaration (M5.5; see `Output::foreign_import_libs`).
     ForeignLib(usize),
     /// A built-in procedure (`len`, `size_of`, ...).
     Builtin(Builtin),
@@ -271,6 +273,9 @@ pub enum Selection {
     /// pointer at byte `ptr_off` of `x`'s struct is loaded, and the field is at `off` in
     /// the struct it points to.
     UsingPtr { ptr_off: u32, off: u32, deref: bool },
+    /// A swizzle of two to four elements of an array (`v.xy`, `c.bgr`): element `i` of the
+    /// result is element `indices >> 2*i & 3` of `x` (upstream `swizzle_indices`).
+    Swizzle { indices: u8, count: u8, deref: bool },
 }
 
 pub struct Checked {
@@ -297,6 +302,18 @@ pub struct Checked {
     pub procs: Vec<ProcInfo>,
     pub globals: Vec<GlobalInfo>,
     pub foreign_libs: Vec<String>,
+    /// The `foreign_libs` entries of each `foreign import` declaration (by declaration),
+    /// and the declaration whose library each foreign procedure comes from: a library is
+    /// linked only when a procedure of its is used, as upstream links only the libraries of
+    /// its dependency set (M5.5: `base:runtime` imports `Kernel32.lib` on every target).
+    pub foreign_import_libs: FxHashMap<usize, Vec<usize>>,
+    pub foreign_proc_import: FxHashMap<usize, usize>,
+    /// The `@(extra_linker_flags)` of each `foreign import` declaration, split at
+    /// whitespace (M5.5 hardening).
+    pub foreign_import_flags: FxHashMap<usize, Vec<String>>,
+    /// `@(require) foreign import` declarations: linked even when no procedure of theirs is
+    /// used (upstream adds them to the dependency set unconditionally).
+    pub foreign_import_required: Vec<usize>,
     /// `@(init)` and `@(fini)` procedures, in declaration-check order (M4).
     pub init_procs: Vec<usize>,
     pub fini_procs: Vec<usize>,
@@ -329,9 +346,28 @@ pub struct Checked {
     pub main_proc: usize,
     /// Selector resolution, keyed by the selector expression's id.
     pub selections: FxHashMap<u64, Selection>,
+    /// Swizzles of an addressable array (upstream `Addressing_SwizzleVariable`): valid
+    /// assignment targets, though not addressable (M5.5).
+    pub swizzle_vars: FxHashSet<u64>,
+    /// Comparisons of two `cstring`s (not against `nil`), by expression key, with the
+    /// runtime procedure that performs them (upstream `cstring_eq`...; M5.5).
+    pub cstring_cmps: FxHashMap<u64, &'static str>,
+    /// `--check-all` (M5.5): declarations that use an unsupported feature, each with its
+    /// diagnostic. When there are any, checking stops after the procedure bodies and the
+    /// program is not lowered.
+    pub unchecked: Vec<Diag>,
     /// Field index of each `name = value` element of a struct compound literal, keyed by
     /// the element's id.
     pub field_elems: FxHashMap<u64, u32>,
+    /// Positional structure literal elements that are calls with several results, filling
+    /// the fields from their `field_elems` index on (M5.5 hardening).
+    pub multi_elems: FxHashSet<u64>,
+    /// Named structure literal elements setting a field reached through `using` fields:
+    /// its byte offset and type (M5.5 hardening).
+    pub promoted_elems: FxHashMap<u64, (u64, TypeId)>,
+    /// `B :: distinct A` with `A` a named type: B → A (M5.5 hardening: a distinct copy of a
+    /// record satisfies a `$T/A` specialization).
+    pub distinct_of: FxHashMap<TypeId, TypeId>,
     /// M5: the number of consecutive indices a ranged array-literal element (`lo..=hi = v`)
     /// covers, starting at its `field_elems` index; absent for a single index.
     pub field_ranges: FxHashMap<u64, u32>,
@@ -349,6 +385,12 @@ pub struct Checked {
     pub iter_calls: FxHashSet<u64>,
     /// M5: the iterated expressions of `#reverse for` loops.
     pub reverse_loops: FxHashSet<u64>,
+    /// `for x in d` over a dynamic array value that is not addressable (a parameter, a call
+    /// result): iterated over a copy of its header (M5.5, `core:encoding/xml`).
+    pub dyn_array_values: FxHashSet<u64>,
+    /// The union operands of type assertions that are addressable (M5.5: `&u.(T)` points
+    /// into them).
+    pub addressable_asserts: FxHashSet<u64>,
     /// Map index expressions `m[k]` (M4).
     pub map_index: FxHashSet<u64>,
     /// The location passed to `runtime.__dynamic_map_set` for each map insertion target.
@@ -565,6 +607,25 @@ pub struct ProgramInfo {
     pub source: Option<Rc<crate::source::SourceFile>>,
     /// Directory of each package (orders packages, as upstream's full paths do).
     pub pkg_dirs: Vec<String>,
+    /// The Odin root directory, ending in `/` (upstream `ODIN_ROOT`).
+    pub odin_root: String,
+    /// `-define:NAME=value` (M5.5).
+    pub defines: Vec<(String, String)>,
+    /// The entry point procedure of the initial package: `main`, or the generated test
+    /// runner in `vili test` mode (M5.5).
+    pub entry: Option<String>,
+    /// `--check-all` (M5.5).
+    pub check_all: bool,
+    /// `-no-entry-point` (M5.5).
+    pub no_entry_point: bool,
+    /// `-disable-assert` (M5.5).
+    pub disable_assert: bool,
+    /// File-scope `when`s whose branch is decided by a cycle search (M5.5 hardening):
+    /// (declaration index, branch taken).
+    pub forced_whens: Vec<(usize, bool)>,
+    /// A trial of a `when` cycle's branches (its members): only the file-scope
+    /// declarations are collected, then the choice is judged (`whencycle`).
+    pub when_trial: Option<Vec<usize>>,
 }
 
 impl ProgramInfo {
@@ -583,7 +644,26 @@ impl ProgramInfo {
             })
             .collect();
         let pkg_dirs = p.packages.iter().map(|k| k.dir.to_string_lossy().to_string()).collect();
-        ProgramInfo { imports: p.imports.clone(), library, runtime: p.runtime, source: Some(Rc::new(p.source.clone())), pkg_dirs }
+        // Upstream `ODIN_ROOT`: the absolute root directory with a trailing separator.
+        let mut odin_root = p.options.odin_root.canonicalize().unwrap_or_else(|_| p.options.odin_root.clone()).to_string_lossy().into_owned();
+        if !odin_root.ends_with('/') {
+            odin_root.push('/');
+        }
+        ProgramInfo {
+            imports: p.imports.clone(),
+            library,
+            runtime: p.runtime,
+            source: Some(Rc::new(p.source.clone())),
+            pkg_dirs,
+            odin_root,
+            defines: p.options.defines.clone(),
+            entry: p.options.test.then(|| crate::loader::TEST_ENTRY.to_string()),
+            check_all: p.options.check_all,
+            no_entry_point: p.options.no_entry_point,
+            disable_assert: p.options.disable_assert,
+            forced_whens: Vec::new(),
+            when_trial: None,
+        }
     }
 }
 
@@ -593,9 +673,15 @@ pub fn check(file: &File) -> PResult<Checked> {
 }
 
 pub fn check_program(file: &File, prog: &ProgramInfo) -> PResult<Checked> {
+    let mut c = new_checker(file, prog);
+    c.run()?;
+    Ok(c.out)
+}
+
+fn new_checker<'a>(file: &'a File, prog: &ProgramInfo) -> Checker<'a> {
     let n = file.expr_count();
     let npkg = file.packages.len().max(1);
-    let mut c = Checker {
+    Checker {
         file,
         prog: prog.clone(),
         pkg_scopes: vec![Scope::default(); npkg],
@@ -604,11 +690,15 @@ pub fn check_program(file: &File, prog: &ProgramInfo) -> PResult<Checked> {
         cur_file: 0,
         work: Vec::new(),
         file_asserts: Vec::new(),
+        foreign_path_exprs: Vec::new(),
         foreign_syms: FxHashMap::default(),
         in_progress_decls: FxHashMap::default(),
         reresolving: Vec::new(),
         intrinsic_syms: FxHashMap::default(),
         poly_instances: FxHashMap::default(),
+        inst_depth: FxHashMap::default(),
+        record_depth: 0,
+        nested_depth: 0,
         instantiating: false,
         record_templates: Vec::new(),
         record_instances: FxHashMap::default(),
@@ -636,6 +726,10 @@ pub fn check_program(file: &File, prog: &ProgramInfo) -> PResult<Checked> {
             procs: Vec::new(),
             globals: Vec::new(),
             foreign_libs: Vec::new(),
+            foreign_import_flags: FxHashMap::default(),
+            foreign_import_libs: FxHashMap::default(),
+            foreign_proc_import: FxHashMap::default(),
+            foreign_import_required: Vec::new(),
             init_procs: Vec::new(),
             fini_procs: Vec::new(),
             runtime_procs: FxHashMap::default(),
@@ -650,7 +744,13 @@ pub fn check_program(file: &File, prog: &ProgramInfo) -> PResult<Checked> {
             decl_syms: FxHashMap::default(),
             main_proc: 0,
             selections: FxHashMap::default(),
+            swizzle_vars: FxHashSet::default(),
+            cstring_cmps: FxHashMap::default(),
+            unchecked: Vec::new(),
             field_elems: FxHashMap::default(),
+            multi_elems: FxHashSet::default(),
+            promoted_elems: FxHashMap::default(),
+            distinct_of: FxHashMap::default(),
             field_ranges: FxHashMap::default(),
             addr_taken: FxHashSet::default(),
             c_vararg_elems: FxHashMap::default(),
@@ -658,6 +758,8 @@ pub fn check_program(file: &File, prog: &ProgramInfo) -> PResult<Checked> {
             ok_asserts: FxHashSet::default(),
             iter_calls: FxHashSet::default(),
             reverse_loops: FxHashSet::default(),
+            dyn_array_values: FxHashSet::default(),
+            addressable_asserts: FxHashSet::default(),
             map_index: FxHashSet::default(),
             map_locs: FxHashMap::default(),
             type_info_types: FxHashSet::default(),
@@ -670,11 +772,16 @@ pub fn check_program(file: &File, prog: &ProgramInfo) -> PResult<Checked> {
         breakables: Vec::new(),
         cur_proc: None,
         scope_lo: Vec::new(),
+        or_breaks: Vec::new(),
+        poly_pointee: 0,
+        linker_flag_exprs: Vec::new(),
         named_types: Vec::new(),
         defer_depth: 0,
-    };
-    c.run()?;
-    Ok(c.out)
+        forced_whens: prog.forced_whens.iter().copied().collect(),
+        when_owner: None,
+        when_used: Cell::new(0),
+        trial_consistent: false,
+    }
 }
 
 struct Checker<'a> {
@@ -698,8 +805,27 @@ struct Checker<'a> {
     cur_proc: Option<usize>,
     /// Source offsets of the open blocks of that body (canonical names of local types).
     scope_lo: Vec<u32>,
+    /// Offsets of the `or_break` expressions of the procedure body being checked: a
+    /// statement containing one may leave its loop (upstream `ViralStateFlag_ContainsOrBreak`).
+    or_breaks: Vec<u32>,
+    /// Depth of pointer patterns `poly_match` is inside (`^T`, `[^]T`).
+    poly_pointee: u32,
+    /// `@(extra_linker_flags)` values of `foreign import`s, evaluated after the `when`s.
+    linker_flag_exprs: Vec<(usize, ExprId)>,
+    /// File-scope `when`s with a decided branch (`whencycle`).
+    forced_whens: FxHashMap<usize, bool>,
+    /// During a `when` trial's evaluation of a condition: the cycle member declaring each
+    /// name (by the offset of its name), and the members whose names were used.
+    when_owner: Option<FxHashMap<u32, usize>>,
+    when_used: Cell<u32>,
+    /// The judgement of a `when` trial.
+    trial_consistent: bool,
     /// File-scope `#assert` declarations, checked once every declaration is known.
     file_asserts: Vec<usize>,
+    /// Constant-expression paths of `foreign import x { ... }` (declaration, expression),
+    /// evaluated once every package-level name is declared (upstream
+    /// `check_foreign_import_fullpaths`).
+    foreign_path_exprs: Vec<(usize, ExprId)>,
     /// Foreign-block items by symbol: (declaration, item path), resolved on demand.
     foreign_syms: FxHashMap<SymId, (usize, Vec<usize>)>,
     /// The declaration of each package-level symbol being resolved (M5: a type alias
@@ -711,6 +837,14 @@ struct Checker<'a> {
     intrinsic_syms: FxHashMap<Sym, SymId>,
     /// Instances of polymorphic procedures by (template, bindings) (M4).
     poly_instances: FxHashMap<(usize, String), usize>,
+    /// Instantiation depth of each polymorphic procedure instance (M5.5, audit A-04):
+    /// a call in an instance's body creates instances one level deeper.
+    inst_depth: FxHashMap<usize, u32>,
+    /// Polymorphic record instantiations in progress (M5.5, audit A-03).
+    record_depth: u32,
+    /// Depth of the nested-template instance whose body is being checked (checked at once,
+    /// before its depth is recorded in `inst_depth`).
+    nested_depth: u32,
     /// A template's signature is being resolved for an instance.
     instantiating: bool,
     /// Polymorphic record types (M5) and their instances.
@@ -802,6 +936,8 @@ pub fn expr_text(f: &File, e: &Expr) -> String {
                 UnaryOp::Neg => "-",
                 UnaryOp::Not => "!",
                 UnaryOp::BitNot => "~",
+                UnaryOp::CDeref => "*",
+                UnaryOp::ExpandValues => "**",
             };
             format!("{o}{}", t(x))
         }
@@ -848,6 +984,8 @@ pub fn expr_text(f: &File, e: &Expr) -> String {
         ExprKind::TypeDirective { name, ty, .. } => format!("#{} {}", f.name(&name), t(ty)),
         ExprKind::Directive { name, .. } => format!("#{}", f.name(&name)),
         ExprKind::InlineCall { x, .. } => t(x),
+        ExprKind::MustTail(x) => format!("#must_tail {}", t(x)),
+        ExprKind::Asm => "asm".to_string(),
         ExprKind::AutoCast(x) => format!("auto_cast {}", t(x)),
         ExprKind::OrReturn(x) => format!("{} or_return", t(x)),
         ExprKind::OrElse { x, y } => format!("{} or_else {}", t(x), t(y)),

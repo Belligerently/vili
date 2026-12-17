@@ -10,9 +10,9 @@ Vili is developed in milestones. Each milestone ends with a written report and r
 | M3A | Frontend architecture and targeted improvements | Complete |
 | M3B | Type system, memory operations and aggregate ABI | Complete |
 | M4 | Runtime compatibility | Complete (accepted 2026-12-15) |
-| M5 | Standard library compatibility and alpha feature completion | In progress |
-| M5.5 | Stabilization, release preparation and final audit | Planned |
-| v0.1.0-alpha.1 | First public release | Subject to explicit approval |
+| M5 | Standard library compatibility and alpha feature completion | Complete (accepted 2026-12-16) |
+| M5.5 | Stabilization, release preparation and final audit | In progress: release candidate prepared locally, awaiting review |
+| v0.1.0-alpha.1 | First public release | Subject to explicit approval; licence not yet chosen |
 | M6 | Native backend improvements and feature parity | Planned |
 | M7 | Incremental compilation | Planned |
 | M8 | Expanded language compatibility | Planned |
@@ -70,18 +70,14 @@ context: type information, maps, dynamic arrays, `any`, `when`, `#config`, init 
 thread-local storage. Subset mode is kept for the scalar benchmarks. Report:
 [m4/report/M4-report.md](m4/report/M4-report.md).
 
-## Planned
-
 ### M5 — Standard library compatibility and alpha feature completion
-Brief: [m5/BRIEF.md](m5/BRIEF.md).
-- An unmodified `core:fmt` "hello world", then practical programs using `core:fmt`, `core:c`,
-  `core:os`, `core:strings`, `core:unicode/utf8` and `core:mem`.
-- The language features those packages need (parametric polymorphism and specialization,
-  `where`, polymorphic aggregates, variadics, `#load`, `-define`, enumerated arrays,
-  `bit_field`, reflection).
-- Standard-library-inclusive benchmarks against official `-o:none` and `-o:minimal`.
-- Ends with a **30-minute pre-alpha audit** of the whole project and a prioritized M5.5
-  backlog, then the feature freeze.
+Unmodified `core:fmt` programs and practical programs using `core:strings`, `core:os`,
+`core:mem`, `core:strconv` and other packages; parametric polymorphism, `where`, polymorphic
+aggregates, variadics, enumerated arrays and reflection; the first standard-library-inclusive
+benchmarks; a 30-minute pre-alpha audit and the M5.5 backlog. Reports:
+[m5/report/M5-report.md](m5/report/M5-report.md), [m5/report/M5-AUDIT.md](m5/report/M5-AUDIT.md).
+
+## Planned
 
 ### M5.5 — Stabilization and release preparation
 - Resolve every verified release-blocking defect from the M5 audit; fix or explicitly defer

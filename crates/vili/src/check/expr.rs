@@ -37,7 +37,7 @@ impl<'a> Checker<'a> {
             SymKind::Package(_) | SymKind::Intrinsics | SymKind::BuiltinPkg => {
                 err(at(e.span), Category::TypeMismatch, format!("'{name}' is a package, not a value"))
             }
-            SymKind::Unsupported => err(at(e.span), Category::Unsupported, format!("'{name}' is not supported by Vili (M1 subset)")),
+            SymKind::Unsupported => err(at(e.span), Category::Unsupported, format!("'{name}' is not supported by Vili yet")),
             SymKind::RecordTemplate(i) => Ok(Operand { ty: TypeId::INVALID, val: None, kind: OpKind::RecordTemplate(*i), addr: false }),
             SymKind::Pending(_) | SymKind::InProgress => err(at(e.span), Category::InvalidOp, format!("Cyclic reference to '{name}'")),
         }
@@ -80,7 +80,7 @@ impl<'a> Checker<'a> {
             OpKind::Value => {}
             OpKind::NoValue => return err(at(e.span), Category::TypeMismatch, "Expression does not produce a value"),
             OpKind::TypeExpr(_) | OpKind::RecordTemplate(_) => return err(at(e.span), Category::TypeMismatch, "A type is not an expression"),
-            OpKind::ProcRef | OpKind::Builtin(_) => return err(at(e.span), Category::Unsupported, "procedure values are not supported by Vili (M1 subset)"),
+            OpKind::ProcRef | OpKind::Builtin(_) => return err(at(e.span), Category::Unsupported, "procedure values are not supported by Vili yet"),
             OpKind::Tuple(ref ts) => return err(at(e.span), Category::ArgCount, format!("Assignment count mismatch '1' = '{}'", ts.len())),
         }
         if op.ty == TypeId::UNTYPED_STRING {
@@ -118,6 +118,8 @@ impl<'a> Checker<'a> {
             ExprKind::Rune(r) => Ok(Operand::value(TypeId::UNTYPED_RUNE, Some(ConstVal::Int(BigInt::from_i128(r as i128))))),
             ExprKind::Str(s) => Ok(Operand::value(TypeId::UNTYPED_STRING, Some(ConstVal::Str(Rc::from(self.file.lit(s)))))),
             ExprKind::Paren(inner) | ExprKind::InlineCall { x: inner, .. } => self.expr(self.ex(inner), hint),
+            ExprKind::Asm => err(at(e.span), Category::Unsupported, "inline assembly ('asm') is not supported by Vili yet"),
+            ExprKind::MustTail(_) => err(at(e.span), Category::Unsupported, "'#must_tail' calls are not supported by Vili yet"),
             ExprKind::Ident(sym) => {
                 let name = self.sym_str(sym);
                 if name == "_" {
@@ -163,9 +165,22 @@ impl<'a> Checker<'a> {
                         }
                     }
                     let (Some(ConstVal::Bool(a)), Some(ConstVal::Bool(b))) = (&lo.val, &ro.val) else {
-                        self.convert(l, &lo, TypeId::BOOL, "operand")?;
-                        self.convert(r, &ro, TypeId::BOOL, "operand")?;
-                        return Ok(Operand::value(TypeId::BOOL, None));
+                        // Any boolean types may be mixed; the result has the left operand's
+                        // type, else the right's (upstream `check_binary_expr`: `ok && b`
+                        // with `b: b32` is a `bool`, `b && ok` a `b32`; M5.5).
+                        let rt = if !lo.ty.is_untyped() {
+                            lo.ty
+                        } else if !ro.ty.is_untyped() {
+                            ro.ty
+                        } else {
+                            TypeId::BOOL
+                        };
+                        for (x, o) in [(l, &lo), (r, &ro)] {
+                            if o.ty.is_untyped() {
+                                self.convert(x, o, rt, "operand")?;
+                            }
+                        }
+                        return Ok(Operand::value(rt, None));
                     };
                     let v = if op == BinaryOp::CmpAnd { *a && *b } else { *a || *b };
                     let ty = if lo.ty == TypeId::BOOL || ro.ty == TypeId::BOOL { TypeId::BOOL } else { TypeId::UNTYPED_BOOL };
@@ -174,7 +189,22 @@ impl<'a> Checker<'a> {
                 if matches!(op, BinaryOp::In | BinaryOp::NotIn) {
                     return self.in_expr(op, op_span, l, r);
                 }
+                // Upstream `check_binary_expr` (`right_first`, M5.5: `.Invalid <= kind` in
+                // `core:odin/tokenizer`): an implicit selector or untyped compound literal on
+                // the left is checked after the right operand, with its type as the hint.
+                let right_first = !matches!(op, BinaryOp::Shl | BinaryOp::Shr)
+                    && if hint.is_none() || op.is_comparison() {
+                        self.deferrable_untyped(l) && !self.deferrable_untyped(r)
+                    } else {
+                        matches!(strip_parens(self.file, l).kind, ExprKind::ImplicitSel(_))
+                    };
                 let hint = hint.filter(|_| !op.is_comparison());
+                if right_first {
+                    let ro = self.expr(r, hint)?;
+                    let lh = if ro.ty.is_untyped() || ro.ty == TypeId::INVALID { hint } else { Some(ro.ty) };
+                    let lo = self.expr(l, lh)?;
+                    return self.binary_operands(op, op_span, l, lo, r, Some(ro), hint);
+                }
                 let lo = self.expr(l, hint)?;
                 self.binary_typed(op, op_span, l, lo, r, hint)
             }
@@ -182,10 +212,32 @@ impl<'a> Checker<'a> {
                 let (cond, then_, else_) = (self.ex(cond), self.ex(then_), self.ex(else_));
                 self.condition(cond, "ternary")?;
                 let a = self.expr(then_, hint)?;
-                let b = self.expr(else_, hint)?;
+                // Without a hint, a typed first branch is the hint of the second (upstream
+                // `check_ternary_if_expr`; M5.5, found by `--check-all` in core:mem:
+                // `Allocator_Mode.Alloc if c else .Alloc_Non_Zeroed`).
+                let else_hint = match hint {
+                    None if !a.ty.is_untyped() && a.ty != TypeId::INVALID => Some(a.ty),
+                    h => h,
+                };
+                let b = self.expr(else_, else_hint)?;
                 self.expect_value(then_, &a)?;
                 self.expect_value(else_, &b)?;
-                let mut t = self.unify(then_, &a, else_, &b, at(then_.span))?;
+                // Two typed branches that both convert to a (non-`any`) hint take its type
+                // (upstream `check_ternary_if_expr`; M5.5: `json.Integer(v) if c else
+                // json.Float(v)` returned as a `json.Value` in `core:encoding/cbor`).
+                if let Some(h) = hint
+                    && !h.is_untyped()
+                    && h.core() != Core::Any
+                    && (!a.ty.is_untyped() || !b.ty.is_untyped())
+                    && a.ty != b.ty
+                    && self.fits_hint(then_, &a, h)
+                    && self.fits_hint(else_, &b, h)
+                {
+                    self.convert(then_, &a, h, "ternary expression")?;
+                    self.convert(else_, &b, h, "ternary expression")?;
+                    return Ok(Operand::value(h, None));
+                }
+                let mut t = self.unify(then_, &a, else_, &b, at(then_.span), "?")?;
                 if t.is_untyped() {
                     let cond_const = self.out.const_of(cond.id).cloned();
                     if let (Some(ConstVal::Bool(c)), Some(av), Some(bv)) = (cond_const, a.val.clone(), b.val.clone()) {
@@ -193,7 +245,12 @@ impl<'a> Checker<'a> {
                         return Ok(Operand::value(t, Some(if c { av } else { bv })));
                     }
                     t = match hint {
-                        Some(h) if !h.is_untyped() => h,
+                        Some(h) if !h.is_untyped() && h.core() != Core::Any => h,
+                        // Without a hint (or with `any`) the value stays untyped (upstream; M5.5: a
+                        // polymorphic `$T` bound by another argument decides its type,
+                        // `expect_value(t, u32_value, 1 if c else 0)`). The context's
+                        // conversion types the branches (`retype`).
+                        _ if !matches!(t, TypeId::UNTYPED_NIL | TypeId::UNTYPED_STRING) => return Ok(Operand::value(t, None)),
                         _ => t.default_type(),
                     };
                     if t == TypeId::UNTYPED_STRING {
@@ -229,7 +286,7 @@ impl<'a> Checker<'a> {
             OpKind::TypeExpr(_) | OpKind::RecordTemplate(_) => {
                 err(at(e.span), Category::TypeMismatch, format!("'{}' is a type, not an expression", self.text(e)))
             }
-            OpKind::ProcRef | OpKind::Builtin(_) => err(at(e.span), Category::Unsupported, "procedure values are not supported by Vili (M1 subset)"),
+            OpKind::ProcRef | OpKind::Builtin(_) => err(at(e.span), Category::Unsupported, "procedure values are not supported by Vili yet"),
             OpKind::Tuple(ref ts) => err(at(e.span), Category::ArgCount, format!("Assignment count mismatch '1' = '{}'", ts.len())),
         }
     }
@@ -240,6 +297,13 @@ impl<'a> Checker<'a> {
         self.expect_value(r, &ro)?;
         if ro.ty.core() == Core::Map {
             return self.map_in(l, r, ro.ty);
+        }
+        // Through a pointer to a map (upstream `type_deref` of the right operand; M5.5:
+        // `core:text/i18n`).
+        if let Some(crate::types::TypeKind::Pointer(inner)) = self.base_kind(ro.ty)
+            && inner.core() == Core::Map
+        {
+            return self.map_in(l, r, inner);
         }
         let Some(crate::types::TypeKind::BitSet { elem, lo, hi, .. }) = self.base_kind(ro.ty) else {
             return err(at(op_span), Category::InvalidOp, format!("Expected a bit_set on the right of '{}', got '{}'", op.symbol(), self.tname(ro.ty)));
@@ -264,7 +328,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Common type of two operands for a binary operation (Odin's untyped rules).
-    pub(super) fn unify(&mut self, l: &Expr, lo: &Operand, r: &Expr, ro: &Operand, op_pos: Span) -> PResult<TypeId> {
+    pub(super) fn unify(&mut self, l: &Expr, lo: &Operand, r: &Expr, ro: &Operand, op_pos: Span, op: &str) -> PResult<TypeId> {
         let (lt, rt) = (lo.ty, ro.ty);
         if lt == TypeId::INVALID || rt == TypeId::INVALID {
             return Ok(TypeId::INVALID);
@@ -305,7 +369,10 @@ impl<'a> Checker<'a> {
                 }
                 // Procedure (or pointer) values whose types are mutually assignable, such as
                 // two declared procedure types differing only in parameter names (025).
-                if lt.core() == rt.core() && matches!(lt.core(), Core::Proc | Core::Pointer | Core::MultiPointer) {
+                // `^T` against `[^]T` too (M5.5: core:encoding/xml's tests compare
+                // `raw_data(s) == &a[3]`): both are addresses.
+                let ptrs = |c: Core| matches!(c, Core::Pointer | Core::MultiPointer);
+                if (lt.core() == rt.core() && matches!(lt.core(), Core::Proc | Core::Pointer | Core::MultiPointer)) || (ptrs(lt.core()) && ptrs(rt.core())) {
                     if self.implicitly(rt, lt) {
                         return Ok(lt);
                     }
@@ -328,7 +395,13 @@ impl<'a> Checker<'a> {
                     return err(
                         op_pos,
                         Category::TypeMismatch,
-                        format!("Mismatched types in binary expression '{} ? {}' : '{}' vs '{}'", self.text(l), self.text(r), self.tname(lt), self.tname(rt)),
+                        format!(
+                            "Mismatched types in binary expression '{} {op} {}' : '{}' vs '{}'",
+                            self.text(l),
+                            self.text(r),
+                            self.tname(lt),
+                            self.tname(rt)
+                        ),
                     );
                 }
                 Ok(lt)
@@ -350,16 +423,63 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether operand `o` converts implicitly to `h`: a typed value by assignment, an
+    /// untyped constant when representable in `h` or (for a union) in one of its variants.
+    pub(super) fn fits_hint(&self, e: &Expr, o: &Operand, h: TypeId) -> bool {
+        if !o.ty.is_untyped() {
+            return self.implicitly(o.ty, h);
+        }
+        let Some(v) = &o.val else { return o.ty == TypeId::UNTYPED_NIL && crate::types::table::TypeTable::nillable(h.core()) };
+        let rep = |t: TypeId| self.represent(e, v, o.ty, t, false).is_ok();
+        if h.core() == Core::Union {
+            let d = if o.ty == TypeId::UNTYPED_STRING { TypeId::STRING } else { o.ty.default_type() };
+            self.union_variants(h).into_iter().any(|t| t == d && rep(t))
+        } else {
+            rep(h)
+        }
+    }
+
+    /// Upstream `arg_is_deferrable_untyped_expr`: an implicit selector, a compound literal
+    /// without a type (or its address), or a ternary of such.
+    fn deferrable_untyped(&self, e: &Expr) -> bool {
+        match strip_parens(self.file, e).kind {
+            ExprKind::ImplicitSel(_) => true,
+            ExprKind::Compound { ty: None, .. } => true,
+            ExprKind::AddrOf(x) => matches!(strip_parens(self.file, self.ex(x)).kind, ExprKind::Compound { ty: None, .. }),
+            ExprKind::Ternary { then_, else_, .. } => self.deferrable_untyped(self.ex(then_)) && self.deferrable_untyped(self.ex(else_)),
+            _ => false,
+        }
+    }
+
     pub(super) fn binary_typed(&mut self, op: BinaryOp, op_span: Span, l: &Expr, lo: Operand, r: &Expr, hint: Option<TypeId>) -> PResult<Operand> {
+        self.binary_operands(op, op_span, l, lo, r, None, hint)
+    }
+
+    /// A binary operation once its left operand (and, when `pre_r` is given, its right
+    /// operand) is checked.
+    #[allow(clippy::too_many_arguments)]
+    fn binary_operands(
+        &mut self,
+        op: BinaryOp,
+        op_span: Span,
+        l: &Expr,
+        lo: Operand,
+        r: &Expr,
+        pre_r: Option<Operand>,
+        hint: Option<TypeId>,
+    ) -> PResult<Operand> {
         let lo = if op.is_comparison() { self.typeid_operand(l, lo) } else { lo };
         self.expect_value(l, &lo)?;
         if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
             return self.shift(op, op_span, l, lo, r, hint);
         }
-        // A comparison passes no hint (untyped constants unify later), except to operands
-        // that need one: implicit selectors (`c == .A`) and untyped compound literals.
-        let needs_hint = matches!(strip_paren(self.file, r).kind, ExprKind::ImplicitSel(_) | ExprKind::Compound { ty: None, .. });
-        let ro = self.expr(r, if lo.ty.is_untyped() || (op.is_comparison() && !needs_hint) { None } else { Some(lo.ty) })?;
+        // The right operand takes a typed left operand's type as its hint, comparisons
+        // included (upstream `check_binary_expr` with `use_lhs_as_type_hint`: M5.5,
+        // `uint(offset) >= len(b.buf)` makes `len` a `uint`, `core:bytes`).
+        let ro = match pre_r {
+            Some(ro) => ro,
+            None => self.expr(r, if lo.ty.is_untyped() { None } else { Some(lo.ty) })?,
+        };
         let ro = if op.is_comparison() { self.typeid_operand(r, ro) } else { ro };
         self.expect_value(r, &ro)?;
         // Element-wise operators on arrays, `#simd` vectors and matrices are valid Odin that
@@ -369,7 +489,7 @@ impl<'a> Checker<'a> {
             let t = if elementwise(lo.ty) { lo.ty } else { ro.ty };
             return err(at(op_span), Category::Unsupported, format!("operator '{}' on '{}' values is not supported by Vili yet", op.symbol(), self.tname(t)));
         }
-        let t = self.unify(l, &lo, r, &ro, at(op_span))?;
+        let t = self.unify(l, &lo, r, &ro, at(op_span), op.symbol())?;
         if t == TypeId::INVALID {
             return Ok(Operand::invalid());
         }
@@ -397,6 +517,28 @@ impl<'a> Checker<'a> {
             let ok = match t.core() {
                 _ if nil_cmp => TypeTable::nillable(t.core()),
                 Core::String | Core::UntypedString | Core::Enum => true,
+                // By contents, through the runtime (upstream `lb_emit_comp`; M5.5:
+                // `core:os`).
+                // `string16` and `cstring16` the same way (M5.5: `core:encoding/json`).
+                c @ (Core::Cstring | Core::String16 | Core::Cstring16) if self.prog.runtime.is_some() => {
+                    let names: [&'static str; 6] = match c {
+                        Core::Cstring => ["cstring_eq", "cstring_ne", "cstring_lt", "cstring_gt", "cstring_le", "cstring_ge"],
+                        Core::String16 => ["string16_eq", "string16_ne", "string16_lt", "string16_gt", "string16_le", "string16_ge"],
+                        _ => ["cstring16_eq", "cstring16_ne", "cstring16_lt", "cstring16_gt", "cstring16_le", "cstring16_ge"],
+                    };
+                    let name = match op {
+                        BinaryOp::Eq => names[0],
+                        BinaryOp::NotEq => names[1],
+                        BinaryOp::Lt => names[2],
+                        BinaryOp::Gt => names[3],
+                        BinaryOp::LtEq => names[4],
+                        _ => names[5],
+                    };
+                    self.runtime_proc(name, op_span)?;
+                    // Keyed by the left operand (one per comparison).
+                    self.out.cstring_cmps.insert(self.out.key(l.id.0), name);
+                    true
+                }
                 Core::BitSet => true,
                 Core::Pointer | Core::MultiPointer | Core::Rawptr | Core::Typeid => true,
                 // Procedure values: `==` and `!=` (M5).
@@ -494,6 +636,11 @@ impl<'a> Checker<'a> {
             }
             return err(at(op_span), Category::InvalidOp, "String concatenation is only allowed with constant strings");
         }
+        // Constant `f16`, complex and quaternion arithmetic is not folded by Vili (M5.5,
+        // found by `--check-all` in core:math; it was reported as an invalid operation).
+        if t.core() == Core::F16 || t.native().core() == Core::F16 || t.is_complex_like() {
+            return err(at(op_span), Category::Unsupported, format!("operator '{}' on '{}' values is not supported by Vili yet", op.symbol(), self.tname(t)));
+        }
         match op {
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Quo => {
                 if !t.native().is_numeric() {
@@ -537,6 +684,10 @@ impl<'a> Checker<'a> {
         }
         if let (Some(a), Some(b)) = (lv, rv) {
             let v = fold_arith(op, &a, &b, t.native()).map_err(|m| Diag::new(at(l.span), Category::Unsupported, m))?;
+            let v = match v {
+                ConstVal::Int(i) => ConstVal::Int(big_enough(i, l.span)?),
+                v => v,
+            };
             let v = self.check_typed_const(l, op, r, v, t.native())?;
             return Ok(Operand::value(t, Some(v)));
         }
@@ -550,7 +701,8 @@ impl<'a> Checker<'a> {
         let amount_const: Option<BigInt> = match (&ro.ty, &ro.val) {
             (t, Some(ConstVal::Int(v))) if t.is_untyped() && !v.is_neg() => Some(v.clone()),
             (t, Some(ConstVal::Float(f))) if t.is_untyped() && f.as_integer().is_some_and(|i| !i.is_neg()) => f.as_integer(),
-            (t, v) if t.int_ty().is_some_and(|it| !it.signed()) => match v {
+            // An endian-specific amount counts as its native type (M5.5: `x << u64be(n)`).
+            (t, v) if t.native().int_ty().is_some_and(|it| !it.signed()) && !(t.is_endian() && is_wide(t.native())) => match v {
                 Some(ConstVal::Int(v)) => Some(v.clone()),
                 _ => None,
             },
@@ -563,8 +715,20 @@ impl<'a> Checker<'a> {
         }
         let lt = lo.ty;
         let float_whole = matches!(&lo.val, Some(ConstVal::Float(f)) if f.as_integer().is_some());
-        if !(lt.is_integer() || (lt == TypeId::UNTYPED_FLOAT && float_whole)) {
+        if matches!(lt.core(), Core::EndianInt(i, _) if i.is_wide()) {
+            return err(at(op_span), Category::Unsupported, "shifts of 128-bit endian-specific integers are not supported by Vili yet");
+        }
+        // Endian-specific integers shift in their native order (M5.5, upstream #7781).
+        if !(lt.is_integer() || matches!(lt.core(), Core::EndianInt(..)) || (lt == TypeId::UNTYPED_FLOAT && float_whole)) {
             return err(at(op_span), Category::InvalidOp, format!("Shifted operand '{}' must be an integer", self.text(l)));
+        }
+        // Upstream `MAX_BIG_INT_SHIFT`, for every constant amount (M5.5: Vili allowed up to
+        // 65,536 for constant operands, accepting programs upstream rejects).
+        if let Some(n) = &amount_const
+            && n.bits() > 10
+            && n.to_i128().is_none_or(|n| n > 1024)
+        {
+            return err(at(r.span), Category::InvalidOp, format!("Shift amount '{}' must be <= 1024", self.text(r)));
         }
         let lv = match &lo.val {
             Some(ConstVal::Float(f)) => f.as_integer().map(ConstVal::Int),
@@ -572,20 +736,11 @@ impl<'a> Checker<'a> {
         };
         let lt = if lt == TypeId::UNTYPED_FLOAT { TypeId::UNTYPED_INT } else { lt };
         if let (Some(ConstVal::Int(a)), Some(n)) = (&lv, amount_const) {
-            // Exact arithmetic; typed results are then checked for representability.
-            const MAX_SHIFT: u64 = 1 << 16;
-            let n = n.to_i128().map_or(u64::MAX, |n| n as u64);
-            let v = if op == BinaryOp::Shl {
-                if a.is_zero() {
-                    BigInt::zero()
-                } else if n > MAX_SHIFT {
-                    return err(at(l.span), Category::Unsupported, "constant shifts this large are not supported by Vili (M1 subset)");
-                } else {
-                    a.shl(n)
-                }
-            } else {
-                a.shr(n.min(MAX_SHIFT * 2))
-            };
+            // Exact arithmetic; typed results are then checked for representability. The
+            // amount is at most 1024 (checked above).
+            let n = n.to_i128().map_or(1024, |n| n as u64);
+            let v = if op == BinaryOp::Shl { a.shl(n) } else { a.shr(n) };
+            let v = big_enough(v, l.span)?;
             let v = self.check_typed_const(l, op, r, ConstVal::Int(v), lt)?;
             return Ok(Operand::value(lt, Some(v)));
         }
@@ -644,7 +799,7 @@ impl<'a> Checker<'a> {
                     self.convert(x, &o, t, "ternary expression")?;
                 }
             }
-            _ => return err(at(e.span), Category::Unsupported, "this untyped non-constant expression is not supported by Vili (M1 subset)"),
+            _ => return err(at(e.span), Category::Unsupported, "this untyped non-constant expression is not supported by Vili yet"),
         }
         self.out.set_ty(e.id, t);
         Ok(())
@@ -658,6 +813,19 @@ impl<'a> Checker<'a> {
             return Ok(Operand::invalid());
         }
         match op {
+            // Upstream `check_unary_expr`: C's `*p` is not an Odin operator.
+            UnaryOp::CDeref => {
+                return err(
+                    at(Span::new(e.span.lo as usize, e.span.lo as usize + 1)),
+                    Category::InvalidOp,
+                    "Operator '*' is not a valid unary operator in Odin",
+                );
+            }
+            UnaryOp::ExpandValues => return err(at(e.span), Category::Unsupported, "the 'expand_values' operator '**' is not supported by Vili yet"),
+            _ => {}
+        }
+        match op {
+            UnaryOp::CDeref | UnaryOp::ExpandValues => unreachable!("rejected above"),
             UnaryOp::Pos | UnaryOp::Neg => {
                 if t.is_endian() || t.is_complex_like() || t.core() == Core::F16 || matches!(t.core(), Core::Array | Core::EnumArray | Core::Simd) {
                     return err(at(e.span), Category::Unsupported, format!("unary operators on '{}' values are not supported by Vili yet", self.tname(t)));
@@ -743,9 +911,19 @@ impl<'a> Checker<'a> {
     }
 }
 
-fn strip_paren<'f>(f: &'f File, e: &'f Expr) -> &'f Expr {
-    match e.kind {
-        ExprKind::Paren(x) | ExprKind::InlineCall { x, .. } => strip_paren(f, f.expr(x)),
-        _ => e,
+/// Largest integer constant Vili folds, in bits (M5.5, audit A-13). Upstream has no limit
+/// and grows without bound (`X :: X0*X0*X0*X0` repeated needs gigabytes); Vili refuses,
+/// as unsupported, any constant integer result wider than this, far beyond any type
+/// (128 bits) and any shift (1,024 bits).
+pub(super) const MAX_CONST_INT_BITS: u64 = 1 << 16;
+
+pub(super) fn big_enough(v: BigInt, at_span: Span) -> PResult<BigInt> {
+    if v.bits() > MAX_CONST_INT_BITS {
+        return err(
+            at(at_span),
+            Category::Unsupported,
+            format!("constant integer values wider than {MAX_CONST_INT_BITS} bits are not supported by Vili (this one has {} bits)", v.bits()),
+        );
     }
+    Ok(v)
 }

@@ -53,6 +53,7 @@ const IGNORED: &[&str] = &[
     "no_sanitize_thread",
     "fast_math",
     "priority_index",
+    // Read by the `foreign import` collection (M5.5 hardening).
     "extra_linker_flags",
     "ignore_duplicates",
     // Inputs of upstream's atomics analysis (`check_atomics.cpp`: "None of these
@@ -104,6 +105,9 @@ impl<'a> Checker<'a> {
                 "require" => r.require = self.attr_bool(a)?,
                 "private" => r.private = true,
                 "builtin" => r.builtin = true,
+                // `@(test)` (M5.5): marks a procedure for `vili test`, which finds it in the
+                // syntax tree; in other builds it is an ordinary procedure.
+                "test" => {}
                 "init" => r.init = true,
                 "fini" => r.fini = true,
                 "thread_local" => {

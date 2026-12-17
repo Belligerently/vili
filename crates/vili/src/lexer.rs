@@ -130,96 +130,95 @@ pub struct Token {
 
 /// Keyword lookup, dispatched on the first byte (M3A: a single `match` over all keyword
 /// strings compared most identifiers against every keyword).
-fn keyword(s: &str) -> Option<Tok> {
-    let b = s.as_bytes();
+fn keyword(b: &[u8]) -> Option<Tok> {
     if b.len() < 2 || b.len() > 11 {
         return None;
     }
     let k = match b[0] {
-        b'a' => match s {
-            "auto_cast" => Tok::AutoCast,
+        b'a' => match b {
+            b"auto_cast" => Tok::AutoCast,
             _ => return None,
         },
-        b'b' => match s {
-            "break" => Tok::Break,
-            "bit_set" => Tok::BitSet,
-            "bit_field" => Tok::BitField,
+        b'b' => match b {
+            b"break" => Tok::Break,
+            b"bit_set" => Tok::BitSet,
+            b"bit_field" => Tok::BitField,
             _ => return None,
         },
-        b'c' => match s {
-            "case" => Tok::Case,
-            "cast" => Tok::Cast,
-            "continue" => Tok::Continue,
-            "context" => Tok::Context,
+        b'c' => match b {
+            b"case" => Tok::Case,
+            b"cast" => Tok::Cast,
+            b"continue" => Tok::Continue,
+            b"context" => Tok::Context,
             _ => return None,
         },
-        b'd' => match s {
-            "do" => Tok::Do,
-            "defer" => Tok::Defer,
-            "distinct" => Tok::Distinct,
-            "dynamic" => Tok::Dynamic,
+        b'd' => match b {
+            b"do" => Tok::Do,
+            b"defer" => Tok::Defer,
+            b"distinct" => Tok::Distinct,
+            b"dynamic" => Tok::Dynamic,
             _ => return None,
         },
-        b'e' => match s {
-            "else" => Tok::Else,
-            "enum" => Tok::Enum,
+        b'e' => match b {
+            b"else" => Tok::Else,
+            b"enum" => Tok::Enum,
             _ => return None,
         },
-        b'f' => match s {
-            "for" => Tok::For,
-            "foreign" => Tok::Foreign,
-            "fallthrough" => Tok::Fallthrough,
+        b'f' => match b {
+            b"for" => Tok::For,
+            b"foreign" => Tok::Foreign,
+            b"fallthrough" => Tok::Fallthrough,
             _ => return None,
         },
-        b'i' => match s {
-            "if" => Tok::If,
-            "in" => Tok::In,
-            "import" => Tok::Import,
+        b'i' => match b {
+            b"if" => Tok::If,
+            b"in" => Tok::In,
+            b"import" => Tok::Import,
             _ => return None,
         },
-        b'm' => match s {
-            "map" => Tok::Map,
-            "matrix" => Tok::Matrix,
+        b'm' => match b {
+            b"map" => Tok::Map,
+            b"matrix" => Tok::Matrix,
             _ => return None,
         },
-        b'n' => match s {
-            "not_in" => Tok::NotIn,
+        b'n' => match b {
+            b"not_in" => Tok::NotIn,
             _ => return None,
         },
-        b'o' => match s {
-            "or_else" => Tok::OrElse,
-            "or_return" => Tok::OrReturn,
-            "or_break" => Tok::OrBreak,
-            "or_continue" => Tok::OrContinue,
+        b'o' => match b {
+            b"or_else" => Tok::OrElse,
+            b"or_return" => Tok::OrReturn,
+            b"or_break" => Tok::OrBreak,
+            b"or_continue" => Tok::OrContinue,
             _ => return None,
         },
-        b'p' => match s {
-            "proc" => Tok::Proc,
-            "package" => Tok::Package,
+        b'p' => match b {
+            b"proc" => Tok::Proc,
+            b"package" => Tok::Package,
             _ => return None,
         },
-        b'r' => match s {
-            "return" => Tok::Return,
+        b'r' => match b {
+            b"return" => Tok::Return,
             _ => return None,
         },
-        b's' => match s {
-            "switch" => Tok::Switch,
-            "struct" => Tok::Struct,
+        b's' => match b {
+            b"switch" => Tok::Switch,
+            b"struct" => Tok::Struct,
             _ => return None,
         },
-        b't' => match s {
-            "transmute" => Tok::Transmute,
-            "typeid" => Tok::Typeid,
+        b't' => match b {
+            b"transmute" => Tok::Transmute,
+            b"typeid" => Tok::Typeid,
             _ => return None,
         },
-        b'u' => match s {
-            "union" => Tok::Union,
-            "using" => Tok::Using,
+        b'u' => match b {
+            b"union" => Tok::Union,
+            b"using" => Tok::Using,
             _ => return None,
         },
-        b'w' => match s {
-            "when" => Tok::When,
-            "where" => Tok::Where,
+        b'w' => match b {
+            b"when" => Tok::When,
+            b"where" => Tok::Where,
             _ => return None,
         },
         _ => return None,
@@ -264,7 +263,9 @@ pub struct Lexer<'s> {
 }
 
 pub fn tokenize(src: &str) -> PResult<Vec<Token>> {
-    let mut lx = Lexer { src: src.as_bytes(), pos: 0, insert_semi: false };
+    // A UTF-8 byte order mark at the start of the file is ignored (upstream `init_tokenizer`).
+    let pos = if src.starts_with('\u{feff}') { 3 } else { 0 };
+    let mut lx = Lexer { src: src.as_bytes(), pos, insert_semi: false };
     let mut out = Vec::with_capacity(src.len() / 4);
     loop {
         let t = lx.next()?;
@@ -368,8 +369,9 @@ impl Lexer<'_> {
                     break;
                 }
             }
-            let text = std::str::from_utf8(&self.src[start..self.pos]).map_err(|_| self.err(start, "invalid UTF-8 in identifier"))?;
-            keyword(text).unwrap_or(Tok::Ident)
+            // The source is valid UTF-8 and an identifier ends at an ASCII byte, so it needs
+            // no validation (M5.5: `from_utf8` was 3% of loading `core:fmt`).
+            keyword(&self.src[start..self.pos]).unwrap_or(Tok::Ident)
         } else if c.is_ascii_digit() || (c == b'.' && self.peek(1).is_ascii_digit()) {
             self.number()?
         } else if c == b'"' || c == b'`' {
@@ -397,12 +399,20 @@ impl Lexer<'_> {
     }
 
     fn number(&mut self) -> PResult<Tok> {
-        let start = self.pos;
         let mut is_float = false;
         if self.peek(0) == b'0' && matches!(self.peek(1), b'x' | b'b' | b'o' | b'd' | b'z' | b'h') {
             let base = self.peek(1);
             self.pos += 2;
-            while self.peek(0).is_ascii_alphanumeric() || self.peek(0) == b'_' {
+            // Only the base's digits (upstream `scan_mantissa(t, base)`): what follows starts
+            // the next token, so `0x1p4` is `0x1` then `p4` (M5.5).
+            let radix = match base {
+                b'b' => 2,
+                b'o' => 8,
+                b'd' => 10,
+                b'z' => 12,
+                _ => 16,
+            };
+            while (self.peek(0) as char).is_digit(radix) || self.peek(0) == b'_' {
                 self.pos += 1;
             }
             if base == b'h' {
@@ -440,15 +450,34 @@ impl Lexer<'_> {
             self.pos += 1;
             return Ok(Tok::Imag);
         }
-        if self.peek(0).is_ascii_alphabetic() || self.peek(0) == b'_' {
-            return Err(self.err(start, "invalid character in number literal"));
-        }
+        // A letter after the digits starts the next token, as upstream (`123abc` is `123`
+        // then `abc`, which the parser rejects).
         Ok(if is_float { Tok::Float } else { Tok::Int })
     }
 
     fn string(&mut self, quote: u8) -> PResult<()> {
         let start = self.pos;
         self.pos += 1;
+        // A triple-quoted literal (`"""..."""`, raw ```` ```...``` ````; upstream
+        // tokenizer, M5.5: `core:rexcode/isa/riscv/tablegen`): it may span lines and ends at
+        // the next three quotes (an escaped quote does not end the `"""` form).
+        if self.peek(0) == quote && self.peek(1) == quote {
+            self.pos += 2;
+            loop {
+                if self.pos >= self.src.len() {
+                    return Err(self.err(start, "Triple-quote multi-line string literal not terminated"));
+                }
+                let c = self.peek(0);
+                self.pos += 1;
+                if c == quote && self.peek(0) == quote && self.peek(1) == quote {
+                    self.pos += 2;
+                    return Ok(());
+                }
+                if c == b'\\' && quote == b'"' {
+                    self.pos += 1;
+                }
+            }
+        }
         loop {
             let c = self.peek(0);
             if self.pos >= self.src.len() || (quote == b'"' && c == b'\n') {
@@ -578,11 +607,87 @@ impl Lexer<'_> {
 
 /// Decode the escape sequences of a string literal's source text (including quotes).
 pub fn decode_string(text: &str) -> Result<Vec<u8>, String> {
+    decode_string_at(text).map_err(|(m, _)| m)
+}
+
+/// A string literal's value, or the error and its byte offset in the literal (upstream
+/// `exact_value_from_token`).
+pub fn decode_string_at(text: &str) -> Result<Vec<u8>, (String, usize)> {
     let b = text.as_bytes();
-    if b.first() == Some(&b'`') {
-        return Ok(b[1..b.len() - 1].to_vec());
+    if b.len() >= 6 && (b.starts_with(b"\"\"\"") || b.starts_with(b"```")) {
+        return decode_triple(text);
     }
-    let inner = &text[1..text.len() - 1];
+    if b.first() == Some(&b'`') {
+        // Carriage returns are removed from a raw string's value, so a file with CRLF line
+        // ends gives the same strings (M5.5 final audit: they were kept; upstream
+        // `unquote_string` with `has_carriage_return`, `strip_carriage_return`).
+        return Ok(b[1..b.len() - 1].iter().copied().filter(|&c| c != b'\r').collect());
+    }
+    unescape(&text[1..text.len() - 1]).map_err(|m| (m, 0))
+}
+
+/// Upstream `unquote_string_triple` (M5.5): a single-line body is taken as is (escapes
+/// decoded in the `"""` form); a multi-line body must start after the opening line and end
+/// on a line of its own, whose leading whitespace is removed from every non-blank line
+/// (blank lines become empty); line ends are normalised to `\n` and the last one is dropped.
+fn decode_triple(text: &str) -> Result<Vec<u8>, (String, usize)> {
+    let b = text.as_bytes();
+    let raw = b[0] == b'`';
+    let body = &b[3..b.len() - 3];
+    let strip_cr = |x: &[u8]| -> Vec<u8> { x.iter().copied().filter(|&c| c != b'\r').collect() };
+    let escapes = |x: Vec<u8>| -> Result<Vec<u8>, (String, usize)> {
+        if raw {
+            return Ok(x);
+        }
+        let s = String::from_utf8(x).map_err(|_| ("Invalid escape sequence in string literal".to_string(), 0))?;
+        unescape(&s).map_err(|_| ("Invalid escape sequence in string literal".to_string(), 0))
+    };
+    let Some(first_nl) = body.iter().position(|&c| c == b'\n') else {
+        return escapes(strip_cr(body));
+    };
+    if let Some(i) = body[..first_nl].iter().position(|&c| !matches!(c, b' ' | b'\t' | b'\r')) {
+        return Err(("A multi-line string literal must begin on the line after the opening delimiter".into(), 3 + i));
+    }
+    let last_nl = body.iter().rposition(|&c| c == b'\n').expect("a newline");
+    let indent = &body[last_nl + 1..];
+    if let Some(i) = indent.iter().position(|&c| !matches!(c, b' ' | b'\t')) {
+        return Err(("The closing delimiter of a multi-line string literal must be on its own line".into(), 3 + last_nl + 1 + i));
+    }
+    let content: &[u8] = if last_nl > first_nl { &body[first_nl + 1..last_nl] } else { &[] };
+    let base = 3 + first_nl + 1;
+    let mut out = Vec::with_capacity(content.len());
+    let mut li = 0;
+    loop {
+        let le = content[li..].iter().position(|&c| c == b'\n').map_or(content.len(), |k| li + k);
+        let mut line = &content[li..le];
+        if line.last() == Some(&b'\r') {
+            line = &line[..line.len() - 1];
+        }
+        if !line.iter().all(|&c| matches!(c, b' ' | b'\t')) {
+            let ws = line.iter().take_while(|&&c| matches!(c, b' ' | b'\t')).count();
+            for (k, &ic) in indent.iter().enumerate() {
+                if line.get(k) != Some(&ic) {
+                    let msg = if matches!(line.get(k), Some(b' ' | b'\t')) {
+                        "The indentation of this line does not match the closing delimiter of the multi-line string literal"
+                    } else {
+                        "This line is indented less than the closing delimiter of the multi-line string literal"
+                    };
+                    return Err((msg.into(), base + li + ws));
+                }
+            }
+            out.extend_from_slice(&line[indent.len()..]);
+        }
+        if le >= content.len() {
+            break;
+        }
+        out.push(b'\n');
+        li = le + 1;
+    }
+    escapes(out)
+}
+
+/// The text between a `"` string's quotes with its escapes decoded.
+fn unescape(inner: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(inner.len());
     let mut chars = inner.char_indices().peekable();
     while let Some((_, c)) = chars.next() {
@@ -814,7 +919,7 @@ mod tests {
             }
         }
         for p in &probes {
-            assert_eq!(keyword(p), oracle(p), "{p:?}");
+            assert_eq!(keyword(p.as_bytes()), oracle(p), "{p:?}");
         }
     }
 

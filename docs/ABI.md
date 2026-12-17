@@ -72,13 +72,14 @@ probe shape. Examples:
 
 ### Not supported yet (refused, never miscompiled)
 
-- 128-bit integers.
-- Procedure values and procedure types.
-- `any`, maps and dynamic arrays as parameters.
-- Variadic Odin procedures (`..T`).
-- `#c_vararg` arguments of aggregate type.
-
-These are rejected by the checker as unsupported (M4/M5).
+*Updated in M5.5.* Earlier versions of this list named 128-bit integers, procedure values and
+types, `any`/maps/dynamic arrays as parameters and variadic Odin procedures. All of these have
+been supported since M4/M5. Still refused as unsupported:
+- `#simd` parameters and results of `"c"` procedures;
+- some `#c_vararg` argument forms: parameters of type `..T` with a non-`any` `T`, a call with
+  several results passed as variadic arguments, and string literals passed as Odin strings;
+- calling conventions other than `"odin"`, `"contextless"`, `"c"`/`"cdecl"`/`"system"` and the
+  libm-mapped `"none"` intrinsics.
 
 ## Known deviations of the official compiler from the C ABI
 

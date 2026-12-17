@@ -26,6 +26,14 @@ Reference: `odin-lang/Odin`, tag `dev-2026-12`, commit `709b1cf510c95f4890976aae
 | `crates/vili/src/abi.rs` (M3B) | `src/llvm_abi.cpp` (darwin arm64: `lbAbiArm64`, `is_homogenous_aggregate`, the Odin calling convention in `lb_get_abi_info`) | The Odin convention (aggregates over 16 bytes passed indirectly with no copy, results after the first through out-pointers or registers per upstream, the `context` pointer last) and where it differs from C. The C rules themselves come from the AAPCS64 and Apple's arm64 document, checked against clang output (`m3/abi-probes/`) |
 | `crates/vili/src/lib.rs` `read_source` (M3B package directories) | `src/build_settings.cpp` (`is_excluded_target_filename`) | `.`-prefixed files are ignored; files with an OS or architecture suffix are recognized (Vili refuses them instead of selecting) |
 | `crates/vili/src/check/decl.rs` `foreign import` scope (M3B) | `src/checker.cpp` (file scopes) | `foreign import` names are file-scoped within a package |
+| `crates/vili/src/lower/typeinfo.rs`, `check/typeinfo.rs`, `types/canon.rs` (M4–M5) | `src/llvm_backend_type.cpp` (`lb_setup_type_info_data_giant_array`, `lb_type_info_record_type`, `lb_typeid`), `src/checker.cpp` (`add_type_info_type`, `type_info_table_home_index`), `src/types.cpp` (`type_to_canonical_string`, `write_type_to_string`, `write_canonical_entity_name`) | The layout and order of the type-information table and typeid hashing, which `base:runtime` and `core:reflect`/`core:fmt` read at run time |
+| `crates/vili/src/lower/maps.rs`, `check/maps.rs`, `lower/equal.rs` (M4–M5) | `src/llvm_backend_utility.cpp`, `src/llvm_backend_proc.cpp` (`lb_gen_map_info_ptr`, `lb_hasher_proc_for_type`, `lb_equal_proc_generate_body`, `lb_internal_dynamic_map_set`, `lb_compare_records`) | How compiled code calls the runtime's map procedures, and the generated hash and equality procedures |
+| `crates/vili/src/lower.rs`, `lower/stmt.rs`, `lower/call.rs`, `lower/unions.rs`, `lower/intr.rs` (M4–M5.5) | `src/llvm_backend_stmt.cpp`, `llvm_backend_expr.cpp`, `llvm_backend_proc.cpp`, `llvm_backend.cpp` (`lb_build_range_*`, `lb_build_assign_stmt`, `lb_build_binary_in`, `lb_emit_comp`, `lb_build_builtin_proc`, `lb_find_or_generate_context_ptr`, `lb_add_defer_proc`, the startup procedure) | Evaluation order of range loops, assignments and comparisons; the context pointer; deferred procedures; `__$startup_runtime` (global initializers, `@(init)`/`@(fini)` order); calls to disabled procedures |
+| `crates/vili/src/check/*` (M4–M5.5) | `src/check_expr.cpp`, `check_stmt.cpp`, `check_decl.cpp`, `check_type.cpp`, `check_builtin.cpp`, `checker.cpp` (`check_call_arguments_proc_group`, `check_distance_between_types`, `check_polymorphic_params`, `evaluate_where_clauses`, `check_is_castable_to`, `check_is_assignable_to`, `check_config_define_value`, `check_when_stmt`, `check_range_stmt`, `generate_minimum_dependency_set_internal`, `check_polymorphic_instantiation_depth`, and the others cited at each site) | Procedure-group scoring and polymorphic inference; casts and assignability; `where` clauses; `#config`/`-define`; `when`; the minimum dependency set; instantiation limits. Diagnostic wording is reproduced in short message strings, as in M3 |
+| `crates/vili/src/parser.rs`, `lexer.rs` (M5–M5.5) | `src/parser.cpp` (`parse_field_prefixes`, `parse_for_stmt`, `parse_unary_expr`, `skip_possible_newline_for_literal`, `parse_asm_template`), `src/tokenizer.cpp` | Grammar details found by the parser survey of every `.odin` file in the pinned tree |
+| `crates/vili/src/parser.rs` nesting limit (M5.5 hardening) | `src/parser.cpp` (`PARSER_MAX_NESTING_DEPTH` and the places that count nesting) | The 100-level limit, what counts as a level, where "Code nested too deeply" is reported |
+| `crates/vili/src/check/whencycle.rs` (M5.5 hardening) | `src/checker_global.cpp` (`find_global_when_cycles`, `search_global_when_cycle`) | Cycles of file-scope `when`s: trying every choice of their branches, and the ambiguous / contradictory diagnostics |
+| `crates/vili/src/loader.rs` test runner `main`, `crates/vili/src/lib.rs` `extra_linker_flags` (M5.5 hardening) | `src/llvm_backend.cpp` (`lb_create_main_procedure`), `src/linker.cpp` | Under `odin test` the runtime defines no `main`; the startup sequence; where `@(extra_linker_flags)` goes on the linker command line |
 | `crates/oir/src/interp.rs`, `crates/codegen_cranelift/src/lib.rs` | Observed behaviour of the official `-o:none` executables (not source) | Shift, division and float→int conversion results; these were established by running probe programs, see `docs/M1-SUBSET.md` |
 
 If any of these files is ever distributed, the zlib notice of upstream Odin should accompany it and the files should be described as an independent reimplementation that is *not* the official Odin compiler. The project is named Vili (decision D6, 2026-12-14); before that, the compiler was called `odinc`.
@@ -115,3 +123,30 @@ Every program under `tests/odin/` (including the M3B `package/` directories) and
 ## 4. Tools used but not distributed
 
 Apple clang / ld (linking, compiling ABI test objects), lldb, dsymutil, hyperfine, Python 3 standard library. These are invoked as external programs only.
+
+## 5. Release archive (M5.5, prepared locally, not published)
+
+`release/build.sh` builds a release candidate. It distributes only the following:
+
+| Path in the archive | Origin | Licence |
+|---|---|---|
+| `bin/vili` | Vili's own code: crates `vili`, `oir`, `codegen_native`, built native-only. Also linked in: the eight crates the native-only graph contains (`object`, `crc32fast`, `cfg-if`, `hashbrown` 0.17, `foldhash`, `indexmap`, `equivalent`, `memchr`) and the Rust standard library. | Vili: **not yet chosen** (decision D5, `LICENSE-PENDING.txt`). The crates and std: MIT/Apache-2.0, Zlib (`foldhash`), Unlicense/MIT (`memchr`). Their licence texts are reproduced in `share/doc/vili/THIRD-PARTY-NOTICES.txt` by `release/notices.sh`. |
+| `lib/vili/odin/base`, `lib/vili/odin/core`, `lib/vili/odin/LICENSE` | Upstream Odin `dev-2026-12` (`709b1cf`), taken with `git archive` from the pinned checkout. Unmodified, tracked files only. | zlib (`LICENSE`), plus the licence files inside these directories: `base/runtime/LICENSE-compiler-rt.txt` (Apache-2.0 WITH LLVM-exception), `core/mem/tlsf/LICENSE` (BSD-3-Clause), `core/compress/bzip2/LICENSE-libbzip2`, `core/compress/deflate/LICENSE-zlib-ng.md`, `core/encoding/entity/LICENSE_table.md`, `core/encoding/uuid/LICENSE` and `core/flags/LICENSE`. `lib/vili/odin/PROVENANCE.txt` states the origin and that the files are unmodified. |
+| `share/doc/vili/*`, `INSTALL.md` | Written for this project | As Vili |
+
+**Not distributed:**
+- `vendor/`: its bindings and prebuilt libraries carry many other licences. Users who need it point `ODIN_ROOT` at a full Odin tree.
+- The official Odin compiler binary, LLVM and Cranelift.
+- Corpora, benchmark data and recovery archives.
+
+`release/build.sh` refuses to finish if it finds any of the following in the staged tree outside `lib/vili/odin`, or in the executable:
+- a `/Users/`, `/private/` or `/home/` path;
+- the local user name;
+- `.claude`;
+- in the executable also `third_party`, `odin-release` or `target/release` (the documents may name `third_party/`: README's build instructions).
+
+Paths compiled into the executable are remapped (`--remap-path-prefix`). The executable is stripped of debug symbols, whose debug map would name every object file by absolute path. A release build (`--cfg vili_release`) contains no development fallback path. The build is reproducible: two builds in separate target directories must be byte-identical, and the archive is deterministic (sorted entries, fixed owner and time, `gzip -n`).
+
+**Release blocker for publication:** Vili's own licence must be chosen by the copyright holder before the archive is published (decision D5).
+
+The coverage-guided fuzzer added in M5.5 (`crates/difftest/src/covfuzz.rs`) uses the Rust compiler's built-in SanitizerCoverage instrumentation, through stable `-C` flags, and defines its two callback functions itself. It uses no libFuzzer, no cargo-fuzz and no nightly toolchain, and it is not part of releases.

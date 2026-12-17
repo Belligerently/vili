@@ -39,9 +39,22 @@ impl<'a> Checker<'a> {
             Some(Err(pids)) => self.resolve_group(callee, &pids, args)?,
             None => return self.indirect_call(e, callee, cop.ty, args),
         };
+        // `@(disabled=true)`: the call is checked but dropped, its arguments unevaluated,
+        // and the procedure is not reached through it; a polymorphic one is not
+        // instantiated (upstream `check_entity_decl`/`lb_build_call_expr`; M5.5).
+        if self.out.procs[pid].disabled {
+            if self.out.procs[pid].poly {
+                self.infer(pid, args, true)?;
+            } else {
+                let cv = self.callee_view(pid);
+                self.check_args(e, callee, &cv, args)?;
+            }
+            self.out.set_call(e.id, CallTarget::Proc(pid));
+            return Ok(Self::results_operand(&[]));
+        }
         if self.out.procs[pid].poly {
             let b = self.infer(pid, args, true)?.expect("strict inference");
-            pid = self.instantiate(pid, b)?;
+            pid = self.instantiate(pid, b, strip_parens(self.file, callee).span)?;
         }
         if self.out.procs[pid].cc == Cc::Odin {
             self.context_call(e)?;
@@ -79,6 +92,8 @@ impl<'a> Checker<'a> {
             c_vararg: sig.variadic,
             c_vararg_elem: None,
             consts: vec![false; n],
+            any_int: vec![false; n],
+            instance: None,
         };
         self.out.set_call(e.id, CallTarget::Indirect(bt));
         if sig.cc == crate::types::table::CallConv::Odin {
@@ -122,6 +137,14 @@ impl<'a> Checker<'a> {
                 _ => (None, false, a),
             };
             let xe = self.ex(x);
+            // An implicit selector has no type of its own: each member's parameter decides
+            // whether it fits (upstream `arg_is_deferrable_untyped_expr`; M5.5:
+            // `uuid.generate_v8_hash(ns, "", .SHA512)`). It is checked against the chosen
+            // member's parameter with the call.
+            if matches!(strip_parens(self.file, xe).kind, ExprKind::ImplicitSel(_)) {
+                gargs.push(GroupArg { name, spread, info: ArgInfo { ty: TypeId::INVALID, val: None, is_type: false, span: xe.span, expr: x } });
+                continue;
+            }
             let o = self.expr(xe, None)?;
             let is_type = matches!(o.kind, OpKind::TypeExpr(_));
             let ty = match o.kind {
@@ -138,11 +161,18 @@ impl<'a> Checker<'a> {
         // (upstream `assign_score_function`).
         let mut best: Vec<(usize, u32)> = Vec::new();
         for &pid in pids {
+            // A disabled member is never chosen (upstream `check_proc_group`).
+            if self.out.procs[pid].disabled {
+                continue;
+            }
             if self.out.procs[pid].poly {
                 // A template fits when inference succeeds and its other parameters accept
                 // their arguments; polymorphic parameters rank below exact matches.
-                if self.infer(pid, args, false)?.is_some() {
-                    best.push((pid, self.poly_score));
+                if let Some(b) = self.infer(pid, args, false)? {
+                    let score = self.poly_score;
+                    if self.where_holds(pid, &b)? {
+                        best.push((pid, score));
+                    }
                 }
                 continue;
             }
@@ -151,7 +181,8 @@ impl<'a> Checker<'a> {
             }
         }
         let Some(max) = best.iter().map(|b| b.1).max() else {
-            let tys: Vec<String> = ops.iter().map(|o| self.tname(o.ty)).collect();
+            let tys: Vec<String> =
+                ops.iter().map(|o| if o.ty == TypeId::INVALID { self.text(self.ex(o.expr)).to_string() } else { self.tname(o.ty) }).collect();
             return err(
                 at(callee.span),
                 Category::TypeMismatch,
@@ -181,6 +212,13 @@ impl<'a> Checker<'a> {
             _ => t,
         };
         let mut filled = vec![false; n];
+        let any_int = self.any_int_params(pid);
+        // A plain argument's score, or an `#any_int` conversion's, the lowest (upstream
+        // `MAXIMUM_TYPE_DISTANCE`; M5.5).
+        let fit = |s: &Self, a: &ArgInfo, i: usize| -> Option<u32> {
+            s.scaled_score(a, p.params[i], false)
+                .or_else(|| (any_int[i] && s.any_int_fits(s.ex(a.expr), a.ty, a.val.as_ref(), a.is_type, p.params[i])).then_some(0))
+        };
         let (mut pos, mut score, mut named_seen) = (0usize, 0u32, false);
         for g in gargs {
             if let Some(name) = &g.name {
@@ -190,7 +228,7 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 filled[i] = true;
-                score += if Some(i) == p.variadic { self.arg_score(&g.info, elem(p.params[i]))? * 4 - 1 } else { self.arg_score(&g.info, p.params[i])? * 4 };
+                score += if Some(i) == p.variadic { self.scaled_score(&g.info, elem(p.params[i]), true)? } else { fit(self, &g.info, i)? };
                 continue;
             }
             if named_seen || pos >= n {
@@ -199,17 +237,17 @@ impl<'a> Checker<'a> {
             if Some(pos) == p.variadic {
                 filled[pos] = true;
                 if g.spread {
-                    score += self.arg_score(&g.info, p.params[pos])? * 4;
+                    score += self.scaled_score(&g.info, p.params[pos], false)?;
                     pos += 1;
                 } else {
-                    score += self.arg_score(&g.info, elem(p.params[pos]))? * 4 - 1;
+                    score += self.scaled_score(&g.info, elem(p.params[pos]), true)?;
                 }
                 continue;
             }
             if g.spread {
                 return None;
             }
-            score += self.arg_score(&g.info, p.params[pos])? * 4;
+            score += fit(self, &g.info, pos)?;
             filled[pos] = true;
             pos += 1;
         }
@@ -309,6 +347,21 @@ impl<'a> Checker<'a> {
                     && let Some(TypeKind::Array { len, .. } | TypeKind::EnumArray { len, .. }) = self.base_kind(t)
                 {
                     return Ok(untyped(len));
+                }
+                // `len(E)`: the number of members; `cap(E)`: `max - min + 1` (upstream; M5.5).
+                if let OpKind::TypeExpr(t) = o.kind
+                    && let Some(TypeKind::Enum(en)) = self.base_kind(t)
+                {
+                    let vals = en.fields.iter().map(|f| f.1);
+                    let n = if b == Builtin::Len {
+                        en.fields.len() as u64
+                    } else {
+                        match (vals.clone().min(), vals.max()) {
+                            (Some(lo), Some(hi)) => (hi - lo + 1) as u64,
+                            _ => 0,
+                        }
+                    };
+                    return Ok(untyped(n));
                 }
                 self.expect_value(a0, &o)?;
                 if o.ty == TypeId::UNTYPED_STRING {

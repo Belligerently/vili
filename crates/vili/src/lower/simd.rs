@@ -267,7 +267,7 @@ impl<'a> Lower<'a> {
     }
 
     /// Zero-extend or truncate integer `v` from `from` to `to`.
-    fn resize_int(&mut self, v: ValueId, from: Ty, to: Ty) -> ValueId {
+    pub(super) fn resize_int(&mut self, v: ValueId, from: Ty, to: Ty) -> ValueId {
         if from.bits() == to.bits() {
             return v;
         }

@@ -2,7 +2,37 @@
 
 use super::*;
 
+/// A constant `case` value, for the duplicate check of tagged switches.
+#[derive(PartialEq)]
+enum CaseKey {
+    Value(ConstVal),
+    FloatBits(u64),
+}
+
 impl<'a> Checker<'a> {
+    /// Records a constant `case` value of a tagged switch and reports a duplicate
+    /// (upstream `add_constant_switch_case`). A union tag keys on the variant type, so
+    /// variants may share values.
+    fn seen_case(&self, seen: &mut Vec<(TypeId, CaseKey)>, e: &Expr, tag: TypeId, ty: TypeId) -> PResult<()> {
+        let Some(v) = self.out.const_of(e.id) else { return Ok(()) };
+        // Floats compare by their bits, as upstream hashes them: `0.0` and `-0.0` differ.
+        let v = match v {
+            ConstVal::Float(f) => CaseKey::FloatBits(f.to_f64().to_bits()),
+            v => CaseKey::Value(v.clone()),
+        };
+        let key = (if tag.core() == Core::Union { ty } else { tag }, v);
+        if seen.contains(&key) {
+            // Upstream reports an implicit selector at its name (M5.5).
+            let sp = match strip_parens(self.file, e).kind {
+                ExprKind::ImplicitSel(n) => n.span,
+                _ => e.span,
+            };
+            return err(at(sp), Category::InvalidOp, format!("Duplicate case '{}'", self.text(e)));
+        }
+        seen.push(key);
+        Ok(())
+    }
+
     pub(super) fn check_body(&mut self, pid: usize, di: usize) -> PResult<()> {
         let file = self.file;
         let Decl::Proc { lit, .. } = &file.decls[di] else { unreachable!() };
@@ -35,7 +65,10 @@ impl<'a> Checker<'a> {
             let d = self.ex(d);
             let o = self.expr(d, Some(t))?;
             self.expect_value(d, &o)?;
-            if o.val.is_none() && o.ty != TypeId::UNTYPED_NIL {
+            // A procedure name is also allowed (upstream `handle_parameter_value`; M5.5:
+            // `-> (filter := default_filter)`); a variable is addressable.
+            let proc_name = o.ty.core() == Core::Proc && !o.addr && matches!(strip_parens(self.file, d).kind, ExprKind::Ident(_) | ExprKind::Selector { .. });
+            if o.val.is_none() && o.ty != TypeId::UNTYPED_NIL && !proc_name {
                 return err(at(d.span), Category::Unsupported, "non-constant default values of named results are not supported by Vili yet");
             }
             self.convert(d, &o, t, "parameter value")?;
@@ -52,15 +85,26 @@ impl<'a> Checker<'a> {
         // (the official compiler accepts `proc(x: int) { x := 2 }`).
         self.dep_stack.push(Vec::new());
         let outer_blocks = std::mem::take(&mut self.scope_lo);
+        let outer_or_breaks = std::mem::take(&mut self.or_breaks);
         let r = self.block_of(*body);
         self.scope_lo = outer_blocks;
+        let or_breaks = std::mem::replace(&mut self.or_breaks, outer_or_breaks);
         let deps = self.dep_stack.pop().unwrap_or_default();
         self.out.procs[pid].deps.extend(deps);
         r?;
         self.scopes.pop();
-        if !rtys.is_empty() && !self.block_terminates(body.stmts) {
+        // The body's `or_break`s, for the termination checks below (M5.5 hardening, #7938).
+        let outer_or_breaks = std::mem::replace(&mut self.or_breaks, or_breaks);
+        let terminates = self.block_terminates(body.stmts);
+        self.or_breaks = outer_or_breaks;
+        if !rtys.is_empty() && !terminates {
             let close = Span::new(body.span.hi as usize - 1, body.span.hi as usize);
             return err(close, Category::MissingReturn, format!("Missing return statement at the end of the procedure '{}'", self.out.procs[pid].name));
+        }
+        // Upstream `check_proc_body` (M5.5 fuzzing).
+        if self.out.procs[pid].diverging && !terminates {
+            let close = Span::new(body.span.hi as usize - 1, body.span.hi as usize);
+            return err(close, Category::MissingReturn, format!("Missing diverging call at the end of the procedure '{}'", self.out.procs[pid].name));
         }
         self.cur_proc = None;
         Ok(())
@@ -84,6 +128,18 @@ impl<'a> Checker<'a> {
             self.nested_body(pid, lit)?;
         }
         self.scopes.pop();
+        Ok(())
+    }
+
+    /// The end of a `case` clause, which is a scope like a block: the bodies of the named
+    /// procedures it declares are checked while its declarations are visible (M5.5:
+    /// `core:encoding/json`'s `marshal_struct_fields` calls its sibling `is_omitempty`,
+    /// both declared in a `case`).
+    fn clause_lits(&mut self) -> PResult<()> {
+        let pending = self.deferred_lits.pop().unwrap_or_default();
+        for (pid, lit) in pending {
+            self.nested_body(pid, lit)?;
+        }
         Ok(())
     }
 
@@ -190,14 +246,51 @@ impl<'a> Checker<'a> {
             }
             StmtKind::Const { names, ty, values } => {
                 let (names, values) = (self.ls(names), self.ls(values));
-                if names.len() != 1 || values.len() != 1 {
-                    return err(at(s.span), Category::Unsupported, "multiple constant declarations are not supported by Vili (M1 subset)");
+                if names.len() != values.len() {
+                    // Upstream `parse_value_decl`, at the token after the values.
+                    let end = values.last().map_or(s.span.hi, |&v| self.ex(v).span.hi) as usize;
+                    let msg = if values.len() > names.len() {
+                        "Too many values on the right hand side of the declaration"
+                    } else {
+                        "All constant declarations must be defined"
+                    };
+                    return err(at(Span::new(end, end)), Category::Syntax, msg);
+                }
+                if names.len() > 1 {
+                    // `a, b :: x, y` (M5.5): plain constants, declared after every value is
+                    // checked (none can name another).
+                    let mut kinds = Vec::new();
+                    for &v in values.iter() {
+                        let v = self.ex(v);
+                        if matches!(
+                            strip_parens(self.file, v).kind,
+                            ExprKind::TypeLit(_) | ExprKind::DistinctType(_) | ExprKind::ProcGroup(_) | ExprKind::Proc(_)
+                        ) {
+                            return err(
+                                at(v.span),
+                                Category::Unsupported,
+                                "types and procedures in a list of local constant declarations are not supported by Vili yet",
+                            );
+                        }
+                        kinds.push(self.const_decl(ty.map(|t| self.ex(t)), v)?);
+                    }
+                    for (nm, kind) in names.iter().zip(kinds) {
+                        let sid = self.declare(nm, kind)?;
+                        self.out.decl_syms.insert(self.out.key(nm.span.lo), sid);
+                    }
+                    return Ok(());
                 }
                 let value = self.ex(values[0]);
                 if ty.is_none() && matches!(strip_parens(self.file, value).kind, ExprKind::TypeLit(_) | ExprKind::DistinctType(_)) {
                     let sid = self.declare(&names[0], SymKind::InProgress)?;
                     self.out.decl_syms.insert(self.out.key(names[0].span.lo), sid);
-                    self.named_type_decl(sid, &names[0], value)?;
+                    // Not a named type (a `bit_set` literal is an alias): an ordinary
+                    // constant (M5.5 hardening: it stayed in progress, "Cyclic reference";
+                    // upstream test 7598).
+                    if !self.named_type_decl(sid, &names[0], value)? {
+                        let kind = self.const_decl(None, value)?;
+                        self.out.syms[sid].kind = kind;
+                    }
                     return Ok(());
                 }
                 if let ExprKind::ProcGroup(_) = value.kind {
@@ -250,11 +343,11 @@ impl<'a> Checker<'a> {
                 self.scopes.pop();
                 r
             }
-            StmtKind::ForRange { label, var, lo, hi, inclusive, body } => {
+            StmtKind::ForRange { label, var, index, lo, hi, inclusive, body } => {
                 let (lo, hi) = (self.ex(lo), self.ex(hi));
                 let lop = self.expr(lo, None)?;
                 let hop = self.expr(hi, None)?;
-                let t = self.unify(lo, &lop, hi, &hop, at(lo.span))?;
+                let t = self.unify(lo, &lop, hi, &hop, at(lo.span), "..")?;
                 let t = if t.is_untyped() { t.default_type() } else { t };
                 // Integers, and enums (M5: their integer values from lo to hi, typed as the enum).
                 if t.int_ty().is_none() && t.core() != Core::Enum {
@@ -272,6 +365,10 @@ impl<'a> Checker<'a> {
                 if let Some(v) = var {
                     let sid = self.declare(&v, SymKind::Var { ty: t, storage: Storage::Local, mutable: false, is_param: false })?;
                     self.out.decl_syms.insert(self.out.key(v.span.lo), sid);
+                }
+                if let Some(i) = index {
+                    let sid = self.declare(&i, SymKind::Var { ty: TypeId::int(IntTy::Int), storage: Storage::Local, mutable: false, is_param: false })?;
+                    self.out.decl_syms.insert(self.out.key(i.span.lo), sid);
                 }
                 self.breakables.push(Breakable { label: label.map(|l| l.sym), kind: BreakKind::Loop });
                 let r = self.block_of(body);
@@ -306,15 +403,20 @@ impl<'a> Checker<'a> {
                                 | Core::MultiPointer
                                 | Core::Rawptr
                                 | Core::Proc
-                        )) {
-                            return err(at(t.span), Category::Unsupported, "switch on this type is not supported by Vili (M1 subset)");
+                        ) || (ty.core() == Core::Union && self.out.tt.comparable(ty)))
+                        {
+                            return err(at(t.span), Category::Unsupported, "switch on this type is not supported by Vili yet");
                         }
                         Some(ty)
                     }
                     None => None,
                 };
                 let mut defaults = 0;
-                let mut seen: Vec<BigInt> = Vec::new();
+                // Constant case values seen, with their type (a union's variants may share
+                // values; M5.5).
+                // Every constant kind counts, as upstream's `add_constant_switch_case`
+                // (M5.5 hardening: booleans, strings and floats were not checked).
+                let mut seen: Vec<(TypeId, CaseKey)> = Vec::new();
                 for cl in clauses {
                     if cl.items.is_empty() {
                         defaults += 1;
@@ -328,12 +430,7 @@ impl<'a> Checker<'a> {
                                 let e = self.ex(e);
                                 let op = self.expr(e, Some(t))?;
                                 self.convert(e, &op, t, "case")?;
-                                if let Some(ConstVal::Int(v)) = self.out.const_of(e.id) {
-                                    if seen.contains(v) {
-                                        return err(at(e.span), Category::InvalidOp, format!("Duplicate case '{}'", v.to_decimal()));
-                                    }
-                                    seen.push(v.clone());
-                                }
+                                self.seen_case(&mut seen, e, t, op.ty)?;
                             }
                             (CaseItem::Single(e), None) => {
                                 self.condition(self.ex(e), "case")?;
@@ -341,14 +438,18 @@ impl<'a> Checker<'a> {
                             (CaseItem::Range { lo, .. }, Some(t)) if t.core() == Core::Enum => {
                                 return err(at(self.ex(lo).span), Category::Unsupported, "enum ranges in 'case' are not supported by Vili");
                             }
-                            (CaseItem::Range { lo, hi, .. }, Some(t)) => {
+                            (CaseItem::Range { lo, hi, inclusive }, Some(t)) => {
                                 if !matches!(t.core(), Core::Int(_) | Core::F32 | Core::F64) {
                                     return err(at(self.ex(lo).span), Category::InvalidOp, "Ranges are only allowed for numeric switch tags");
                                 }
-                                for e in [lo, hi] {
+                                for (i, e) in [lo, hi].into_iter().enumerate() {
                                     let e = self.ex(e);
                                     let op = self.expr(e, Some(t))?;
                                     self.convert(e, &op, t, "case")?;
+                                    // Upstream adds the low end, and the high end of `..=`.
+                                    if i == 0 || inclusive {
+                                        self.seen_case(&mut seen, e, t, op.ty)?;
+                                    }
                                 }
                             }
                             (CaseItem::Range { lo, .. }, None) => {
@@ -365,7 +466,7 @@ impl<'a> Checker<'a> {
                     let missing: Vec<String> = en
                         .fields
                         .iter()
-                        .filter(|f| !seen.iter().any(|v| v.to_i128() == Some(f.1)))
+                        .filter(|f| !seen.iter().any(|v| matches!(&v.1, CaseKey::Value(ConstVal::Int(b)) if b.to_i128() == Some(f.1))))
                         .map(|f| format!(".{}", self.out.tt.names.get(f.0)))
                         .collect();
                     if !missing.is_empty() {
@@ -375,6 +476,7 @@ impl<'a> Checker<'a> {
                 self.breakables.push(Breakable { label: label.map(|l| l.sym), kind: BreakKind::Switch });
                 for cl in clauses {
                     self.scopes.push(Scope::default());
+                    self.deferred_lits.push(Vec::new());
                     let body = self.ls(cl.body);
                     for (si, &st) in body.iter().enumerate() {
                         let st = self.st(st);
@@ -384,6 +486,7 @@ impl<'a> Checker<'a> {
                         }
                         self.stmt(st)?;
                     }
+                    self.clause_lits()?;
                     self.scopes.pop();
                 }
                 self.breakables.pop();
@@ -461,7 +564,7 @@ impl<'a> Checker<'a> {
                 }
                 Ok(())
             }
-            StmtKind::Using(_) => err(at(s.span), Category::Unsupported, "'using' is not supported by Vili (M1 subset)"),
+            StmtKind::Using(_) => err(at(s.span), Category::Unsupported, "'using' is not supported by Vili yet"),
             // `#bounds_check`/`#no_bounds_check`: Vili keeps every bounds check (a documented
             // deviation: only programs that index out of bounds behave differently).
             StmtKind::BoundsCheck { stmt, .. } => self.stmt(self.st(stmt)),
@@ -607,6 +710,20 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// For a `for in` operand: Some(false) for a string or a pointer to one, Some(true) for
+    /// a `string16` or a pointer to one.
+    pub(super) fn string_iter_kind(&self, t: TypeId) -> Option<bool> {
+        let t = match self.base_kind(t) {
+            Some(crate::types::TypeKind::Pointer(inner)) => inner,
+            _ => t,
+        };
+        match t.core() {
+            Core::String => Some(false),
+            Core::String16 => Some(true),
+            _ => None,
+        }
+    }
+
     pub(super) fn condition(&mut self, e: &Expr, what: &str) -> PResult<()> {
         let op = self.expr(e, Some(TypeId::BOOL))?;
         if op.ty == TypeId::INVALID {
@@ -615,7 +732,11 @@ impl<'a> Checker<'a> {
         if !op.ty.is_boolean() || !matches!(op.kind, OpKind::Value) {
             return err(at(e.span), Category::TypeMismatch, format!("Non-boolean condition in '{what}' statement"));
         }
-        self.convert(e, &op, TypeId::BOOL, what)
+        // Any boolean type (M5.5: `if b` with `b: b32`); an untyped one becomes `bool`.
+        if op.ty.is_untyped() {
+            return self.convert(e, &op, TypeId::BOOL, what);
+        }
+        Ok(())
     }
 
     pub(super) fn assign(&mut self, lhs: &'a [ExprId], op: Option<BinaryOp>, op_span: Span, rhs: &'a [ExprId]) -> PResult<()> {
@@ -652,7 +773,7 @@ impl<'a> Checker<'a> {
                         SymKind::Var { is_param: true, .. } => {
                             return err(at(l.span), Category::NotAssignable, format!("Cannot assign to '{n}' which is a procedure parameter"));
                         }
-                        SymKind::Unsupported => return err(at(l.span), Category::Unsupported, format!("'{n}' is not supported by Vili (M1 subset)")),
+                        SymKind::Unsupported => return err(at(l.span), Category::Unsupported, format!("'{n}' is not supported by Vili yet")),
                         _ => return err(at(l.span), Category::NotAssignable, format!("Cannot assign to '{n}'")),
                     }
                 }
@@ -667,7 +788,7 @@ impl<'a> Checker<'a> {
                         targets.push(Some(o.ty));
                         continue;
                     }
-                    if !o.addr {
+                    if !o.addr && !self.out.swizzle_vars.contains(&self.out.key(l.id.0)) {
                         return err(at(l.span), Category::NotAssignable, format!("Cannot assign to '{}'", self.text(l)));
                     }
                     targets.push(Some(o.ty));
@@ -678,8 +799,12 @@ impl<'a> Checker<'a> {
         if tuple {
             let tys = self.multi_value(self.ex(rhs[0]), lhs.len(), self.ex(lhs[0]).span)?;
             for ((t, rt), &l) in targets.iter().zip(&tys).zip(lhs) {
+                // Each result converts implicitly, as in a single assignment (M5.5: a
+                // variant to its union, `core:encoding/base64`).
                 if let Some(t) = t
                     && t != rt
+                    && !self.out.tt.identical(*rt, *t)
+                    && !self.implicitly(*rt, *t)
                 {
                     let l = self.ex(l);
                     return err(
@@ -731,8 +856,19 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
+    /// Upstream `check_is_terminating_list`: the last statement that is not a constant,
+    /// type or procedure declaration decides (M5.5: `core:debug/trace` declares a nested
+    /// procedure after its final `return`).
     pub(super) fn block_terminates(&self, stmts: StmtList) -> bool {
-        self.ls(stmts).last().is_some_and(|&s| self.terminates(self.st(s)))
+        let is_decl = |k: &StmtKind| matches!(k, StmtKind::Const { .. } | StmtKind::LocalDecl(_));
+        self.ls(stmts)
+            .iter()
+            .rev()
+            .find(|&&s| match &self.st(s).kind {
+                StmtKind::Attributed { stmt, .. } => !is_decl(&self.st(*stmt).kind),
+                k => !is_decl(k),
+            })
+            .is_some_and(|&s| self.terminates(self.st(s)))
     }
 
     pub(super) fn terminates(&self, s: &Stmt) -> bool {
@@ -743,10 +879,15 @@ impl<'a> Checker<'a> {
                 Some(CallTarget::Proc(p)) => self.out.procs[p].diverging,
                 // `unreachable()` and `intrinsics.trap()` diverge (M5).
                 Some(CallTarget::Builtin(Builtin::Intr(super::intrinsics::Intr::Trap))) => true,
+                // Vili's procedure types do not record `-> !`, so a call through a procedure
+                // value may diverge: in a diverging procedure it is taken to (lenient: the
+                // "Missing diverging call" check never refuses a valid procedure; M5.5,
+                // `base:runtime` calls `context.assertion_failure_proc`).
+                Some(CallTarget::Indirect(_)) => self.cur_proc.is_some_and(|p| self.out.procs[p].diverging),
                 _ => false,
             },
             StmtKind::Block(b) => self.block_terminates(b.stmts),
-            StmtKind::Labeled { label, stmt } => self.terminates(self.st(stmt)) && !has_break(f, &[stmt], Some(label.sym), false),
+            StmtKind::Labeled { label, stmt } => self.terminates(self.st(stmt)) && !has_break(f, &[stmt], Some(label.sym), false, &self.or_breaks),
             // A `when` terminates when its chosen branch does (M5, upstream
             // `check_is_terminating`: the constant condition decides).
             StmtKind::When { cond, then_, else_ } if matches!(self.out.const_of(cond), Some(ConstVal::Bool(_))) => {
@@ -760,13 +901,13 @@ impl<'a> Checker<'a> {
                 self.block_terminates(then_.stmts) && self.terminates(self.st(e))
             }
             StmtKind::BoundsCheck { stmt, .. } => self.terminates(self.st(stmt)),
-            StmtKind::For { cond: None, label, body, .. } => !has_break(f, self.ls(body.stmts), label.map(|l| l.sym), true),
+            StmtKind::For { cond: None, label, body, .. } => !has_break(f, self.ls(body.stmts), label.map(|l| l.sym), true, &self.or_breaks),
             StmtKind::Switch { label, clauses, .. } | StmtKind::TypeSwitch { label, clauses, .. } => {
                 let clauses = self.ls(clauses);
                 clauses.iter().any(|c| c.items.is_empty())
                     && clauses.iter().all(|c| {
                         let body = self.ls(c.body);
-                        !has_break(f, body, label.map(|l| l.sym), true)
+                        !has_break(f, body, label.map(|l| l.sym), true, &self.or_breaks)
                             && (matches!(body.last().map(|&s| self.st(s).kind), Some(StmtKind::Fallthrough)) || self.block_terminates(c.body))
                     })
             }
@@ -777,21 +918,40 @@ impl<'a> Checker<'a> {
     // ------------------------------------------------------------- expressions
 }
 
-/// Does `stmts` contain a `break` that targets the enclosing statement?
-pub(super) fn has_break(f: &File, stmts: &[StmtId], label: Option<Sym>, top: bool) -> bool {
-    stmts.iter().any(|&s| stmt_has_break(f, f.stmt(s), label, top))
+/// Does `stmts` contain a `break` that targets the enclosing statement? `ob` holds the
+/// offsets of the procedure's `or_break` expressions.
+pub(super) fn has_break(f: &File, stmts: &[StmtId], label: Option<Sym>, top: bool, ob: &[u32]) -> bool {
+    stmts.iter().any(|&s| stmt_has_break(f, f.stmt(s), label, top, ob))
 }
 
-pub(super) fn stmt_has_break(f: &File, s: &Stmt, label: Option<Sym>, top: bool) -> bool {
+/// Upstream `check_has_break`, which counts any `or_break` in an expression statement, a
+/// variable declaration, an assignment or a loop or `if` header as a break, whatever it
+/// targets; and which looks into nested loops and switches only for a labelled break.
+pub(super) fn stmt_has_break(f: &File, s: &Stmt, label: Option<Sym>, top: bool, ob: &[u32]) -> bool {
+    let has_ob = |sp: Span| ob.iter().any(|&o| sp.lo <= o && o < sp.hi);
     match s.kind {
         StmtKind::Break(None) => top,
         StmtKind::Break(Some(l)) => Some(l.sym) == label,
-        StmtKind::Block(b) => has_break(f, f.list(b.stmts), label, top),
-        StmtKind::Labeled { stmt, .. } => stmt_has_break(f, f.stmt(stmt), label, top),
-        StmtKind::If { then_, else_, .. } => has_break(f, f.list(then_.stmts), label, top) || else_.is_some_and(|e| stmt_has_break(f, f.stmt(e), label, top)),
+        StmtKind::Expr(_) | StmtKind::Var { .. } | StmtKind::Assign { .. } => has_ob(s.span),
+        StmtKind::Block(b) => has_break(f, f.list(b.stmts), label, top, ob),
+        StmtKind::Labeled { stmt, .. } => stmt_has_break(f, f.stmt(stmt), label, top, ob),
+        StmtKind::If { init, cond, then_, else_ } => {
+            init.is_some_and(|i| stmt_has_break(f, f.stmt(i), label, top, ob))
+                || has_ob(f.expr(cond).span)
+                || has_break(f, f.list(then_.stmts), label, top, ob)
+                || else_.is_some_and(|e| stmt_has_break(f, f.stmt(e), label, top, ob))
+        }
         // Unlabeled breaks inside nested loops/switches target those instead.
-        StmtKind::For { body, .. } | StmtKind::ForRange { body, .. } | StmtKind::ForIn { body, .. } => has_break(f, f.list(body.stmts), label, false),
-        StmtKind::Switch { clauses, .. } | StmtKind::TypeSwitch { clauses, .. } => f.list(clauses).iter().any(|c| has_break(f, f.list(c.body), label, false)),
+        StmtKind::For { init, cond, post, body, .. } => {
+            init.is_some_and(|i| stmt_has_break(f, f.stmt(i), label, top, ob))
+                || cond.is_some_and(|c| has_ob(f.expr(c).span))
+                || post.is_some_and(|p| stmt_has_break(f, f.stmt(p), label, top, ob))
+                || (label.is_some() && has_break(f, f.list(body.stmts), label, false, ob))
+        }
+        StmtKind::ForRange { body, .. } | StmtKind::ForIn { body, .. } => label.is_some() && has_break(f, f.list(body.stmts), label, false, ob),
+        StmtKind::Switch { clauses, .. } | StmtKind::TypeSwitch { clauses, .. } => {
+            label.is_some() && f.list(clauses).iter().any(|c| has_break(f, f.list(c.body), label, false, ob))
+        }
         _ => false,
     }
 }
@@ -835,6 +995,11 @@ impl<'a> Checker<'a> {
             return err(at(s.span), Category::Branch, "'return' is not allowed within a defer statement");
         }
         let pid = self.cur_proc.expect("return inside a procedure");
+        // Upstream `check_return_stmt` (M5.5 fuzzing: a `-> !` procedure that returned was an
+        // internal error in the lowering).
+        if self.out.procs[pid].diverging {
+            return err(at(s.span), Category::Branch, "Diverging procedures may not return");
+        }
         let results = self.out.procs[pid].results.clone();
         let named = !self.out.procs[pid].result_names.is_empty();
         if vs.is_empty() {
@@ -947,7 +1112,11 @@ impl<'a> Checker<'a> {
         self.expect_value(x, &o)?;
         // A pointer to an array or a slice is iterated through (upstream `type_deref`).
         let (ty, addr) = match self.base_kind(o.ty) {
-            Some(crate::types::TypeKind::Pointer(inner)) if matches!(inner.core(), Core::Array | Core::Slice | Core::DynArray | Core::Map) => (inner, true),
+            Some(crate::types::TypeKind::Pointer(inner))
+                if matches!(inner.core(), Core::Array | Core::EnumArray | Core::Slice | Core::DynArray | Core::Map) =>
+            {
+                (inner, true)
+            }
             _ => (o.ty, o.addr),
         };
         if reverse && self.map_parts(ty).is_some() {
@@ -985,11 +1154,22 @@ impl<'a> Checker<'a> {
         if second_ref {
             return err(at(names[1].span), Category::NotAssignable, "Only a map's value can be taken by reference as the second loop variable");
         }
+        // The second variable: the index (`int`), or an enumerated array's enum.
+        let mut index_ty = TypeId::int(IntTy::Int);
         let elem = match self.base_kind(ty) {
             Some(crate::types::TypeKind::Array { elem, .. }) => {
                 if by_ref && !addr {
                     return err(at(x.span), Category::NotAssignable, format!("Cannot iterate by reference over '{}', value is not addressable", self.text(x)));
                 }
+                elem
+            }
+            // M5.5 (`core:unicode/tools/ucd`): its elements in order, the index being the
+            // enum value `min + i` (upstream `lb_build_range_indexed`).
+            Some(crate::types::TypeKind::EnumArray { elem, index, .. }) => {
+                if by_ref && !addr {
+                    return err(at(x.span), Category::NotAssignable, format!("Cannot iterate by reference over '{}', value is not addressable", self.text(x)));
+                }
+                index_ty = index;
                 elem
             }
             Some(crate::types::TypeKind::Slice(elem)) => elem,
@@ -1006,15 +1186,26 @@ impl<'a> Checker<'a> {
                 elem
             }
             Some(crate::types::TypeKind::DynArray(elem)) => {
-                // Iterated in place (upstream `lb_build_addr`): the operand must be addressable.
+                // Iterated in place (upstream `lb_build_addr`); a value that is not
+                // addressable is iterated through a copy of its header, by value only.
                 if !addr {
-                    return err(at(x.span), Category::NotAssignable, format!("Cannot iterate over '{}', value is not addressable", self.text(x)));
+                    if by_ref {
+                        return err(
+                            at(x.span),
+                            Category::NotAssignable,
+                            format!("Cannot iterate by reference over '{}', value is not addressable", self.text(x)),
+                        );
+                    }
+                    self.out.dyn_array_values.insert(self.out.key(x.id.0));
                 }
                 elem
             }
-            _ if o.ty.core() == Core::String || o.ty == TypeId::UNTYPED_STRING => {
+            // A string, a `string16` or a pointer to either (M5.5: `core:strings` iterates a
+            // `^string`, `core:unicode/utf16` a `string16`; upstream loads the string once).
+            _ if self.string_iter_kind(o.ty).is_some() || o.ty == TypeId::UNTYPED_STRING => {
                 // Runes, decoded by `runtime.string_decode_rune` (upstream
-                // `lb_build_range_string`); the subset mode has no runtime to call.
+                // `lb_build_range_string`/`lb_build_range_string16`); the subset mode has no
+                // runtime to call.
                 if self.prog.runtime.is_none() {
                     return err(at(x.span), Category::Unsupported, "iterating over the runes of a string needs the runtime ('--runtime')");
                 }
@@ -1024,7 +1215,14 @@ impl<'a> Checker<'a> {
                 if o.ty == TypeId::UNTYPED_STRING {
                     self.convert(x, &o, TypeId::STRING, "range")?;
                 }
-                self.runtime_proc(if reverse { "string_decode_last_rune" } else { "string_decode_rune" }, x.span)?;
+                let wide = self.string_iter_kind(o.ty) == Some(true);
+                let decode = match (wide, reverse) {
+                    (false, false) => "string_decode_rune",
+                    (false, true) => "string_decode_last_rune",
+                    (true, false) => "string16_decode_rune",
+                    (true, true) => "string16_decode_last_rune",
+                };
+                self.runtime_proc(decode, x.span)?;
                 TypeId::int(IntTy::Rune)
             }
             _ => return err(at(x.span), Category::InvalidOp, format!("Cannot iterate over '{}' of type '{}'", self.text(x), self.tname(o.ty))),
@@ -1034,7 +1232,7 @@ impl<'a> Checker<'a> {
         }
         self.scopes.push(Scope::default());
         for (k, n) in names.iter().enumerate() {
-            let (ty, mutable) = if k == 0 { (elem, by_ref) } else { (TypeId::int(IntTy::Int), false) };
+            let (ty, mutable) = if k == 0 { (elem, by_ref) } else { (index_ty, false) };
             let sid = self.declare(n, SymKind::Var { ty, storage: Storage::Local, mutable, is_param: false })?;
             self.out.decl_syms.insert(self.out.key(n.span.lo), sid);
         }
@@ -1111,6 +1309,7 @@ impl<'a> Checker<'a> {
         self.breakables.push(Breakable { label: label.map(|l| l.sym), kind: BreakKind::Switch });
         for (cl, &ty) in clauses.iter().zip(&clause_tys) {
             self.scopes.push(Scope::default());
+            self.deferred_lits.push(Vec::new());
             let sid = self.declare(&var, SymKind::Var { ty, storage: Storage::Local, mutable: by_ref, is_param: false })?;
             self.out.clause_syms.insert(self.out.key(cl.span.lo), sid);
             let body = self.ls(cl.body);
@@ -1128,6 +1327,11 @@ impl<'a> Checker<'a> {
                     r = Err(e);
                     break;
                 }
+            }
+            if r.is_ok() {
+                r = self.clause_lits();
+            } else {
+                self.deferred_lits.pop();
             }
             self.scopes.pop();
             if r.is_err() {

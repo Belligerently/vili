@@ -1,0 +1,406 @@
+{
+ "vili": "<repo>/target/release/vili",
+ "backends": [
+  "native",
+  "native-baseline",
+  "cranelift"
+ ],
+ "workloads": {
+  "H1": {
+   "oir_instructions": 89011,
+   "native": {
+    "codegen_ms_median": 6.0735,
+    "codegen_ms": [
+     5.979125,
+     6.043375,
+     6.116458,
+     6.291667,
+     6.0735
+    ],
+    "minst_per_s": 14.655635136247632
+   },
+   "native-baseline": {
+    "codegen_ms_median": 7.152667,
+    "codegen_ms": [
+     7.152667,
+     7.106334,
+     7.333042,
+     7.2245,
+     7.099083
+    ],
+    "minst_per_s": 12.44444904257391
+   },
+   "cranelift": {
+    "codegen_ms_median": 61.379208,
+    "codegen_ms": [
+     63.534084,
+     61.390542,
+     61.20575,
+     61.379208,
+     61.282125
+    ],
+    "minst_per_s": 1.4501816315388103
+   }
+  },
+  "p01": {
+   "oir_instructions": 95508,
+   "native": {
+    "codegen_ms_median": 6.578834,
+    "codegen_ms": [
+     6.578834,
+     6.5955,
+     6.436208,
+     6.471625,
+     6.666667
+    ],
+    "minst_per_s": 14.517466164976955
+   },
+   "native-baseline": {
+    "codegen_ms_median": 7.674,
+    "codegen_ms": [
+     7.642917,
+     7.647667,
+     7.78875,
+     7.684417,
+     7.674
+    ],
+    "minst_per_s": 12.445660672400312
+   },
+   "cranelift": {
+    "codegen_ms_median": 66.267792,
+    "codegen_ms": [
+     66.267792,
+     66.31125,
+     66.732292,
+     66.133667,
+     65.766625
+    ],
+    "minst_per_s": 1.4412431305995528
+   }
+  },
+  "p02": {
+   "oir_instructions": 95037,
+   "native": {
+    "codegen_ms_median": 6.323583,
+    "codegen_ms": [
+     6.32275,
+     6.451125,
+     6.426416,
+     6.323583,
+     6.287041
+    ],
+    "minst_per_s": 15.028979614879729
+   },
+   "native-baseline": {
+    "codegen_ms_median": 7.701,
+    "codegen_ms": [
+     7.702958,
+     7.648084,
+     7.542584,
+     7.768041,
+     7.701
+    ],
+    "minst_per_s": 12.340864822750293
+   },
+   "cranelift": {
+    "codegen_ms_median": 65.185083,
+    "codegen_ms": [
+     65.497875,
+     65.597292,
+     64.925334,
+     65.044917,
+     65.185083
+    ],
+    "minst_per_s": 1.457956262784846
+   }
+  },
+  "p03": {
+   "oir_instructions": 178260,
+   "native": {
+    "codegen_ms_median": 10.249458,
+    "codegen_ms": [
+     10.282709,
+     10.26125,
+     10.249458,
+     10.062834,
+     10.114167
+    ],
+    "minst_per_s": 17.39213917457879
+   },
+   "native-baseline": {
+    "codegen_ms_median": 12.851,
+    "codegen_ms": [
+     12.779375,
+     13.075083,
+     12.941959,
+     12.851,
+     12.79025
+    ],
+    "minst_per_s": 13.871294062718853
+   },
+   "cranelift": {
+    "codegen_ms_median": 118.088417,
+    "codegen_ms": [
+     118.335167,
+     117.778792,
+     118.088417,
+     118.10575,
+     118.067917
+    ],
+    "minst_per_s": 1.5095468677507973
+   }
+  },
+  "p04": {
+   "oir_instructions": 90275,
+   "native": {
+    "codegen_ms_median": 6.04025,
+    "codegen_ms": [
+     6.010667,
+     6.129833,
+     6.229042,
+     6.04025,
+     6.020375
+    ],
+    "minst_per_s": 14.945573444807748
+   },
+   "native-baseline": {
+    "codegen_ms_median": 7.197875,
+    "codegen_ms": [
+     7.180167,
+     7.397375,
+     7.195458,
+     7.197875,
+     7.218166
+    ],
+    "minst_per_s": 12.541896045707936
+   },
+   "cranelift": {
+    "codegen_ms_median": 62.204417,
+    "codegen_ms": [
+     62.204417,
+     61.909541,
+     61.957458,
+     67.443167,
+     65.380625
+    ],
+    "minst_per_s": 1.4512635011111832
+   }
+  },
+  "p06": {
+   "oir_instructions": 95379,
+   "native": {
+    "codegen_ms_median": 6.4015,
+    "codegen_ms": [
+     6.367542,
+     6.373,
+     6.480125,
+     6.567083,
+     6.4015
+    ],
+    "minst_per_s": 14.899476685151916
+   },
+   "native-baseline": {
+    "codegen_ms_median": 7.609834,
+    "codegen_ms": [
+     7.5855,
+     7.701042,
+     7.609834,
+     7.580042,
+     7.749542
+    ],
+    "minst_per_s": 12.53365053692367
+   },
+   "cranelift": {
+    "codegen_ms_median": 66.01325,
+    "codegen_ms": [
+     66.194583,
+     66.156708,
+     66.01325,
+     65.561708,
+     65.628333
+    ],
+    "minst_per_s": 1.4448462997958742
+   }
+  },
+  "p08": {
+   "oir_instructions": 89192,
+   "native": {
+    "codegen_ms_median": 5.935625,
+    "codegen_ms": [
+     5.928875,
+     5.927084,
+     5.969958,
+     5.935625,
+     5.964709
+    ],
+    "minst_per_s": 15.026555754448772
+   },
+   "native-baseline": {
+    "codegen_ms_median": 7.190875,
+    "codegen_ms": [
+     7.153542,
+     7.207041,
+     7.190875,
+     7.092542,
+     7.701167
+    ],
+    "minst_per_s": 12.403497488136004
+   },
+   "cranelift": {
+    "codegen_ms_median": 61.351042,
+    "codegen_ms": [
+     62.219583,
+     61.351042,
+     61.398958,
+     61.243041,
+     61.106375
+    ],
+    "minst_per_s": 1.453797638840429
+   }
+  },
+  "p09": {
+   "oir_instructions": 130263,
+   "native": {
+    "codegen_ms_median": 7.919791,
+    "codegen_ms": [
+     7.935125,
+     7.773916,
+     7.919791,
+     7.788834,
+     8.014917
+    ],
+    "minst_per_s": 16.44778252355397
+   },
+   "native-baseline": {
+    "codegen_ms_median": 9.560667,
+    "codegen_ms": [
+     9.670917,
+     9.500458,
+     9.560667,
+     9.502458,
+     9.589625
+    ],
+    "minst_per_s": 13.624886213482803
+   },
+   "cranelift": {
+    "codegen_ms_median": 87.879917,
+    "codegen_ms": [
+     87.882,
+     87.879917,
+     87.773167,
+     87.983792,
+     87.61725
+    ],
+    "minst_per_s": 1.4822840581426584
+   }
+  },
+  "p10": {
+   "oir_instructions": 91920,
+   "native": {
+    "codegen_ms_median": 6.198334,
+    "codegen_ms": [
+     6.26,
+     6.319125,
+     6.195333,
+     6.198334,
+     6.186792
+    ],
+    "minst_per_s": 14.829791360065462
+   },
+   "native-baseline": {
+    "codegen_ms_median": 7.382666,
+    "codegen_ms": [
+     7.555333,
+     7.3765,
+     7.382666,
+     7.514708,
+     7.309583
+    ],
+    "minst_per_s": 12.450786748310161
+   },
+   "cranelift": {
+    "codegen_ms_median": 63.535292,
+    "codegen_ms": [
+     63.535292,
+     64.414542,
+     63.833625,
+     63.082,
+     63.061875
+    ],
+    "minst_per_s": 1.446754978319766
+   }
+  },
+  "p11": {
+   "oir_instructions": 99260,
+   "native": {
+    "codegen_ms_median": 6.562375,
+    "codegen_ms": [
+     6.562375,
+     6.671209,
+     6.552792,
+     6.524333,
+     6.716666
+    ],
+    "minst_per_s": 15.125621440408388
+   },
+   "native-baseline": {
+    "codegen_ms_median": 7.908916,
+    "codegen_ms": [
+     7.867792,
+     7.773917,
+     7.922708,
+     7.908916,
+     7.920209
+    ],
+    "minst_per_s": 12.550392493737448
+   },
+   "cranelift": {
+    "codegen_ms_median": 68.007833,
+    "codegen_ms": [
+     68.102125,
+     68.007833,
+     67.795917,
+     68.113583,
+     67.607333
+    ],
+    "minst_per_s": 1.4595377564816687
+   }
+  },
+  "p12": {
+   "oir_instructions": 97691,
+   "native": {
+    "codegen_ms_median": 6.432875,
+    "codegen_ms": [
+     6.474417,
+     6.41275,
+     6.432875,
+     6.51,
+     6.429125
+    ],
+    "minst_per_s": 15.186211452888482
+   },
+   "native-baseline": {
+    "codegen_ms_median": 7.701916,
+    "codegen_ms": [
+     7.701916,
+     7.76525,
+     7.685875,
+     7.673458,
+     8.389084
+    ],
+    "minst_per_s": 12.683986685910364
+   },
+   "cranelift": {
+    "codegen_ms_median": 67.567959,
+    "codegen_ms": [
+     67.883,
+     67.629375,
+     67.567959,
+     67.448959,
+     67.305625
+    ],
+    "minst_per_s": 1.4458184240847056
+   }
+  }
+ }
+}

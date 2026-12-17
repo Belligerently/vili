@@ -21,14 +21,39 @@ impl<'a> Lower<'a> {
                 self.call(CallKind::Direct(main), &[]);
                 Vec::new()
             }
-            Intr::MemCopy | Intr::MemCopyNonOverlapping | Intr::MemZero => {
+            Intr::PtrOffset => {
+                let pt = self.ty(args[0]);
+                let Some(TypeKind::Pointer(elem) | TypeKind::MultiPointer(elem)) = self.base_kind(pt) else { unreachable!("checked pointer") };
+                let ot = self.ty(args[1]);
+                let vals = self.vals_list(&args, None);
+                let (ptr, n) = (Self::scalar(vals[0]), Self::scalar(vals[1]));
+                let n = if ot.is_untyped() || ot.oir() == Ty::I64 { n } else { self.convert(ot, TypeId::int(IntTy::Int), n) };
+                let size = self.size(elem);
+                vec![(V::S(self.b.ins(InstKind::PtrAdd { ptr, idx: Some(n), scale: size, off: 0 }, Ty::Ptr)), pt)]
+            }
+            Intr::PtrSub => {
+                let Some(TypeKind::Pointer(elem) | TypeKind::MultiPointer(elem)) = self.base_kind(self.ty(args[0])) else { unreachable!("checked pointer") };
+                let vals = self.vals_list(&args, None);
+                let w: Vec<ValueId> = vals
+                    .into_iter()
+                    .map(|v| self.b.ins(InstKind::Cast { op: CastOp::PtrToInt, from: Ty::Ptr, to: Ty::I64, a: Self::scalar(v) }, Ty::I64))
+                    .collect();
+                let diff = self.b.ins(InstKind::Bin { op: BinOp::Sub, ty: Ty::I64, a: w[0], b: w[1] }, Ty::I64);
+                let size = u64::from(self.size(elem).max(1));
+                let sz = self.iconst(Ty::I64, size);
+                let int = TypeId::int(IntTy::Int);
+                vec![(V::S(self.b.ins(InstKind::Bin { op: BinOp::SDiv, ty: Ty::I64, a: diff, b: sz }, Ty::I64)), int)]
+            }
+            Intr::MemCopy | Intr::MemCopyNonOverlapping | Intr::MemZero | Intr::MemZeroVolatile => {
                 let n = args.len();
                 let tys: Vec<TypeId> = (0..n).map(|k| if k + 1 == n { self.ty(args[k]) } else { TypeId::RAWPTR }).collect();
                 let vals: Vec<ValueId> = self.vals_list(&args, Some(&tys)).into_iter().map(Self::scalar).collect();
                 let lt = tys[n - 1];
                 let len = if lt.is_untyped() || lt.oir() == Ty::I64 { vals[n - 1] } else { self.convert(lt, TypeId::int(IntTy::Int), vals[n - 1]) };
                 let p = AbiParam::new;
-                if i == Intr::MemZero {
+                // `mem_zero_volatile`: the same call; neither backend removes calls or
+                // stores (M5.5).
+                if matches!(i, Intr::MemZero | Intr::MemZeroVolatile) {
                     let zero = self.iconst(Ty::I32, 0);
                     let x = self.libc("memset", vec![p(Ty::Ptr), p(Ty::I32), p(Ty::I64)], Some(p(Ty::Ptr)));
                     self.b.call_extern(x, &[vals[0], zero, len], 3, Some(Ty::Ptr));

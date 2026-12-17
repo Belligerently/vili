@@ -181,7 +181,7 @@ def sec_counts(summary):
             }
             exe = exe_of(label, c)
             entry["sizes"][label] = {"exe_bytes": os.path.getsize(exe), "text_bytes": b2.text_size(exe)}
-        entry["vili_phases"] = {be: vili_phases(cmds[f"vili {be}"], d, be) for be in ("native", "cranelift")}
+        entry["vili_phases"] = {be: vili_phases(cmds[f"vili {be}"], d, be) for be in ("native", "cranelift") if be in BACKENDS}
         b2.save(f"counts_{name}.json", entry)
         for v in entry["build"].values():
             v.pop("reps", None)

@@ -15,6 +15,32 @@ impl<'a> Lower<'a> {
             _ => unreachable!("comparison against nil without an aggregate side"),
         };
         let eq_cc = if op == BinaryOp::Eq { IntCC::Eq } else { IntCC::Ne };
+        // Complex and quaternion values: every component equal (upstream `lb_emit_comp`), as
+        // in the equality procedure of a record holding one (M5.5 hardening: an internal
+        // error, upstream test `equal_proc_dependencies`). `f16` components compare as `f32`.
+        if t.is_complex_like() && matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
+            let (n, et) = super::numconv::components(t.native());
+            let mut all: Option<ValueId> = None;
+            for k in 0..n {
+                let (x, y) = (self.component(t, a, k), self.component(t, b, k));
+                let (x, y, ct) = if et.core() == Core::F16 {
+                    (self.ext_convert(TypeId::F16, TypeId::F32, x), self.ext_convert(TypeId::F16, TypeId::F32, y), TypeId::F32)
+                } else {
+                    (x, y, et)
+                };
+                let c = self.compare_v(BinaryOp::Eq, ct, x, y);
+                all = Some(match all {
+                    Some(r) => self.b.ins(InstKind::Bin { op: BinOp::And, ty: Ty::I8, a: r, b: c }, Ty::I8),
+                    None => c,
+                });
+            }
+            let eq = all.expect("components");
+            if op == BinaryOp::NotEq {
+                let one = self.iconst(Ty::I8, 1);
+                return self.b.ins(InstKind::Bin { op: BinOp::Xor, ty: Ty::I8, a: eq, b: one }, Ty::I8);
+            }
+            return eq;
+        }
         // Two aggregates (a nil operand is a scalar constant).
         if matches!(t.core(), Core::Struct | Core::Array | Core::Union) && matches!((a, b), (V::M(_), V::M(_))) {
             return self.compare_aggr(op, t, a, b);
@@ -29,8 +55,10 @@ impl<'a> Lower<'a> {
                 let z = self.iconst(Ty::I64, 0);
                 self.compare(op, TypeId::int(IntTy::Int), c, z)
             }
-            Core::Slice => {
-                // A slice is nil when its data pointer is.
+            Core::Slice | Core::DynArray | Core::Map => {
+                // A slice, dynamic array or map is nil when its data pointer is (upstream
+                // `lb_emit_comp_against_nil`; M5.5: dynamic arrays and maps were an internal
+                // error).
                 let m = mem_side(a, b);
                 let d = self.load(Ty::Ptr, m, 0);
                 let z = self.iconst(Ty::Ptr, 0);
@@ -91,6 +119,17 @@ impl<'a> Lower<'a> {
             };
             return self.b.ins(InstKind::Fcmp { cc, ty, a, b }, Ty::I8);
         }
+        // A boolean is true when its payload is non-zero: both operands are normalised
+        // before `==`/`!=` (upstream dev-2026-12; M5.5:
+        // tests/issues/test_issue_bool_comparison_truthiness, a transmuted `2` was neither
+        // `true` nor `false`).
+        let (a, b) = if t.is_boolean() {
+            let (za, zb) = (self.iconst(ty, 0), self.iconst(ty, 0));
+            (self.b.ins(InstKind::Icmp { cc: IntCC::Ne, ty, a, b: za }, Ty::I8), self.b.ins(InstKind::Icmp { cc: IntCC::Ne, ty, a: b, b: zb }, Ty::I8))
+        } else {
+            (a, b)
+        };
+        let ty = if t.is_boolean() { Ty::I8 } else { ty };
         let s = t.signed();
         let cc = match (op, s) {
             (BinaryOp::Eq, _) => IntCC::Eq,

@@ -296,14 +296,9 @@ impl<'m> Heap<'m> {
         if n == 0 {
             return Ok(());
         }
+        // The ranges may overlap (M5.5: `p^ = q^` through any two pointers is valid Odin):
+        // the whole source is read before anything is written, as `memmove`.
         let (b, init) = self.read("mem.copy source", src, n)?;
-        // Identical or disjoint ranges only (same object number and overlapping offsets).
-        if dst != src && dst >> 32 == src >> 32 {
-            let (d, s) = ((dst & 0xffff_ffff) as i64, (src & 0xffff_ffff) as i64);
-            if (d - s).unsigned_abs() < n as u64 {
-                return Err(bad("mem.copy: partially overlapping ranges".into()));
-            }
-        }
         self.write("mem.copy destination", dst, &b, Some(&init))
     }
 

@@ -1,0 +1,165 @@
+   Compiling oir v0.1.0-alpha.1 (<repo>/crates/oir)
+   Compiling vili v0.1.0-alpha.1 (<repo>/crates/vili)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.32s
+     Running unittests src/lib.rs (target/nofeat/debug/build/oir/771c609e7c50f3e4/out/oir-771c609e7c50f3e4)
+
+running 4 tests
+test interp::tests::float_to_int_matches_observed_reference ... ok
+test interp::tests::shift_semantics ... ok
+test interp::tests::division_semantics ... ok
+test interp::tests::deepest_recursion_fits_the_stack ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/builder.rs (target/nofeat/debug/build/oir/f0e07e72a5d8a5dd/out/builder-f0e07e72a5d8a5dd)
+
+running 1 test
+test interleaved_blocks_keep_their_instructions ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/verify_negative.rs (target/nofeat/debug/build/oir/c2c887b52776df17/out/verify_negative-c2c887b52776df17)
+
+running 2 tests
+test base_module_is_valid ... ok
+test every_broken_invariant_is_rejected ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/nofeat/debug/build/vili/3232f5b0d1244c64/out/vili-3232f5b0d1244c64)
+
+running 39 tests
+test bignum::tests::arithmetic ... ok
+test abi::tests::classification ... ok
+test abi::tests::fillers_and_results ... ok
+test bignum::tests::exact_decimal_rounding ... ok
+test bignum::tests::exact_f32_rounding ... ok
+test floatbits::tests::nan_payloads_survive ... ok
+test intern::tests::interning_is_dense_and_stable ... ok
+test lexer::tests::literals ... ok
+test lexer::tests::keyword_oracle ... ok
+test lexer::tests::semicolon_insertion ... ok
+test lexer::tests::ranges_are_not_floats ... ok
+test loader::tests::build_tags ... ok
+test loader::tests::file_name_suffixes ... ok
+test lower::guard::tests::the_first_refusal_is_reported ... ok
+test lower::guard::tests::a_panic_becomes_a_positioned_diagnostic ... ok
+test parser::tests::hex_float_digit_count_is_syntax ... ok
+test parser::tests::m3b_syntax ... ok
+test parser::tests::parses_basic_program ... ok
+test parser::tests::precedence ... ok
+test parser::tests::unsupported_is_not_syntax ... ok
+test source::tests::line_starts_match_a_byte_scan ... ok
+test source::tests::package_positions_name_the_file ... ok
+test types::canon::tests::matches_official ... ok
+test types::layout::tests::arrays_unions_bitsets ... ok
+test types::layout::tests::recursion ... ok
+test types::layout::tests::scalars ... ok
+test floatbits::tests::f16_rounding_matches_every_pattern ... ok
+test types::layout::tests::size_limit ... ok
+test types::layout::tests::structs ... ok
+test types::table::tests::assignability_and_conversion ... ok
+test types::table::tests::named_types_are_nominal_and_may_recurse ... ok
+test types::table::tests::structural_types_are_interned ... ok
+test lexer::tests::int_fast_path ... ok
+test parser::tests::truncated_input_is_an_error_not_a_panic ... ok
+test types::tests::predeclared_ids ... ok
+test lexer::tests::operator_table_oracle ... ok
+test bignum::tests::decimal_printing_round_trips ... ok
+test bignum::tests::bitwise_matches_i128 ... ok
+test bignum::tests::knuth_division_matches_bit_serial_oracle ... ok
+
+test result: ok. 39 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+
+     Running unittests src/main.rs (target/nofeat/debug/build/vili/6e9801136977245a/out/vili-6e9801136977245a)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cli.rs (target/nofeat/debug/build/vili/9ac15d790abe8b56/out/cli-9ac15d790abe8b56)
+
+running 9 tests
+test check_all_checks_unreached_library_declarations ... ok
+test define_sets_config_values ... FAILED
+test collection_resolves_imports ... FAILED
+test odin_option_spellings ... FAILED
+test global_any_initializers_keep_their_values ... FAILED
+test disable_assert_skips_asserts ... FAILED
+test run_forwards_arguments_and_exit_status ... FAILED
+test system_foreign_libraries_are_linked ... FAILED
+test test_command_runs_test_procedures ... FAILED
+
+failures:
+
+---- define_sets_config_values stdout ----
+
+thread 'define_sets_config_values' (8680487) panicked at crates/vili/tests/cli.rs:59:5:
+vili: backend 'native' is not available in this build (available: none); use 'check' or 'interp' to run without a backend
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- collection_resolves_imports stdout ----
+
+thread 'collection_resolves_imports' (8680486) panicked at crates/vili/tests/cli.rs:101:5:
+vili: backend 'native' is not available in this build (available: none); use 'check' or 'interp' to run without a backend
+
+
+---- odin_option_spellings stdout ----
+
+thread 'odin_option_spellings' (8680490) panicked at crates/vili/tests/cli.rs:210:5:
+vili: warning: -o:speed has no effect; Vili has no optimizer
+vili: warning: -debug has no effect; Vili does not generate debug information yet
+vili: backend 'native' is not available in this build (available: none); use 'check' or 'interp' to run without a backend
+
+
+---- global_any_initializers_keep_their_values stdout ----
+
+thread 'global_any_initializers_keep_their_values' (8680489) panicked at crates/vili/tests/cli.rs:245:5:
+assertion `left == right` failed: vili: backend 'native' is not available in this build (available: none); use 'check' or 'interp' to run without a backend
+
+  left: ""
+ right: "41 [41, \"x\"]\n"
+
+---- disable_assert_skips_asserts stdout ----
+
+thread 'disable_assert_skips_asserts' (8680488) panicked at crates/vili/tests/cli.rs:298:5:
+assertion `left == right` failed: vili: backend 'native' is not available in this build (available: none); use 'check' or 'interp' to run without a backend
+
+  left: ""
+ right: "true\n"
+
+---- run_forwards_arguments_and_exit_status stdout ----
+
+thread 'run_forwards_arguments_and_exit_status' (8680491) panicked at crates/vili/tests/cli.rs:163:5:
+assertion `left == right` failed: vili: backend 'native' is not available in this build (available: none); use 'check' or 'interp' to run without a backend
+
+  left: ""
+ right: "[\"a\", \"-b\"]\n"
+
+---- system_foreign_libraries_are_linked stdout ----
+
+thread 'system_foreign_libraries_are_linked' (8680492) panicked at crates/vili/tests/cli.rs:267:5:
+vili: backend 'native' is not available in this build (available: none); use 'check' or 'interp' to run without a backend
+
+
+---- test_command_runs_test_procedures stdout ----
+
+thread 'test_command_runs_test_procedures' (8680525) panicked at crates/vili/tests/cli.rs:140:5:
+vili: backend 'native' is not available in this build (available: none); use 'check' or 'interp' to run without a backend
+
+
+
+failures:
+    collection_resolves_imports
+    define_sets_config_values
+    disable_assert_skips_asserts
+    global_any_initializers_keep_their_values
+    odin_option_spellings
+    run_forwards_arguments_and_exit_status
+    system_foreign_libraries_are_linked
+    test_command_runs_test_procedures
+
+test result: FAILED. 1 passed; 8 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s
+
+error: test failed, to rerun pass `-p vili --test cli`

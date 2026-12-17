@@ -50,11 +50,30 @@ impl SourceFile {
         Self::with_parts(dir, text, parts)
     }
 
-    fn with_parts(path: String, text: String, parts: Vec<(u32, String)>) -> SourceFile {
-        let mut line_starts = vec![0u32];
-        for (i, b) in text.bytes().enumerate() {
+    /// From text already concatenated as [`Self::package`] does: `parts` are the files'
+    /// start offsets and paths (M5.5: the loader no longer copies the program text again).
+    pub fn with_parts(path: String, text: String, parts: Vec<(u32, String)>) -> SourceFile {
+        let mut line_starts = Vec::with_capacity(text.len() / 32);
+        line_starts.push(0u32);
+        // By chunks of 8 bytes: most hold no newline.
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        while i + 8 <= bytes.len() {
+            let w = u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
+            // Bytes equal to '\n' (0x0a) become zero.
+            let x = w ^ 0x0a0a_0a0a_0a0a_0a0a;
+            if (x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080) != 0 {
+                for (k, &b) in bytes[i..i + 8].iter().enumerate() {
+                    if b == b'\n' {
+                        line_starts.push((i + k) as u32 + 1);
+                    }
+                }
+            }
+            i += 8;
+        }
+        for (k, &b) in bytes[i..].iter().enumerate() {
             if b == b'\n' {
-                line_starts.push(i as u32 + 1);
+                line_starts.push((i + k) as u32 + 1);
             }
         }
         SourceFile { path, text, line_starts, parts }
@@ -166,6 +185,19 @@ pub type PResult<T> = Result<T, Diag>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_starts_match_a_byte_scan() {
+        // Newlines at every position of 8-byte chunks, runs of them, and non-ASCII bytes.
+        let mut texts: Vec<String> = vec![String::new(), "\n".into(), "abc".into(), "\n\n\n\n\n\n\n\n\n".into(), "é\nü\u{feff}\nx".into()];
+        for n in 0..40 {
+            texts.push((0..n).map(|i| if i % 7 == 3 || i % 11 == 0 { '\n' } else { (b'a' + (i % 26) as u8) as char }).collect());
+        }
+        for t in texts {
+            let naive: Vec<u32> = std::iter::once(0).chain(t.bytes().enumerate().filter(|&(_, b)| b == b'\n').map(|(i, _)| i as u32 + 1)).collect();
+            assert_eq!(SourceFile::with_parts("p".into(), t.clone(), vec![(0, "p".into())]).line_starts, naive, "{t:?}");
+        }
+    }
 
     #[test]
     fn package_positions_name_the_file() {

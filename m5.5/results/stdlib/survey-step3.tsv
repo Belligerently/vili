@@ -1,0 +1,273 @@
+package	vili	official_check_no_entry_point	vili_first_diagnostic
+core/archive	unsupported	ok	third_party/odin/core/compress/stream.odin(26:25) Error: [unsupported] #align(64) above 16 is not supported by Vili
+core/archive/sevenz	unsupported	ok	third_party/odin/core/compress/stream.odin(26:25) Error: [unsupported] #align(64) above 16 is not supported by Vili
+core/archive/tar	unsupported	ok	third_party/odin/core/compress/stream.odin(26:25) Error: [unsupported] #align(64) above 16 is not supported by Vili
+core/archive/zip	unsupported	ok	third_party/odin/core/archive/zip/common.odin(81:24) Error: [unsupported] bit_sets with the endian-specific underlying type 'u16le' are not supported by Vili yet
+core/bufio	unsupported	ok	third_party/odin/core/bufio/scanner.odin(280:30) Error: [unsupported] static local initializers that are not constant are not supported by Vili yet
+core/bytes	ok	ok	
+core/c	unsupported	ok	third_party/odin/core/c/c.odin(196:23) Error: [unsupported] intrinsics.c_va_list is not supported by Vili yet
+core/c/libc	unsupported	ok	third_party/odin/core/c/libc/stdarg.odin(7:24) Error: [unsupported] intrinsics.c_va_list is not supported by Vili yet
+core/compress	unsupported	ok	third_party/odin/core/compress/stream.odin(26:25) Error: [unsupported] #align(64) above 16 is not supported by Vili
+core/compress/bzip2	unsupported	ok	third_party/odin/core/compress/stream.odin(26:25) Error: [unsupported] #align(64) above 16 is not supported by Vili
+core/compress/deflate	unsupported	ok	third_party/odin/core/compress/stream.odin(26:25) Error: [unsupported] #align(64) above 16 is not supported by Vili
+core/compress/filters	unsupported	ok	third_party/odin/core/compress/stream.odin(26:25) Error: [unsupported] #align(64) above 16 is not supported by Vili
+core/compress/gzip	unsupported	ok	third_party/odin/core/compress/deflate/common.odin(374:20) Error: [unsupported] enumerations with the endian-specific base type 'u16le' are not supported by Vili yet
+core/compress/lz4	unsupported	ok	third_party/odin/core/compress/stream.odin(26:25) Error: [unsupported] #align(64) above 16 is not supported by Vili
+core/compress/lzma	unsupported	ok	third_party/odin/core/compress/stream.odin(26:25) Error: [unsupported] #align(64) above 16 is not supported by Vili
+core/compress/pkzip-legacy	unsupported	ok	third_party/odin/core/compress/stream.odin(26:25) Error: [unsupported] #align(64) above 16 is not supported by Vili
+core/compress/ppmd	unsupported	ok	third_party/odin/core/compress/stream.odin(26:25) Error: [unsupported] #align(64) above 16 is not supported by Vili
+core/compress/shoco	unsupported	ok	third_party/odin/core/compress/stream.odin(26:25) Error: [unsupported] #align(64) above 16 is not supported by Vili
+core/compress/xz	unsupported	ok	third_party/odin/core/compress/stream.odin(26:25) Error: [unsupported] #align(64) above 16 is not supported by Vili
+core/compress/zlib	unsupported	ok	third_party/odin/core/compress/stream.odin(26:25) Error: [unsupported] #align(64) above 16 is not supported by Vili
+core/container/avl	ok	ok	
+core/container/bit_array	ok	ok	
+core/container/handle_map	ok	ok	
+core/container/intrusive/list	ok	ok	
+core/container/lru	ok	ok	
+core/container/pool	unsupported	ok	third_party/odin/core/sync/atomic.odin(108:37) Error: [unsupported] intrinsics.atomic_store_explicit is not supported by Vili yet
+core/container/priority_queue	ok	ok	
+core/container/queue	ok	ok	
+core/container/rbtree	ok	ok	
+core/container/small_array	ok	ok	
+core/container/topological_sort	ok	ok	
+core/container/xar	ok	ok	
+core/crypto	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/_aes	ok	ok	
+core/crypto/_aes/ct64	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/_aes/hw	unsupported	ok	third_party/odin/core/crypto/_aes/hw/intrinsics_arm.odin(14:25) Error: [unsupported] #simd parameters and results of "c" procedures are not supported by Vili yet
+core/crypto/_bigint	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/_blake2	ok	ok	
+core/crypto/_chacha20	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/_chacha20/ref	ok	ok	
+core/crypto/_chacha20/simd128	unsupported	ok	third_party/odin/core/simd/simd.odin(2385:23) Error: [unsupported] intrinsics.simd_shuffle is not supported by Vili yet
+core/crypto/_chacha20/simd256	ok	ok	
+core/crypto/_edwards25519	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/_edwards25519/tools	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/_fiat	ok	ok	
+core/crypto/_fiat/field_curve25519	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/_fiat/field_curve448	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/_fiat/field_p256r1	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/_fiat/field_p384r1	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/_fiat/field_poly1305	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/_fiat/field_scalar25519	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/_fiat/field_scalarp256r1	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/_fiat/field_scalarp384r1	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/_mldsa	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/_mlkem	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/_sha3	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/_subtle	ok	ok	
+core/crypto/_weierstrass	ok	ok	
+core/crypto/_weierstrass/tools	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/aead	unsupported	ok	third_party/odin/core/simd/simd.odin(2220:12) Error: [unsupported] 'swizzle' is not supported by Vili yet
+core/crypto/aegis	unsupported	ok	third_party/odin/core/crypto/_aes/hw/intrinsics_arm.odin(24:25) Error: [unsupported] #simd parameters and results of "c" procedures are not supported by Vili yet
+core/crypto/aes	unsupported	ok	third_party/odin/core/crypto/_aes/hw/intrinsics_arm.odin(24:25) Error: [unsupported] #simd parameters and results of "c" procedures are not supported by Vili yet
+core/crypto/argon2id	unsupported	ok	third_party/odin/core/mem/mem.odin(105:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/blake2b	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/blake2s	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/cert_store	unsupported	ok	third_party/odin/core/sys/darwin/CoreFoundation/CoreFoundation.odin(91:2) Error: [unsupported] foreign variables are not supported by Vili yet
+core/crypto/chacha20	unsupported	ok	third_party/odin/core/simd/simd.odin(2385:23) Error: [unsupported] intrinsics.simd_shuffle is not supported by Vili yet
+core/crypto/chacha20poly1305	unsupported	ok	third_party/odin/core/simd/simd.odin(2385:23) Error: [unsupported] intrinsics.simd_shuffle is not supported by Vili yet
+core/crypto/deoxysii	unsupported	ok	third_party/odin/core/simd/simd.odin(2220:12) Error: [unsupported] 'swizzle' is not supported by Vili yet
+core/crypto/ecdh	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/ecdsa	unsupported	ok	third_party/odin/core/simd/arm/neon.odin(6097:33) Error: [unsupported] #simd parameters and results of "c" procedures are not supported by Vili yet
+core/crypto/ed25519	unsupported	ok	third_party/odin/core/simd/simd.odin(2385:23) Error: [unsupported] intrinsics.simd_shuffle is not supported by Vili yet
+core/crypto/hash	unsupported	ok	third_party/odin/core/simd/arm/neon.odin(6097:33) Error: [unsupported] #simd parameters and results of "c" procedures are not supported by Vili yet
+core/crypto/hkdf	unsupported	ok	third_party/odin/core/simd/arm/neon.odin(6097:33) Error: [unsupported] #simd parameters and results of "c" procedures are not supported by Vili yet
+core/crypto/hmac	unsupported	ok	third_party/odin/core/simd/arm/neon.odin(6097:33) Error: [unsupported] #simd parameters and results of "c" procedures are not supported by Vili yet
+core/crypto/kmac	unsupported	fails	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/legacy/keccak	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/legacy/md5	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/legacy/sha1	unsupported	ok	third_party/odin/core/simd/arm/neon.odin(6097:33) Error: [unsupported] #simd parameters and results of "c" procedures are not supported by Vili yet
+core/crypto/mldsa	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/mlkem	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/noise	unsupported	ok	third_party/odin/core/crypto/noise/protocol.odin(648:15) Error: [unsupported] '[dynamic; MAX_STEP_MSG_SIZE]byte' is not supported by Vili yet
+core/crypto/pbkdf2	unsupported	ok	third_party/odin/core/simd/arm/neon.odin(6097:33) Error: [unsupported] #simd parameters and results of "c" procedures are not supported by Vili yet
+core/crypto/poly1305	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/ristretto255	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/rsa	unsupported	ok	third_party/odin/core/simd/arm/neon.odin(6097:33) Error: [unsupported] #simd parameters and results of "c" procedures are not supported by Vili yet
+core/crypto/sha2	unsupported	ok	third_party/odin/core/simd/arm/sha.odin(72:34) Error: [unsupported] #simd parameters and results of "c" procedures are not supported by Vili yet
+core/crypto/sha3	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/shake	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/siphash	ok	ok	
+core/crypto/sm3	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/tls	unsupported	ok	third_party/odin/core/crypto/tls/tls_internal.odin(755:17) Error: [unsupported] intrinsics.unlikely is not supported by Vili yet
+core/crypto/tuplehash	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/turboshake	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/x25519	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/x448	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/crypto/x509	unsupported	ok	third_party/odin/core/crypto/x509/ext.odin(37:13) Error: [unsupported] iterating over the values of a type is not supported by Vili yet
+core/debug/pe	unsupported	ok	third_party/odin/core/debug/pe/pe.odin(8:31) Error: [unsupported] enumerations with the endian-specific base type 'u16le' are not supported by Vili yet
+core/debug/trace	unsupported	ok	third_party/odin/core/sync/atomic.odin(330:40) Error: [unsupported] intrinsics.atomic_exchange_explicit is not supported by Vili yet
+core/diff	ok	ok	
+core/dynlib	unsupported	ok	third_party/odin/core/reflect/reflect.odin(748:53) Error: [unsupported] '#soa' types are not supported by Vili yet
+core/encoding/asn1	ok	ok	
+core/encoding/base32	ok	ok	
+core/encoding/base64	unsupported	ok	third_party/odin/core/encoding/base64/base64.odin(470:18) Error: [unsupported] intrinsics.unlikely is not supported by Vili yet
+core/encoding/cbor	unsupported	ok	third_party/odin/core/encoding/cbor/marshal.odin(96:10) Error: [unsupported] 'impl->marshal' is not supported by Vili yet
+core/encoding/csv	unsupported	ok	third_party/odin/core/encoding/csv/writer.odin(131:18) Error: [unsupported] 'auto_cast w.w' is not supported by Vili yet
+core/encoding/endian	ok	ok	
+core/encoding/entity	ok	ok	
+core/encoding/hex	ok	ok	
+core/encoding/hxa	ok	ok	
+core/encoding/ini	ok	ok	
+core/encoding/json	unsupported	ok	third_party/odin/core/encoding/json/unmarshal.odin(1339:77) Error: [unsupported] '#soa' types are not supported by Vili yet
+core/encoding/pem	unsupported	ok	third_party/odin/core/crypto/crypto.odin(84:13) Error: [unsupported] intrinsics.atomic_thread_fence is not supported by Vili yet
+core/encoding/uuid	unsupported	ok	third_party/odin/core/encoding/uuid/generation.odin(22:30) Error: [unsupported] operator '&' on 'u128be' values is not supported by Vili yet
+core/encoding/uuid/legacy	unsupported	ok	third_party/odin/core/simd/arm/neon.odin(6097:33) Error: [unsupported] #simd parameters and results of "c" procedures are not supported by Vili yet
+core/encoding/varint	ok	ok	
+core/encoding/xml	ok	ok	
+core/flags	unsupported	ok	third_party/odin/core/reflect/reflect.odin(748:53) Error: [unsupported] '#soa' types are not supported by Vili yet
+core/fmt	ok	ok	
+core/hash	unsupported	ok	third_party/odin/core/hash/adler32_arm64.odin(123:54) Error: [unsupported] the LLVM intrinsic 'llvm.aarch64.neon.uaddlp.v8i16.v16i8' (foreign procedure 'neon_uaddlp_u8') is not supported by Vili yet
+core/hash/xxhash	unsupported	ok	third_party/odin/core/hash/xxhash/xxhash_3.odin(70:28) Error: [unsupported] #align(64) above 16 is not supported by Vili
+core/image	unsupported	ok	third_party/odin/core/image/common.odin(419:24) Error: [unsupported] enumerations with the endian-specific base type 'u32be' are not supported by Vili yet
+core/image/bmp	unsupported	ok	third_party/odin/core/image/common.odin(419:24) Error: [unsupported] enumerations with the endian-specific base type 'u32be' are not supported by Vili yet
+core/image/bng	unsupported	ok	third_party/odin/core/image/common.odin(419:24) Error: [unsupported] enumerations with the endian-specific base type 'u32be' are not supported by Vili yet
+core/image/jpeg	unsupported	ok	third_party/odin/core/image/common.odin(419:24) Error: [unsupported] enumerations with the endian-specific base type 'u32be' are not supported by Vili yet
+core/image/netpbm	unsupported	ok	third_party/odin/core/image/common.odin(419:24) Error: [unsupported] enumerations with the endian-specific base type 'u32be' are not supported by Vili yet
+core/image/png	unsupported	ok	third_party/odin/core/image/common.odin(419:24) Error: [unsupported] enumerations with the endian-specific base type 'u32be' are not supported by Vili yet
+core/image/qoi	unsupported	ok	third_party/odin/core/image/common.odin(419:24) Error: [unsupported] enumerations with the endian-specific base type 'u32be' are not supported by Vili yet
+core/image/tga	unsupported	ok	third_party/odin/core/image/common.odin(419:24) Error: [unsupported] enumerations with the endian-specific base type 'u32be' are not supported by Vili yet
+core/io	unsupported	ok	third_party/odin/core/io/io.odin(567:20) Error: [unsupported] intrinsics.alloca is not supported by Vili yet
+core/log	unsupported	ok	third_party/odin/core/log/file_console_logger.odin(15:18) Error: [unsupported] '[?]' literals with indexed elements are not supported by Vili
+core/math	unsupported	ok	third_party/odin/core/math/math_basic.odin(16:2) Error: [unsupported] the LLVM intrinsic 'llvm.sin.f16' (foreign procedure '_sin_f16') is not supported by Vili yet
+core/math/big	unsupported	ok	third_party/odin/core/math/big/internal.odin(2076:14) Error: [unsupported] this conversion of 128-bit integers is not supported by Vili yet
+core/math/bits	ok	ok	
+core/math/cmplx	unsupported	ok	third_party/odin/core/math/cmplx/cmplx.odin(30:9) Error: [unsupported] 'conj' is not supported by Vili yet
+core/math/ease	ok	ok	
+core/math/fixed	unsupported	ok	third_party/odin/core/math/fixed/fixed.odin(7:4) Error: [unsupported] multiple constant declarations is not supported by Vili yet
+core/math/linalg	unsupported	ok	third_party/odin/core/math/linalg/general.odin(34:35) Error: [unsupported] intrinsics.type_is_numeric is not supported by Vili yet
+core/math/linalg/glsl	unsupported	ok	third_party/odin/core/math/linalg/glsl/linalg_glsl.odin(25:9) Error: [unsupported] 'matrix[2, 2]f32' is not supported by Vili yet
+core/math/linalg/hlsl	unsupported	ok	third_party/odin/core/math/linalg/hlsl/linalg_hlsl.odin(32:13) Error: [unsupported] 'matrix[1, 1]float' is not supported by Vili yet
+core/math/noise	unsupported	ok	third_party/odin/core/math/noise/internal.odin(484:13) Error: [unsupported] operator '*' on '[2]i64' values is not supported by Vili yet
+core/math/rand	unsupported	ok	third_party/odin/core/math/rand/rand_pcg.odin(30:26) Error: [unsupported] intrinsics.read_cycle_counter is not supported by Vili yet
+core/mem	unsupported	ok	third_party/odin/core/mem/rollback_stack_allocator.odin(26:26) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/mem/tlsf	ok	ok	
+core/mem/virtual	unsupported	ok	third_party/odin/core/sync/atomic.odin(330:40) Error: [unsupported] intrinsics.atomic_exchange_explicit is not supported by Vili yet
+core/nbio	unsupported	ok	third_party/odin/core/nbio/impl_posix_darwin.odin(9:91) Error: [unsupported] results with inferred types is not supported by Vili yet
+core/net	unsupported	ok	third_party/odin/core/net/common.odin(527:27) Error: [unsupported] enumerations with the endian-specific base type 'u16be' are not supported by Vili yet
+core/odin	ok	ok	
+core/odin/ast	unsupported	ok	third_party/odin/core/odin/ast/clone.odin(152:13) Error: [unsupported] 'auto_cast clone(r.type)' is not supported by Vili yet
+core/odin/doc-format	unsupported	ok	third_party/odin/core/odin/doc-format/doc_format.odin(67:18) Error: [unsupported] enumerations with the endian-specific base type 'u32le' are not supported by Vili yet
+core/odin/format	error	fails	third_party/odin/core/odin/format/deprecated.odin(3:1) Error: [invalid-op] Compile time panic: The format package has been deprecated. Please look at https://github.com/DanielGavin/ols
+core/odin/parser	unsupported	fails	third_party/odin/core/reflect/reflect.odin(985:59) Error: [unsupported] '#soa' types are not supported by Vili yet
+core/odin/printer	error	fails	third_party/odin/core/odin/printer/deprecated.odin(3:1) Error: [invalid-op] Compile time panic: The printer package has been deprecated. Please look at https://github.com/DanielGavin/ols
+core/odin/tokenizer	unsupported	ok	third_party/odin/core/odin/tokenizer/token.odin(330:7) Error: [unsupported] enum ranges in 'case' are not supported by Vili
+core/odin/tool-format	unsupported	ok	third_party/odin/core/encoding/json/unmarshal.odin(368:28) Error: [unsupported] this conversion of 128-bit integers is not supported by Vili yet
+core/os	unsupported	ok	third_party/odin/core/sys/posix/unistd.odin(319:2) Error: [unsupported] foreign variables are not supported by Vili yet
+core/path	error	fails	third_party/odin/core/path/path_error.odin(3:1) Error: [invalid-op] Compile time panic: core:path/slashpath - for paths separated by forward slashes, e.g. paths in URLs, this does not deal with OS-specific paths
+core/path/filepath	ok	ok	
+core/path/slashpath	ok	ok	
+core/prof/spall	unsupported	ok	third_party/odin/core/prof/spall/spall.odin(183:24) Error: [unsupported] intrinsics.read_cycle_counter is not supported by Vili yet
+core/reflect	unsupported	ok	third_party/odin/core/reflect/reflect.odin(748:53) Error: [unsupported] '#soa' types are not supported by Vili yet
+core/relative	ok	ok	
+core/rexcode	ok	ok	
+core/rexcode/ir	unsupported	ok	third_party/odin/core/rexcode/ir/module.odin(93:20) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/ir/spirv	unsupported	ok	third_party/odin/core/rexcode/ir/module.odin(93:20) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/ir/spirv/tablegen	ok	ok	
+core/rexcode/ir/wasm	unsupported	ok	third_party/odin/core/rexcode/ir/module.odin(93:20) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa	ok	ok	
+core/rexcode/isa/arm32	unsupported	ok	third_party/odin/core/rexcode/isa/arm32/instructions.odin(27:29) Error: [unsupported] #align(64) above 16 is not supported by Vili
+core/rexcode/isa/arm32/tablegen	unsupported	ok	third_party/odin/core/rexcode/isa/arm32/encoding_types.odin(145:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/arm32/tablegen/generated	unsupported	ok	third_party/odin/core/rexcode/isa/arm32/encoding_types.odin(145:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/arm32/tools	error	fails	third_party/odin/core/rexcode/isa/arm32/tools/gen_mnemonic_builders.odin(482:1) Error: [redeclared] Redeclaration of 'main' in this scope
+core/rexcode/isa/arm64	unsupported	ok	third_party/odin/core/rexcode/isa/arm64/instructions.odin(30:29) Error: [unsupported] #align(64) above 16 is not supported by Vili
+core/rexcode/isa/arm64/tablegen	unsupported	ok	third_party/odin/core/rexcode/isa/arm64/encoding_types.odin(79:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/arm64/tablegen/cpp-compiler	unsupported	fails	third_party/odin/core/rexcode/isa/arm64/encoding_types.odin(79:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/arm64/tablegen/generated	unsupported	ok	third_party/odin/core/rexcode/isa/arm64/encoding_types.odin(79:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/arm64/tools	error	fails	third_party/odin/core/rexcode/isa/arm64/tools/gen_mnemonic_builders.odin(715:1) Error: [redeclared] Redeclaration of 'main' in this scope
+core/rexcode/isa/mips	unsupported	ok	third_party/odin/core/rexcode/isa/mips/instructions.odin(9:22) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/mips/tablegen	unsupported	ok	third_party/odin/core/rexcode/isa/mips/encoding_types.odin(96:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/mips/tablegen/generated	unsupported	ok	third_party/odin/core/rexcode/isa/mips/encoding_types.odin(96:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/mips/tools	error	fails	third_party/odin/core/rexcode/isa/mips/tools/gen_mnemonic_builders.odin(64:1) Error: [redeclared] Redeclaration of 'main' in this scope
+core/rexcode/isa/mos6502	unsupported	ok	third_party/odin/core/rexcode/isa/mos6502/instructions.odin(12:22) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/mos6502/tablegen	unsupported	ok	third_party/odin/core/rexcode/isa/mos6502/encoding_types.odin(46:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/mos6502/tablegen/generated	unsupported	ok	third_party/odin/core/rexcode/isa/mos6502/encoding_types.odin(46:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/mos6502/tools	error	fails	third_party/odin/core/rexcode/isa/mos6502/tools/gen_mnemonic_builders.odin(128:1) Error: [redeclared] Redeclaration of 'main' in this scope
+core/rexcode/isa/mos65816	unsupported	ok	third_party/odin/core/rexcode/isa/mos65816/operands.odin(59:11) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/mos65816/tablegen	unsupported	ok	third_party/odin/core/rexcode/isa/mos65816/encoding_types.odin(41:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/mos65816/tablegen/generated	unsupported	ok	third_party/odin/core/rexcode/isa/mos65816/encoding_types.odin(41:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/mos65816/tools	error	fails	third_party/odin/core/rexcode/isa/mos65816/tools/gen_mnemonic_builders.odin(185:1) Error: [redeclared] Redeclaration of 'main' in this scope
+core/rexcode/isa/ppc	unsupported	ok	third_party/odin/core/rexcode/isa/ppc/instructions.odin(14:22) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/ppc/tablegen	unsupported	ok	third_party/odin/core/rexcode/isa/ppc/encoding_types.odin(117:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/ppc/tablegen/generated	unsupported	ok	third_party/odin/core/rexcode/isa/ppc/encoding_types.odin(117:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/ppc/tools	error	fails	third_party/odin/core/rexcode/isa/ppc/tools/gen_mnemonic_builders.odin(42:1) Error: [redeclared] Redeclaration of 'main' in this scope
+core/rexcode/isa/ppc_vle	unsupported	ok	third_party/odin/core/rexcode/isa/ppc_vle/instructions.odin(12:22) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/ppc_vle/tablegen	unsupported	ok	third_party/odin/core/rexcode/isa/ppc_vle/encoding_types.odin(38:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/ppc_vle/tablegen/generated	unsupported	ok	third_party/odin/core/rexcode/isa/ppc_vle/encoding_types.odin(38:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/ppc_vle/tools	error	fails	third_party/odin/core/rexcode/isa/ppc_vle/tools/gen_mnemonic_builders.odin(60:1) Error: [redeclared] Redeclaration of 'main' in this scope
+core/rexcode/isa/riscv	unsupported	ok	third_party/odin/core/rexcode/isa/riscv/instructions.odin(13:22) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/riscv/tablegen	unsupported	ok	third_party/odin/core/rexcode/isa/riscv/encoding_types.odin(61:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/riscv/tablegen/cpp-compiler	unsupported	fails	third_party/odin/core/rexcode/isa/riscv/encoding_types.odin(61:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/riscv/tablegen/generated	unsupported	ok	third_party/odin/core/rexcode/isa/riscv/encoding_types.odin(61:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/riscv/tools	error	fails	third_party/odin/core/rexcode/isa/riscv/tools/gen_mnemonic_builders.odin(365:1) Error: [redeclared] Redeclaration of 'main' in this scope
+core/rexcode/isa/rsp	unsupported	ok	third_party/odin/core/rexcode/isa/rsp/instructions.odin(9:22) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/rsp/tablegen	unsupported	ok	third_party/odin/core/rexcode/isa/rsp/encoding_types.odin(58:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/rsp/tablegen/generated	unsupported	ok	third_party/odin/core/rexcode/isa/rsp/encoding_types.odin(58:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/rsp/tools	error	fails	third_party/odin/core/rexcode/isa/rsp/tools/gen_mnemonic_builders.odin(72:1) Error: [redeclared] Redeclaration of 'main' in this scope
+core/rexcode/isa/x86	unsupported	ok	third_party/odin/core/rexcode/isa/x86/encoding_types.odin(290:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/x86/tablegen	unsupported	fails	third_party/odin/core/rexcode/isa/x86/encoding_types.odin(290:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/x86/tablegen/cpp-compiler	unsupported	fails	third_party/odin/core/rexcode/isa/x86/encoding_types.odin(290:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/x86/tablegen/generated	unsupported	fails	third_party/odin/core/rexcode/isa/x86/encoding_types.odin(290:19) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/rexcode/isa/x86/tools	error	fails	third_party/odin/core/rexcode/isa/x86/tools/gen_mnemonic_builders.odin(50:1) Error: [redeclared] Redeclaration of 'main' in this scope
+core/simd	unsupported	ok	third_party/odin/core/simd/simd.odin(651:30) Error: [unsupported] intrinsics.simd_saturating_add is not supported by Vili yet
+core/simd/arm	unsupported	ok	third_party/odin/core/simd/arm/aes.odin(8:28) Error: [unsupported] #simd parameters and results of "c" procedures are not supported by Vili yet
+core/simd/x86	ok	ok	
+core/slice	ok	ok	
+core/slice/heap	ok	ok	
+core/sort	unsupported	ok	third_party/odin/core/sort/sort.odin(55:22) Error: [unsupported] 'it->len' is not supported by Vili yet
+core/strconv	unsupported	ok	third_party/odin/core/strconv/strconv.odin(1268:10) Error: [unsupported] 'complex' is not supported by Vili yet
+core/strconv/decimal	ok	ok	
+core/strings	ok	ok	
+core/sync	unsupported	ok	third_party/odin/core/sync/atomic.odin(10:25) Error: [unsupported] intrinsics.cpu_relax is not supported by Vili yet
+core/sync/chan	unsupported	ok	third_party/odin/core/sync/atomic.odin(126:36) Error: [unsupported] intrinsics.atomic_load_explicit is not supported by Vili yet
+core/sys/android	ok	ok	
+core/sys/android/native_app_glue	ok	ok	
+core/sys/darwin	unsupported	ok	third_party/odin/core/sys/darwin/mach_darwin.odin(79:21) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/sys/darwin/CoreFoundation	unsupported	ok	third_party/odin/core/sys/darwin/CoreFoundation/CoreFoundation.odin(10:30) Error: [unsupported] intrinsics.objc_object is not supported by Vili yet
+core/sys/darwin/CoreGraphics	unsupported	ok	third_party/odin/core/sys/darwin/CoreGraphics/CoreGraphics.odin(13:30) Error: [unsupported] intrinsics.objc_object is not supported by Vili yet
+core/sys/darwin/CoreText	unsupported	ok	third_party/odin/core/sys/darwin/CoreText/CTAdaptiveImageProviding.odin(8:3) Error: [unsupported] attribute 'objc_class' is not supported by Vili yet
+core/sys/darwin/DiskArbitration	ok	ok	
+core/sys/darwin/FSEvents	ok	ok	
+core/sys/darwin/Foundation	unsupported	ok	third_party/odin/core/sys/darwin/Foundation/Foundation.odin(14:30) Error: [unsupported] intrinsics.objc_object is not supported by Vili yet
+core/sys/darwin/IOKit	unsupported	ok	third_party/odin/core/sys/darwin/IOKit/IOKit.odin(10:30) Error: [unsupported] intrinsics.objc_object is not supported by Vili yet
+core/sys/darwin/ObjectiveC	unsupported	ok	third_party/odin/core/sys/darwin/ObjectiveC/objc.odin(11:22) Error: [unsupported] intrinsics.objc_object is not supported by Vili yet
+core/sys/darwin/Security	unsupported	ok	third_party/odin/core/sys/darwin/Security/Security.odin(14:30) Error: [unsupported] intrinsics.objc_object is not supported by Vili yet
+core/sys/freebsd	unsupported	fails	third_party/odin/core/sys/freebsd/syscalls.odin(50:27) Error: [unsupported] intrinsics.syscall_bsd is not supported by Vili yet
+core/sys/info	unsupported	ok	third_party/odin/core/sys/info/platform_darwin.odin(13:19) Error: [unsupported] attribute 'objc_class' is not supported by Vili yet
+core/sys/kqueue	ok	ok	
+core/sys/linux	unsupported	ok	third_party/odin/core/sys/linux/bits.odin(2276:13) Error: [unsupported] 'auto_cast Open_Flags_Bits.CLOEXEC' is not supported by Vili yet
+core/sys/linux/uring	unsupported	fails	third_party/odin/core/sys/linux/types.odin(1557:35) Error: [unsupported] struct directive #min_field_align is not supported by Vili yet
+core/sys/llvm	unsupported	ok	third_party/odin/core/sys/llvm/bit_manipulation.odin(8:2) Error: [unsupported] the LLVM intrinsic 'llvm.bitreverse.i8' (foreign procedure 'bit_reverse_u8') is not supported by Vili yet
+core/sys/orca	unsupported	ok	third_party/odin/core/sys/orca/orca.odin(1502:25) Error: [unsupported] 'using' fields of a type other than a struct are not supported by Vili yet
+core/sys/posix	unsupported	ok	third_party/odin/core/sys/posix/netinet_in.odin(15:2) Error: [unsupported] foreign variables are not supported by Vili yet
+core/sys/unix	ok	ok	
+core/sys/valgrind	ok	ok	
+core/sys/wasm/js	ok	ok	
+core/sys/wasm/wasi	ok	ok	
+core/sys/windows	unsupported	ok	third_party/odin/core/sys/windows/types.odin(5369:21) Error: [unsupported] 'bit_field' types are not supported by Vili yet
+core/terminal	unsupported	ok	third_party/odin/core/sys/darwin/xnu_system_call_wrappers.odin(284:32) Error: [unsupported] intrinsics.syscall is not supported by Vili yet
+core/terminal/ansi	ok	ok	
+core/testing	unsupported	ok	third_party/odin/core/testing/runner.odin(760:45) Error: [unsupported] intrinsics.read_cycle_counter is not supported by Vili yet
+core/text/edit	ok	ok	
+core/text/i18n	ok	ok	
+core/text/match	ok	ok	
+core/text/regex	ok	ok	
+core/text/regex/common	ok	ok	
+core/text/regex/compiler	ok	ok	
+core/text/regex/optimizer	ok	ok	
+core/text/regex/parser	ok	ok	
+core/text/regex/tokenizer	ok	ok	
+core/text/regex/virtual_machine	ok	ok	
+core/text/scanner	unsupported	ok	third_party/odin/core/text/scanner/scanner.odin(74:57) Error: [unsupported] a bit_set backed of 128-bit integers is not supported by Vili yet
+core/text/table	unsupported	ok	third_party/odin/core/sync/atomic.odin(108:37) Error: [unsupported] intrinsics.atomic_store_explicit is not supported by Vili yet
+core/thread	unsupported	ok	third_party/odin/core/thread/thread.odin(340:14) Error: [unsupported] intrinsics.atomic_or is not supported by Vili yet
+core/time	unsupported	ok	third_party/odin/core/time/perf.odin(152:27) Error: [unsupported] intrinsics.read_cycle_counter is not supported by Vili yet
+core/time/datetime	ok	ok	
+core/time/timezone	ok	ok	
+core/unicode	ok	ok	
+core/unicode/tools	ok	ok	
+core/unicode/tools/ucd	unsupported	ok	third_party/odin/core/log/file_console_logger.odin(15:18) Error: [unsupported] '[?]' literals with indexed elements are not supported by Vili
+core/unicode/utf16	ok	ok	
+core/unicode/utf8	ok	ok	
+core/unicode/utf8/utf8string	ok	ok	

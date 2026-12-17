@@ -139,6 +139,9 @@ impl<'a> Checker<'a> {
         if !found {
             return err(at(e.span), Category::InvalidOp, format!("'{name}' is not within a loop or labelled statement"));
         }
+        if !is_continue {
+            self.or_breaks.push(e.span.lo);
+        }
         Ok(Self::or_result(lhs))
     }
 }

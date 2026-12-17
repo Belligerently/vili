@@ -20,7 +20,7 @@ impl<'a> Lower<'a> {
             let p = match self.place(e) {
                 Place::Var(var) => Some(self.var_addr(var)),
                 Place::Mem(p) => Some(p),
-                Place::Discard | Place::Map { .. } => None,
+                Place::Discard | Place::Map { .. } | Place::Swizzle { .. } => None,
             };
             if let Some(p) = p {
                 return self.make_any(p, from);
@@ -32,6 +32,13 @@ impl<'a> Lower<'a> {
 
     /// A value of type `from` converted to `any`, through a temporary copy.
     pub(super) fn box_value(&mut self, v: V, from: TypeId) -> V {
+        // In a global's initializer the boxed value lives as long as the program (M5.5).
+        if let Some(st) = self.global_literal(from) {
+            let p = self.b.ins(InstKind::StaticAddr(st), Ty::Ptr);
+            self.store_mem(p, from, v);
+            let p = self.b.ins(InstKind::StaticAddr(st), Ty::Ptr);
+            return self.make_any(p, from);
+        }
         let s = self.temp(from);
         let p = self.slot_addr(s);
         self.store_mem(p, from, v);
@@ -71,9 +78,14 @@ pub(super) fn alloc_records(ck: &Checked, tt: &mut TypeTable, m: &mut oir::Modul
         m.statics.push(oir::Static { name, size: init.len().max(1) as u32, align: 8, init, relocs, thread_local: false });
         StaticId(m.statics.len() as u32 - 1)
     };
+    let mut by_index = Vec::with_capacity(r.entries.len());
     for (i, &(en, _)) in r.entries.iter().enumerate() {
         let s = new(m, format!("vili.type_info.{i}"), Vec::new(), Vec::new());
         helpers.ti_records.insert(en, s);
+        by_index.push(s);
+    }
+    for &(en, i) in &r.aliases {
+        helpers.ti_records.insert(en, by_index[i]);
     }
     let ti_size = tt.size_of(r.rec["Type_Info"]).expect("checked layout");
     let invalid = new(m, "vili.type_info.invalid".into(), vec![0; ti_size as usize], Vec::new());

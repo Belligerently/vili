@@ -81,6 +81,22 @@ impl<'a> Lower<'a> {
         self.native_to_endian(t, V::S(r))
     }
 
+    /// `a << b` / `a >> b` where the operand type `t` or the amount type `rt` is
+    /// endian-specific: shifted in the native types, the result back in `t`'s order (M5.5).
+    pub(super) fn endian_shift(&mut self, op: BinaryOp, t: TypeId, rt: TypeId, a: V, b: V) -> V {
+        let (n, rn) = (t.native(), rt.native());
+        let (a, b) = (self.endian_to_native(t, a), self.endian_to_native(rt, b));
+        let r = if is_wide(n) {
+            self.wide_arith(op, n, rn, a, b)
+        } else if is_wide(rn) {
+            let k = self.shift_amount(rn, b);
+            V::S(self.arith_any(op, n, TypeId::int(IntTy::Uint), Self::scalar(a), k))
+        } else {
+            V::S(self.arith_any(op, n, rn, Self::scalar(a), Self::scalar(b)))
+        };
+        self.native_to_endian(t, r)
+    }
+
     pub(super) fn endian_to_native(&mut self, t: TypeId, v: V) -> V {
         match t.core() {
             Core::EndianInt(_, Endian::Little) | Core::EndianFloat(_, Endian::Little) => v,

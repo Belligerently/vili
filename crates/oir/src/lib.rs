@@ -381,7 +381,7 @@ pub enum InstKind {
         off: i32,
         val: ValueId,
     },
-    /// Copy `size` bytes from `src` to `dst` (identical or disjoint ranges).
+    /// Copy `size` bytes from `src` to `dst`, as `memmove`: the ranges may overlap (M5.5).
     MemCopy {
         dst: ValueId,
         src: ValueId,

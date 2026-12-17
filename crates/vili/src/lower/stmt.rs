@@ -196,7 +196,15 @@ impl<'a> Lower<'a> {
                     }
                     let t = if self.is_discard(l) { self.ty(r) } else { self.ty(l) };
                     let v = self.val_as(r, t);
-                    let p = self.place(l);
+                    // The value is held across a target that creates blocks (OIR values are
+                    // block-local; M5.5: bounds-checked indices branch).
+                    let (p, v) = if self.has_cf(l) {
+                        let k = self.keep(&[(v, t)])[0];
+                        let p = self.place(l);
+                        (p, self.restore(k))
+                    } else {
+                        (self.place(l), v)
+                    };
                     self.store_place(p, t, v);
                     return;
                 }
@@ -210,9 +218,10 @@ impl<'a> Lower<'a> {
                     let kept = self.keep(&vs);
                     for ((l, (_, t)), k) in lhs.into_iter().zip(vs).zip(kept) {
                         let lt = self.ty(l);
+                        // The target first: it may create blocks (M5.5: checked indices).
+                        let p = self.place(l);
                         let v = self.restore(k);
                         let v = self.coerce(v, t, lt);
-                        let p = self.place(l);
                         self.store_place(p, lt, v);
                     }
                     return;
@@ -220,16 +229,22 @@ impl<'a> Lower<'a> {
                 let tys: Vec<TypeId> = lhs.iter().zip(&refs).map(|(l, r)| if self.is_discard(l) { self.ty(r) } else { self.ty(l) }).collect();
                 let vals = self.vals_list(&refs, Some(&tys));
                 if lhs.len() == 1 {
-                    let p = self.place(lhs[0]);
-                    self.store_place(p, tys[0], vals[0]);
+                    let (p, v) = if self.has_cf(lhs[0]) {
+                        let k = self.keep(&[(vals[0], tys[0])])[0];
+                        let p = self.place(lhs[0]);
+                        (p, self.restore(k))
+                    } else {
+                        (self.place(lhs[0]), vals[0])
+                    };
+                    self.store_place(p, tys[0], v);
                     return;
                 }
                 // Parallel assignment: every value is read before any store.
                 let pairs: Vec<(V, TypeId)> = vals.into_iter().zip(tys.iter().copied()).collect();
                 let kept = self.keep(&pairs);
                 for ((l, k), &t) in lhs.into_iter().zip(kept).zip(&tys) {
-                    let v = self.restore(k);
                     let p = self.place(l);
+                    let v = self.restore(k);
                     self.store_place(p, t, v);
                 }
             }
@@ -253,11 +268,11 @@ impl<'a> Lower<'a> {
                 self.b.ins_void(InstKind::LocalSet(res, rv));
                 self.jump(done);
                 self.b.switch_to(done);
-                let v = self.local_get(res, ty);
                 if self.writes_context(target) {
                     self.context_for_write();
                 }
                 let p = self.place(target);
+                let v = self.local_get(res, ty);
                 self.store_place(p, t, V::S(v));
             }
             StmtKind::Assign { lhs, op: Some(op), rhs, .. } => {
@@ -283,6 +298,8 @@ impl<'a> Lower<'a> {
                 let a = self.load_place(p, t);
                 let v = if t.is_endian() && !matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
                     self.endian_arith(op, t, a, b)
+                } else if matches!(op, BinaryOp::Shl | BinaryOp::Shr) && (t.is_endian() || rt.is_endian()) {
+                    self.endian_shift(op, t, rt, a, b)
                 } else if is_wide(t) {
                     self.wide_arith(op, t, rt, a, b)
                 } else if is_wide(rt) {
@@ -342,7 +359,7 @@ impl<'a> Lower<'a> {
                 self.b.switch_to(done);
                 self.close_scope();
             }
-            StmtKind::ForRange { label, var, lo, hi, inclusive, body } => self.range_loop(label, var, self.ex(lo), self.ex(hi), inclusive, body),
+            StmtKind::ForRange { label, var, index, lo, hi, inclusive, body } => self.range_loop(label, var, index, self.ex(lo), self.ex(hi), inclusive, body),
             StmtKind::ForIn { label, vals, by_ref, second_ref, x, body, .. } => self.for_in(label, self.ls(vals), (by_ref, second_ref), self.ex(x), body),
             StmtKind::Switch { label, init, tag, clauses, .. } => {
                 self.defers.push(Vec::new());
@@ -444,7 +461,8 @@ impl<'a> Lower<'a> {
     }
 
     /// Mirrors the official `lb_build_range_interval`.
-    pub(super) fn range_loop(&mut self, label: Option<Name>, var: Option<Name>, lo: &'a Expr, hi: &'a Expr, inclusive: bool, body: Block) {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn range_loop(&mut self, label: Option<Name>, var: Option<Name>, index: Option<Name>, lo: &'a Expr, hi: &'a Expr, inclusive: bool, body: Block) {
         let t = self.ty(lo);
         let mt = self.mt(t);
         let ty = self.sty(t);
@@ -452,6 +470,14 @@ impl<'a> Lower<'a> {
         let value = self.b.new_local(ty);
         let upper = self.b.new_local(ty);
         self.b.ins_void(InstKind::LocalSet(value, lov));
+        // The iteration count of `for v, i in lo..<hi` (M5.5; upstream
+        // `lb_build_range_interval`).
+        let count = index.map(|_| {
+            let c = self.b.new_local(Ty::I64);
+            let zero = self.iconst(Ty::I64, 0);
+            self.b.ins_void(InstKind::LocalSet(c, zero));
+            c
+        });
         let head = self.b.new_block();
         let body_b = self.b.new_block();
         let check = self.b.new_block();
@@ -478,6 +504,12 @@ impl<'a> Lower<'a> {
             let cur = self.local_get(value, ty);
             self.store_place(Place::Var(var), vt, V::S(cur));
         }
+        if let (Some(i), Some(c)) = (index, count)
+            && let Some((var, vt)) = self.sym_var(&i)
+        {
+            let cur = self.local_get(c, Ty::I64);
+            self.store_place(Place::Var(var), vt, V::S(cur));
+        }
         let cont = if inclusive { check } else { post };
         let depth = self.defers.len();
         self.targets.push(Target { label: label.map(|l| l.sym), brk: done, cont: Some(cont), unlabeled: true, defer_depth: depth });
@@ -500,6 +532,12 @@ impl<'a> Lower<'a> {
         let one = self.iconst(ty, 1);
         let next = self.b.ins(InstKind::Bin { op: BinOp::Add, ty, a: cur, b: one }, ty);
         self.b.ins_void(InstKind::LocalSet(value, next));
+        if let Some(c) = count {
+            let cur = self.local_get(c, Ty::I64);
+            let one = self.iconst(Ty::I64, 1);
+            let next = self.b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: cur, b: one }, Ty::I64);
+            self.b.ins_void(InstKind::LocalSet(c, next));
+        }
         self.b.terminate(Term::Jump(head));
         self.b.switch_to(done);
     }
@@ -510,8 +548,21 @@ impl<'a> Lower<'a> {
     /// ASCII bytes inline, other runes through `runtime.string_decode_rune`; `i` is the
     /// byte offset of the rune.
     pub(super) fn for_in_string(&mut self, label: Option<Name>, names: &'a [Name], x: &'a Expr, body: Block) {
-        let sv = self.val_as(x, TypeId::STRING);
-        let sp = self.mem_of(sv, TypeId::STRING);
+        // A string, `string16` (UTF-16 code units, M5.5) or a pointer to either, read once.
+        let xt = self.ty(x);
+        let (via_ptr, st) = match self.base_kind(xt) {
+            Some(TypeKind::Pointer(inner)) => (true, inner),
+            _ => (false, xt),
+        };
+        let wide = st.core() == Core::String16;
+        let st = if wide { st } else { TypeId::STRING };
+        let unit: i32 = if wide { 2 } else { 1 };
+        let sp = if via_ptr {
+            Self::scalar(self.val(x))
+        } else {
+            let sv = self.val_as(x, st);
+            self.mem_of(sv, st)
+        };
         let data = self.load(Ty::Ptr, sp, 0);
         let count = self.load(Ty::I64, sp, 8);
         let (data_l, count_l) = (self.local_of(data), self.local_of(count));
@@ -540,15 +591,25 @@ impl<'a> Lower<'a> {
         self.b.switch_to(body_b);
         let off = self.local_get(off_l, Ty::I64);
         let d = self.local_get(data_l, Ty::Ptr);
-        let p = self.b.ins(InstKind::PtrAdd { ptr: d, idx: Some(off), scale: 1, off: if reverse { -1 } else { 0 } }, Ty::Ptr);
-        let byte = self.load(Ty::I8, p, 0);
+        let p = self.b.ins(InstKind::PtrAdd { ptr: d, idx: Some(off), scale: unit as u32, off: if reverse { -unit } else { 0 } }, Ty::Ptr);
+        let uty = if wide { Ty::I16 } else { Ty::I8 };
+        let byte = self.load(uty, p, 0);
         let byte_l = self.local_of(byte);
-        let lim = self.iconst(Ty::I8, 0x80);
-        let is_ascii = self.b.ins(InstKind::Icmp { cc: IntCC::Ult, ty: Ty::I8, a: byte, b: lim }, Ty::I8);
+        // One unit is a whole rune: an ASCII byte, or a UTF-16 unit that is not a surrogate
+        // (`unit - 0xD800 >= 0x800` in 16 bits, upstream `lb_build_range_string16`).
+        let is_ascii = if wide {
+            let base = self.iconst(Ty::I16, 0xD800);
+            let so = self.b.ins(InstKind::Bin { op: BinOp::Sub, ty: Ty::I16, a: byte, b: base }, Ty::I16);
+            let lim = self.iconst(Ty::I16, 0x800);
+            self.b.ins(InstKind::Icmp { cc: IntCC::Uge, ty: Ty::I16, a: so, b: lim }, Ty::I8)
+        } else {
+            let lim = self.iconst(Ty::I8, 0x80);
+            self.b.ins(InstKind::Icmp { cc: IntCC::Ult, ty: Ty::I8, a: byte, b: lim }, Ty::I8)
+        };
         self.b.terminate(Term::Br { cond: is_ascii, then_: ascii, else_: decode });
         self.b.switch_to(ascii);
-        let byte = self.local_get(byte_l, Ty::I8);
-        let r = self.b.ins(InstKind::Cast { op: CastOp::Zext, from: Ty::I8, to: Ty::I32, a: byte }, Ty::I32);
+        let byte = self.local_get(byte_l, uty);
+        let r = self.b.ins(InstKind::Cast { op: CastOp::Zext, from: uty, to: Ty::I32, a: byte }, Ty::I32);
         self.b.ins_void(InstKind::LocalSet(rune_l, r));
         let one = self.iconst(Ty::I64, 1);
         self.b.ins_void(InstKind::LocalSet(width_l, one));
@@ -559,14 +620,19 @@ impl<'a> Lower<'a> {
         let s = if reverse {
             self.make_string(d, off)
         } else {
-            let p = self.b.ins(InstKind::PtrAdd { ptr: d, idx: Some(off), scale: 1, off: 0 }, Ty::Ptr);
+            let p = self.b.ins(InstKind::PtrAdd { ptr: d, idx: Some(off), scale: unit as u32, off: 0 }, Ty::Ptr);
             let n = self.local_get(count_l, Ty::I64);
             let rest = self.b.ins(InstKind::Bin { op: BinOp::Sub, ty: Ty::I64, a: n, b: off }, Ty::I64);
             self.make_string(p, rest)
         };
-        let decode = if reverse { "string_decode_last_rune" } else { "string_decode_rune" };
+        let decode = match (wide, reverse) {
+            (false, false) => "string_decode_rune",
+            (false, true) => "string_decode_last_rune",
+            (true, false) => "string16_decode_rune",
+            (true, true) => "string16_decode_last_rune",
+        };
         let pid = *self.ck.runtime_procs.get(decode).expect("checked: runtime string decoder");
-        let res = self.call_with(CallKind::Direct(pid), vec![s], vec![TypeId::STRING]);
+        let res = self.call_with(CallKind::Direct(pid), vec![s], vec![st]);
         let r = Self::scalar(res[0].0);
         self.b.ins_void(InstKind::LocalSet(rune_l, r));
         let w = Self::scalar(res[1].0);
@@ -719,7 +785,11 @@ impl<'a> Lower<'a> {
         if xt.core() == Core::BitSet {
             return self.for_in_bit_set(label, names, x, body);
         }
-        if matches!(xt.core(), Core::String | Core::UntypedString) {
+        let str_t = match self.base_kind(xt) {
+            Some(TypeKind::Pointer(inner)) => inner,
+            _ => xt,
+        };
+        if matches!(str_t.core(), Core::String | Core::UntypedString | Core::String16) {
             return self.for_in_string(label, names, x, body);
         }
         let mt = match self.base_kind(xt) {
@@ -734,8 +804,14 @@ impl<'a> Lower<'a> {
             Some(TypeKind::Pointer(inner)) => (inner, true),
             _ => (xt, false),
         };
+        // An enumerated array's index variable is its enum: `min + i` (M5.5).
+        let mut enum_index = None;
         let (elem, len_const, dynamic) = match self.base_kind(xt) {
             Some(TypeKind::Array { elem, len }) => (elem, Some(len), false),
+            Some(TypeKind::EnumArray { elem, index, min, len, .. }) => {
+                enum_index = Some((index, min));
+                (elem, Some(len), false)
+            }
             Some(TypeKind::Slice(elem)) => (elem, None, false),
             Some(TypeKind::DynArray(elem)) => (elem, None, true),
             _ => unreachable!("checked for-in operand"),
@@ -743,11 +819,11 @@ impl<'a> Lower<'a> {
         let esize = self.size(elem);
         let xp = if via_ptr {
             self.expr(x)
-        } else if dynamic {
+        } else if dynamic && !self.ck.dyn_array_values.contains(&self.ck.key(x.id.0)) {
             match self.place(x) {
                 Place::Mem(p) => p,
                 Place::Var(var) => self.var_addr(var),
-                Place::Discard | Place::Map { .. } => unreachable!("checked: addressable"),
+                Place::Discard | Place::Map { .. } | Place::Swizzle { .. } => unreachable!("checked: addressable"),
             }
         } else {
             let xv = self.val(x);
@@ -822,7 +898,16 @@ impl<'a> Lower<'a> {
             && let Some((var, _)) = self.sym_var(n1)
         {
             let i = self.local_get(idx, Ty::I64);
-            self.store_place(Place::Var(var), TypeId::int(IntTy::Int), V::S(i));
+            match enum_index {
+                Some((et, min)) => {
+                    let m = self.iconst(Ty::I64, min as i64 as u64);
+                    let v = self.b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: i, b: m }, Ty::I64);
+                    let ety = self.sty(et);
+                    let v = self.resize_int(v, Ty::I64, ety);
+                    self.store_place(Place::Var(var), et, V::S(v));
+                }
+                None => self.store_place(Place::Var(var), TypeId::int(IntTy::Int), V::S(i)),
+            }
         }
         let depth = self.defers.len();
         self.targets.push(Target { label: label.map(|l| l.sym), brk: done, cont: Some(post), unlabeled: true, defer_depth: depth });

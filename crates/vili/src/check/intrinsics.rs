@@ -13,6 +13,9 @@ pub enum Intr {
     MemCopy,
     MemCopyNonOverlapping,
     MemZero,
+    MemZeroVolatile,
+    PtrOffset,
+    PtrSub,
     UnalignedLoad,
     UnalignedStore,
     VolatileLoad,
@@ -60,6 +63,7 @@ pub enum Intr {
     TypeIsEndianBig,
     TypeIsAny,
     TypeIsBitSet,
+    AtomicTypeIsLockFree,
     TypeIsCstring,
     TypeIsCstring16,
     TypeIsString16,
@@ -128,6 +132,9 @@ const TABLE: &[(&str, Intr)] = &[
     ("mem_copy", Intr::MemCopy),
     ("mem_copy_non_overlapping", Intr::MemCopyNonOverlapping),
     ("mem_zero", Intr::MemZero),
+    ("mem_zero_volatile", Intr::MemZeroVolatile),
+    ("ptr_offset", Intr::PtrOffset),
+    ("ptr_sub", Intr::PtrSub),
     ("unaligned_load", Intr::UnalignedLoad),
     ("unaligned_store", Intr::UnalignedStore),
     ("volatile_load", Intr::VolatileLoad),
@@ -169,6 +176,7 @@ const TABLE: &[(&str, Intr)] = &[
     ("type_is_endian_big", Intr::TypeIsEndianBig),
     ("type_is_any", Intr::TypeIsAny),
     ("type_is_bit_set", Intr::TypeIsBitSet),
+    ("atomic_type_is_lock_free", Intr::AtomicTypeIsLockFree),
     ("type_is_cstring", Intr::TypeIsCstring),
     ("type_is_cstring16", Intr::TypeIsCstring16),
     ("type_is_string16", Intr::TypeIsString16),
@@ -253,12 +261,27 @@ impl<'a> Checker<'a> {
     /// The symbol of `intrinsics.name` (created on first use).
     pub(super) fn intrinsic_sym(&mut self, name: &Name) -> PResult<SymId> {
         let n = self.nm(name);
-        let Some(i) = lookup(n) else {
-            return err(at(name.span), Category::Unsupported, format!("intrinsics.{n} is not supported by Vili yet"));
-        };
         if let Some(&s) = self.intrinsic_syms.get(&name.sym) {
             return Ok(s);
         }
+        // The enum types the compiler declares in `base:intrinsics` (upstream
+        // `add_global_enum_type`, backed by `int`; M5.5: `core:sync`'s
+        // `Atomic_Memory_Order :: intrinsics.Atomic_Memory_Order`).
+        let values: Option<&[(&str, i128)]> = match n {
+            "Atomic_Memory_Order" => Some(&[("Relaxed", 0), ("Consume", 1), ("Acquire", 2), ("Release", 3), ("Acq_Rel", 4), ("Seq_Cst", 5)]),
+            "Futex_Operation" => Some(&[("Wait", 0), ("Wake", 1)]),
+            _ => None,
+        };
+        if let Some(values) = values {
+            let n = n.to_string();
+            let t = self.global_enum(&n, values, TypeId::int(IntTy::Int));
+            let s = self.add_sym(Some(name.sym), name.span, SymKind::TypeName(t));
+            self.intrinsic_syms.insert(name.sym, s);
+            return Ok(s);
+        }
+        let Some(i) = lookup(n) else {
+            return err(at(name.span), Category::Unsupported, format!("intrinsics.{n} is not supported by Vili yet"));
+        };
         let s = self.add_sym(Some(name.sym), name.span, SymKind::Builtin(Builtin::Intr(i)));
         self.intrinsic_syms.insert(name.sym, s);
         Ok(s)
@@ -289,6 +312,9 @@ impl<'a> Checker<'a> {
             | Intr::OverflowMul
             | Intr::Expect
             | Intr::MemZero
+            | Intr::MemZeroVolatile
+            | Intr::PtrOffset
+            | Intr::PtrSub
             | Intr::TypeIsSupersetOf => 2,
             _ => 1,
         };
@@ -304,7 +330,50 @@ impl<'a> Checker<'a> {
                 Ok(none)
             }
             Intr::Trap | Intr::DebugTrap => Ok(none),
-            Intr::MemCopy | Intr::MemCopyNonOverlapping | Intr::MemZero => {
+            // Upstream `ptr_offset(ptr, n)`: the pointer `n` elements on; `ptr_sub(a, b)`:
+            // the distance in elements (M5.5: `core:mem`).
+            Intr::PtrOffset | Intr::PtrSub => {
+                let mut tys = Vec::new();
+                for k in 0..2 {
+                    let a = arg(self, k);
+                    let o = self.expr(a, None)?;
+                    self.expect_value(a, &o)?;
+                    if k == 1 && i == Intr::PtrOffset {
+                        if !o.ty.is_integer() {
+                            return err(
+                                at(a.span),
+                                Category::TypeMismatch,
+                                format!("Expected an integer value for the offset parameter for '{name}', got {}", self.tname(o.ty)),
+                            );
+                        }
+                        if o.ty.is_untyped() {
+                            self.convert(a, &o, int, "intrinsic argument")?;
+                        }
+                        continue;
+                    }
+                    if !matches!(self.base_kind(o.ty), Some(TypeKind::Pointer(_) | TypeKind::MultiPointer(_))) {
+                        let what = if o.ty.core() == Core::Rawptr { "a dereferenceable pointer value" } else { "a pointer value" };
+                        return err(at(a.span), Category::TypeMismatch, format!("Expected {what} for '{name}', got {}", self.tname(o.ty)));
+                    }
+                    tys.push(o.ty);
+                }
+                if i == Intr::PtrOffset {
+                    return Ok(Operand::value(tys[0], None));
+                }
+                let elem = |s: &Self, t: TypeId| match s.base_kind(t) {
+                    Some(TypeKind::Pointer(x) | TypeKind::MultiPointer(x)) => x,
+                    _ => TypeId::INVALID,
+                };
+                if elem(self, tys[0]) != elem(self, tys[1]) {
+                    return err(
+                        at(callee.span),
+                        Category::TypeMismatch,
+                        format!("'{name}' requires pointers of the same element type, got {} and {}", self.tname(tys[0]), self.tname(tys[1])),
+                    );
+                }
+                Ok(Operand::value(int, None))
+            }
+            Intr::MemCopy | Intr::MemCopyNonOverlapping | Intr::MemZero | Intr::MemZeroVolatile => {
                 let n = args.len();
                 for k in 0..n {
                     let a = arg(self, k);
@@ -370,6 +439,11 @@ impl<'a> Checker<'a> {
                     Intr::ByteSwap => t.is_integer() || t.is_float(),
                     _ => integer_like,
                 };
+                // `f16`, endian and SIMD operands are valid upstream (M5.5, found by
+                // `--check-all` in core:math): not implemented by Vili.
+                if !ok && (t.core() == Core::F16 || t.is_endian() || t.is_complex_like() || t.core() == Core::Simd) {
+                    return err(at(a.span), Category::Unsupported, format!("'{name}' of '{}' values is not supported by Vili yet", self.tname(t)));
+                }
                 if !ok {
                     return err(at(a.span), Category::TypeMismatch, format!("'{name}' does not accept '{}'", self.tname(t)));
                 }
@@ -522,6 +596,36 @@ impl<'a> Checker<'a> {
                 };
                 let on = target_features_enabled(&String::from_utf8_lossy(s));
                 Ok(Operand::value(TypeId::UNTYPED_BOOL, Some(ConstVal::Bool(on))))
+            }
+            // Upstream `is_type_lock_free` on arm64 (M5.5, `core:mem/virtual`): a valid atomic
+            // type (pointer-like, bit_set, boolean or ordered numeric) of a power-of-two size
+            // up to 16 bytes that is aligned to its size; any other type is lock-free when it
+            // is no larger than the maximum alignment.
+            Intr::AtomicTypeIsLockFree => {
+                let a = arg(self, 0);
+                let (t, _) = self.type_or_value_pub(a)?;
+                if t.is_untyped() {
+                    return err(at(a.span), Category::InvalidOp, format!("'{name}' of untyped type is not allowed"));
+                }
+                let l = self.layout_of(t, a.span)?;
+                let c = t.core();
+                let valid = matches!(
+                    c,
+                    Core::Pointer
+                        | Core::MultiPointer
+                        | Core::Cstring
+                        | Core::Rawptr
+                        | Core::Proc
+                        | Core::BitSet
+                        | Core::Enum
+                        | Core::EndianInt(..)
+                        | Core::EndianFloat(..)
+                ) || t.is_integer()
+                    || t.is_boolean()
+                    || (t.is_any_float() && !matches!(c, Core::Complex(_) | Core::Quaternion(_)));
+                let v =
+                    if valid { l.size <= 16 && l.size & l.size.wrapping_sub(1) == 0 && l.align >= l.size } else { l.size <= crate::types::layout::MAX_ALIGN };
+                Ok(Operand::value(TypeId::UNTYPED_BOOL, Some(ConstVal::Bool(v))))
             }
             _ => {
                 // Type predicates.

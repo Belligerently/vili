@@ -247,7 +247,7 @@ pub fn run(env: &Env) -> bool {
     let mut results = Vec::new();
     for b in &env.backends {
         let exe = dir.join(format!("unwind.{b}"));
-        let st = Command::new(&env.vili).arg("build").arg(dir.join("unwind.odin")).arg("-o").arg(&exe).args(["--backend", b]).output().unwrap();
+        let st = Command::new(&env.vili).arg("build").arg(dir.join("unwind.odin")).arg("-o").arg(&exe).args(["--backend", b, "--subset"]).output().unwrap();
         if !st.status.success() {
             println!("FAIL unwind ({b}): build failed: {}", String::from_utf8_lossy(&st.stderr));
             ok = false;

@@ -411,6 +411,10 @@ impl TypeId {
         self.is_integer() || self.is_float()
     }
     /// An endian-specific integer or float (`i32be`, `f64le`, ...; M5).
+    /// Stored big-endian (`u32be`, ...): the internal byte order differs from the target's.
+    pub fn is_big_endian(self) -> bool {
+        matches!(self.core(), Core::EndianInt(_, Endian::Big) | Core::EndianFloat(_, Endian::Big))
+    }
     pub fn is_endian(self) -> bool {
         matches!(self.core(), Core::EndianInt(..) | Core::EndianFloat(..))
     }

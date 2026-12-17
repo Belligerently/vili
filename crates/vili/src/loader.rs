@@ -46,21 +46,133 @@ pub struct LoadOptions {
     pub target: Target,
     /// `odin test` mode (files tagged `#+test` are included).
     pub test: bool,
+    /// `-collection:name=path` (M5.5): collections besides `base`, `core`, `vendor` and
+    /// `shared`.
+    pub collections: Vec<(String, PathBuf)>,
+    /// `-define:NAME=value` (M5.5): values of `#config(NAME, default)`.
+    pub defines: Vec<(String, String)>,
+    /// `--check-all` (M5.5): check every declaration of every package, not only those the
+    /// program reaches.
+    pub check_all: bool,
+    /// `-no-entry-point` (M5.5, `check` only): a package without `main` is not an error.
+    pub no_entry_point: bool,
+    /// `-disable-assert` (M5.5): `ODIN_DISABLE_ASSERT` is true.
+    pub disable_assert: bool,
 }
 
 impl LoadOptions {
     pub fn new(runtime: bool) -> LoadOptions {
-        LoadOptions { odin_root: default_odin_root(), runtime, target: DARWIN_ARM64, test: false }
+        LoadOptions {
+            odin_root: default_odin_root(),
+            runtime,
+            target: DARWIN_ARM64,
+            test: false,
+            collections: Vec::new(),
+            defines: Vec::new(),
+            check_all: false,
+            no_entry_point: false,
+            disable_assert: false,
+        }
     }
 }
 
-/// `ODIN_ROOT` from the environment, else the pinned upstream checkout of this
-/// repository (`third_party/odin`).
+/// The entry point of the test runner `vili test` generates (M5.5).
+pub const TEST_ENTRY: &str = "__vili_test_main";
+
+/// Names of the `@(test)` procedures among the top-level declarations of a parsed package.
+fn test_procs(f: &File) -> Vec<String> {
+    let mut v = Vec::new();
+    for &di in &f.top {
+        if let Decl::Proc { name, attrs, lit } = &f.decls[di as usize]
+            && attrs.iter().any(|a| f.str(a.name.sym) == "test")
+            && lit.body.is_some()
+        {
+            v.push(f.str(name.sym).to_string());
+        }
+    }
+    v
+}
+
+/// The source of `vili test`'s runner, added to the tested package (M5.5). It runs each
+/// `@(test)` procedure in order on one thread with a fresh `testing.T`, counts errors logged
+/// through `context.logger` (as upstream's `test_logger_proc` does), runs the test's
+/// cleanups, and exits with status 1 if any test failed. As under `odin test`, `ODIN_TEST`
+/// is true, so the runtime defines no `main`: the runner's own C `main` does what the
+/// runtime's does (arguments, context, `_startup_runtime`) and runs the tests (M5.5
+/// hardening; upstream `lb_create_main_procedure`). It is not upstream's runner
+/// (`core:testing/runner.odin`, which needs threads, atomics and signal handling): see
+/// the documentation for the differences.
+fn test_runner_source(pkg: &str, tests: &[String]) -> String {
+    let mut s = format!(
+        "package {pkg}\n\nimport __vili_testing \"core:testing\"\nimport __vili_fmt \"core:fmt\"\nimport __vili_runtime \"base:runtime\"\nimport __vili_intrinsics \"base:intrinsics\"\n\n\
+         foreign import __vili_libc \"system:System\"\n\
+         @(private=\"file\")\nforeign __vili_libc {{\n\t@(link_name=\"exit\") __vili_exit :: proc \"c\" (status: i32) -> ! ---\n}}\n\n\
+         @(private=\"file\")\n__vili_test_logger :: proc(data: rawptr, level: __vili_runtime.Logger_Level, text: string, options: __vili_runtime.Logger_Options, location := #caller_location) {{\n\
+         \tt := cast(^__vili_testing.T)data\n\
+         \tif level >= .Error {{\n\t\tt.error_count += 1\n\t}}\n\
+         \t__vili_fmt.eprintfln(\"[%v] %v(%v:%v): %v\", level, location.file_path, location.line, location.column, text)\n}}\n\n\
+         @(private=\"file\")\n__vili_run_test :: proc(name: string, p: proc(^__vili_testing.T)) -> bool {{\n\
+         \tt: __vili_testing.T\n\
+         \tcontext.logger = __vili_runtime.Logger{{__vili_test_logger, &t, .Info, {{}}}}\n\
+         \tp(&t)\n\
+         \tfor i := len(t.cleanups) - 1; i >= 0; i -= 1 {{\n\t\tc := t.cleanups[i]\n\t\tcontext = c.ctx\n\t\tc.procedure(c.user_data)\n\t}}\n\
+         \tdelete(t.cleanups)\n\
+         \tok := t.error_count == 0\n\
+         \t__vili_fmt.printfln(\"[vili test] %v.%v ... %v\", \"{pkg}\", name, ok ? \"ok\" : \"FAILED\")\n\
+         \treturn ok\n}}\n\n\
+         @(private=\"file\", link_name=\"main\", linkage=\"strong\", require)\n\
+         __vili_test_c_main :: proc \"c\" (argc: i32, argv: [^]cstring) -> i32 {{\n\
+         \t__vili_runtime.args__ = argv[:argc]\n\
+         \tcontext = __vili_runtime.default_context()\n\
+         \t#force_no_inline __vili_runtime._startup_runtime()\n\
+         \t__vili_intrinsics.__entry_point()\n\
+         \t#force_no_inline __vili_runtime._cleanup_runtime()\n\
+         \treturn 0\n}}\n\n\
+         {TEST_ENTRY} :: proc() {{\n\tfailed := 0\n\t__vili_fmt.printfln(\"[vili test] running %v test(s) of package %v\", {n}, \"{pkg}\")\n",
+        n = tests.len()
+    );
+    for t in tests {
+        s.push_str(&format!("\tif !__vili_run_test(\"{t}\", {t}) {{\n\t\tfailed += 1\n\t}}\n"));
+    }
+    s.push_str(&format!(
+        "\t__vili_fmt.printfln(\"[vili test] %v passed, %v failed\", {n} - failed, failed)\n\t__vili_exit(failed > 0 ? 1 : 0)\n}}\n",
+        n = tests.len()
+    ));
+    s
+}
+
+/// Where the Odin libraries (`base`, `core`, ...) are: `ODIN_ROOT` from the environment;
+/// else `lib/vili/odin` next to the executable's `bin` directory (the release layout,
+/// M5.5); else, in a development build, the pinned upstream checkout of this repository
+/// (`third_party/odin`). A release build (`--cfg vili_release`) contains no path of the
+/// machine it was built on.
 pub fn default_odin_root() -> PathBuf {
     if let Some(r) = std::env::var_os("ODIN_ROOT") {
         return PathBuf::from(r);
     }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/odin")
+    if let Some(r) = installed_odin_root() {
+        return r;
+    }
+    #[cfg(not(vili_release))]
+    {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/odin")
+    }
+    #[cfg(vili_release)]
+    {
+        // Missing: the path an installation would have, for the error message.
+        installed_root_path().unwrap_or_else(|| PathBuf::from("lib/vili/odin"))
+    }
+}
+
+/// `PREFIX/lib/vili/odin` for an executable at `PREFIX/bin/vili` (symbolic links resolved).
+fn installed_root_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    Some(exe.parent()?.parent()?.join("lib/vili/odin"))
+}
+
+/// The installed library root, when it holds `base/runtime`.
+fn installed_odin_root() -> Option<PathBuf> {
+    installed_root_path().filter(|root| root.join("base/runtime").is_dir())
 }
 
 /// What an `import` declaration names.
@@ -223,31 +335,44 @@ pub fn tags_include(tags: &[String], opts: &LoadOptions) -> bool {
 struct Loader {
     opts: LoadOptions,
     text: String,
-    parts: Vec<(String, String)>,
+    /// Start offset in `text` and path of every file.
+    parts: Vec<(u32, String)>,
     ast: File,
     packages: Vec<PackageInfo>,
     by_dir: FxHashMap<PathBuf, usize>,
+    /// Package by the path an import resolved to (before `canonicalize`).
+    by_path: FxHashMap<PathBuf, usize>,
     imports: FxHashMap<u32, ImportTarget>,
 }
 
 impl Loader {
     /// The source text so far as a [`SourceFile`] (for rendering a diagnostic).
     fn render(&self, d: crate::source::Diag) -> String {
-        let sf = SourceFile::package("program".into(), self.parts.clone());
+        let sf = SourceFile::with_parts("program".into(), self.text.clone(), self.parts.clone());
         d.render(&sf)
     }
 
     /// Load the package in `dir` (or the single file `dir`), if not loaded yet.
     fn add_package(&mut self, path: &Path, kind: PackageKind) -> Result<usize, String> {
-        let canon = path.canonicalize().map_err(|e| io_err(path, e))?;
-        if let Some(&i) = self.by_dir.get(&canon) {
+        // An import path seen before names the same package (M5.5: `canonicalize` was a
+        // tenth of loading `core:fmt`, once per import declaration).
+        if let Some(&i) = self.by_path.get(path) {
             return Ok(i);
         }
-        let mut files: Vec<PathBuf> = if canon.is_dir() {
+        let canon = path.canonicalize().map_err(|e| io_err(path, e))?;
+        if let Some(&i) = self.by_dir.get(&canon) {
+            self.by_path.insert(path.to_path_buf(), i);
+            return Ok(i);
+        }
+        let is_dir = canon.is_dir();
+        let mut files: Vec<PathBuf> = if is_dir {
             let mut v: Vec<PathBuf> = std::fs::read_dir(&canon)
                 .map_err(|e| io_err(path, e))?
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().is_some_and(|x| x == "odin") && p.is_file())
+                .filter_map(|e| e.ok())
+                // The entry's own type (no extra `stat`); a symbolic link is followed.
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file() || (t.is_symlink() && e.path().is_file())))
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "odin"))
                 .filter(|p| !excluded_by_name(&p.file_name().unwrap().to_string_lossy(), self.opts.target))
                 .collect();
             v.sort();
@@ -260,7 +385,7 @@ impl Loader {
         let mut excluded_pkg_name: Option<String> = None;
         for p in files.drain(..) {
             let t = std::fs::read_to_string(&p).map_err(|e| io_err(&p, e))?;
-            if canon.is_dir() && !tags_include(&scan_file_tags(&t), &self.opts) {
+            if is_dir && !tags_include(&scan_file_tags(&t), &self.opts) {
                 if excluded_pkg_name.is_none() {
                     excluded_pkg_name = package_name_of(&t);
                 }
@@ -278,18 +403,39 @@ impl Loader {
                 _ => return Err(io_err(path, "no .odin files for this target in the directory")),
             }
         }
+        // `vili test` (M5.5): the initial package gets a generated runner of its `@(test)`
+        // procedures, found by parsing the package once on its own.
+        if kind == PackageKind::Init && self.opts.test {
+            let mut probe = File::default();
+            let mut text = String::new();
+            let mut starts = Vec::new();
+            for (_, t) in &texts {
+                starts.push(text.len() as u32);
+                text.push_str(t);
+                text.push('\n');
+            }
+            let parts: Vec<(String, String)> = texts.iter().map(|(p, t)| (p.display().to_string(), t.clone())).collect();
+            parser::parse_into(&mut probe, &text, &starts).map_err(|d| d.render(&SourceFile::package("package".into(), parts)))?;
+            let tests = test_procs(&probe);
+            if tests.is_empty() {
+                return Err(io_err(path, "no '@(test)' procedures in the package"));
+            }
+            let pkg_name = texts.iter().find_map(|(_, t)| package_name_of(t)).unwrap_or_else(|| "main".into());
+            texts.push((canon.join("(vili test runner)"), test_runner_source(&pkg_name, &tests)));
+        }
         let mut starts = Vec::new();
         for (p, t) in texts {
             starts.push(self.text.len() as u32);
             self.text.push_str(&t);
             self.text.push('\n');
-            self.parts.push((p.display().to_string(), t));
+            self.parts.push((*starts.last().unwrap(), p.display().to_string()));
         }
         let pkg = parser::parse_into(&mut self.ast, &self.text, &starts).map_err(|d| self.render(d))?;
         debug_assert_eq!(pkg, self.packages.len());
-        let dir = if canon.is_dir() { canon.clone() } else { canon.parent().map_or(canon.clone(), Path::to_path_buf) };
+        let dir = if is_dir { canon.clone() } else { canon.parent().map_or(canon.clone(), Path::to_path_buf) };
         self.packages.push(PackageInfo { dir, kind });
         self.by_dir.insert(canon, pkg);
+        self.by_path.insert(path.to_path_buf(), pkg);
         Ok(pkg)
     }
 
@@ -299,7 +445,10 @@ impl Loader {
         if let Some((coll, rest)) = path.split_once(':') {
             let root = match coll {
                 "base" | "core" | "vendor" | "shared" => self.opts.odin_root.join(coll),
-                _ => return Err(format!("Unknown library collection: '{coll}'")),
+                _ => match self.opts.collections.iter().find(|(n, _)| n == coll) {
+                    Some((_, p)) => p.clone(),
+                    None => return Err(format!("Unknown library collection: '{coll}'")),
+                },
             };
             return Ok(Some(root.join(rest)));
         }
@@ -341,6 +490,7 @@ pub fn load(path: &Path, opts: &LoadOptions) -> Result<Program, String> {
         ast: File::default(),
         packages: Vec::new(),
         by_dir: FxHashMap::default(),
+        by_path: FxHashMap::default(),
         imports: FxHashMap::default(),
     };
     if !path.exists() {
@@ -353,8 +503,7 @@ pub fn load(path: &Path, opts: &LoadOptions) -> Result<Program, String> {
         l.load_imports(next)?;
         next += 1;
     }
-    let source = SourceFile::package(path.display().to_string(), l.parts);
-    debug_assert_eq!(source.text, l.text);
+    let source = SourceFile::with_parts(path.display().to_string(), l.text, l.parts);
     Ok(Program { source, ast: l.ast, packages: l.packages, imports: l.imports, runtime, options: l.opts })
 }
 

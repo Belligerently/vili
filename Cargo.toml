@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/oir", "crates/vili", "crates/codegen_cranelift", "crates/codegen_native", "crates/difftest"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 edition = "2024"
 rust-version = "1.97"
 publish = false
@@ -13,6 +13,8 @@ repository = "https://github.com/Belligerently/vili"
 [workspace.lints.rust]
 # Unsafe code is denied everywhere; the few FFI call sites opt in locally with a documented justification.
 unsafe_code = "deny"
+# `--cfg vili_release` (release/build.sh): a release build has no development fallback paths.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(vili_release)"] }
 
 [workspace.lints.clippy]
 dbg_macro = "warn"

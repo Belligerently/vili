@@ -1,0 +1,10 @@
+== covfuzz (guided; 200000 inputs, seed 11): 183427 edges instrumented; seeds cover 25923, the run ends at 27517 (+1594); queue 293 -> 1110; 1684 accepted; 0 failures
+   coverage after N inputs: 20000:26841 40000:26970 60000:27095 80000:27187 100000:27243 120000:27318 140000:27370 160000:27402 180000:27444 200000:27492
+== covfuzz (unguided; 200000 inputs, seed 11): 183427 edges instrumented; seeds cover 25923, the run ends at 27926 (+2003); queue 293 -> 293; 5606 accepted; 2 failures
+   coverage after N inputs: 20000:26910 40000:27206 60000:27312 80000:27414 100000:27492 120000:27556 140000:27612 160000:27771 180000:27868 200000:27901
+FAIL lowering refused a checked program: [internal-error] internal compiler error while lowering this construct: emitting into a terminated block [crates/oir/src/lib.rs:674] (<repo>/work/difftest/covfuzz/crash_11_147632.odin)
+FAIL panic: index out of bounds: the len is 5 but the index is 18446744073709551615 (<repo>/work/difftest/covfuzz/crash_11_178954.odin)
+== covfuzz (guided; 200000 inputs, seed 12): 183427 edges instrumented; seeds cover 25919, the run ends at 27617 (+1698); queue 293 -> 1129; 1911 accepted; 0 failures
+   coverage after N inputs: 20000:26796 40000:26992 60000:27137 80000:27227 100000:27319 120000:27374 140000:27411 160000:27476 180000:27543 200000:27592
+== covfuzz (unguided; 200000 inputs, seed 12): 183427 edges instrumented; seeds cover 25923, the run ends at 27808 (+1885); queue 293 -> 293; 5772 accepted; 0 failures
+   coverage after N inputs: 20000:27012 40000:27171 60000:27278 80000:27415 100000:27475 120000:27556 140000:27632 160000:27677 180000:27736 200000:27783

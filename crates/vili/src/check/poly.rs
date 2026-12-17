@@ -42,6 +42,65 @@ impl<'a> Checker<'a> {
         lit.params.iter().any(|p| p.has(pflag::POLY_CONST) || p.ty.is_some_and(|t| self.has_poly(self.ex(t))))
     }
 
+    /// The polymorphic names (`$T`) the type expression `e` introduces.
+    pub(super) fn poly_names(&self, e: &Expr, out: &mut Vec<Sym>) {
+        let mut f = |x: ExprId| self.poly_names(self.ex(x), out);
+        match e.kind {
+            ExprKind::PolyType { name, .. } => out.push(name.sym),
+            ExprKind::Paren(x) | ExprKind::PointerType(x) | ExprKind::MultiPointerType(x) | ExprKind::SliceType(x) | ExprKind::DynArrayType(x) => f(x),
+            ExprKind::ArrayType { len, elem } => {
+                if let Some(l) = len {
+                    f(l);
+                }
+                f(elem)
+            }
+            ExprKind::MapType { key, value } => {
+                f(key);
+                f(value)
+            }
+            ExprKind::FixedDynArrayType { cap, elem } => {
+                f(cap);
+                f(elem)
+            }
+            ExprKind::TypeidType(Some(x)) => f(x),
+            ExprKind::TypeDirective { arg, ty, .. } => {
+                if let Some(a) = arg {
+                    f(a);
+                }
+                f(ty)
+            }
+            ExprKind::Call { args, .. } => {
+                for &a in self.ls(args) {
+                    f(a);
+                }
+            }
+            ExprKind::TypeLit(i) => {
+                if let TypeLit::BitSet { elem, underlying, .. } = self.file.type_lits[i as usize] {
+                    if let Some(x) = elem {
+                        f(x);
+                    }
+                    if let Some(x) = underlying {
+                        f(x);
+                    }
+                }
+            }
+            ExprKind::Proc(i) => {
+                let lit = &self.file.procs[i as usize];
+                if lit.is_type {
+                    for p in &lit.params {
+                        if let Some(t) = p.ty {
+                            f(t);
+                        }
+                    }
+                    for &(_, r) in &lit.results {
+                        f(r);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Does the type expression `e` introduce a polymorphic name?
     fn has_poly(&self, e: &Expr) -> bool {
         let f = |x: ExprId| self.has_poly(self.ex(x));
@@ -118,6 +177,7 @@ impl<'a> Checker<'a> {
         // scope.
         let needs_hint = |s: &Self, a: ExprId| matches!(strip_parens(s.file, s.ex(a)).kind, ExprKind::ImplicitSel(_) | ExprKind::Compound { ty: None, .. });
         let mut hints: Vec<Option<TypeId>> = vec![None; by_param.len()];
+        let mut unsupported: Option<Diag> = None;
         if by_param.iter().any(|a| a.is_some_and(|a| needs_hint(self, a))) {
             let (file, outer) = self.template_env(pid);
             let prev = self.enter_file(file);
@@ -131,31 +191,75 @@ impl<'a> Checker<'a> {
                     && !self.has_poly(self.ex(t))
                     && !matches!(strip_parens(self.file, self.ex(t)).kind, ExprKind::TypeidType(_))
                 {
-                    hints[i] = self.resolve_type(self.ex(t)).ok();
+                    // An unsupported parameter type is reported as such rather than as the
+                    // argument's missing hint (M5.5: `core:container/pool` reported
+                    // `.Relaxed` instead of the unsupported type behind it).
+                    match self.resolve_type(self.ex(t)) {
+                        Ok(ty) => hints[i] = Some(ty),
+                        Err(d) if d.cat == Category::Unsupported => {
+                            unsupported.get_or_insert(d);
+                        }
+                        Err(_) => {}
+                    }
                 }
             }
             self.scopes.truncate(1);
             self.scopes.extend(saved);
             self.leave(prev);
         }
+        if let Some(d) = unsupported {
+            return Err(d);
+        }
         let mut infos: Vec<Option<ArgInfo>> = Vec::with_capacity(by_param.len());
-        for (i, a) in by_param.iter().enumerate() {
-            let p = &lit.params[i];
-            let wanted = p.has(pflag::POLY_CONST) || p.ty.is_some_and(|t| self.has_poly(self.ex(t)));
-            let Some(a) = a else {
-                if group && !wanted && p.default.is_none() && !p.has(pflag::VARIADIC) {
-                    return Ok(None);
-                }
-                infos.push(None);
-                continue;
-            };
-            if !wanted && !group {
-                infos.push(None);
-                continue;
+        // One call returning several values supplies the first parameters (M5.5:
+        // `must(diff.changes_make(..))` for `must :: proc(value: $T, err: Error) -> T` in
+        // tests/core/diff).
+        let multi = match args {
+            [a] if matches!(strip_parens(self.file, self.ex(*a)).kind, ExprKind::Call { .. }) => match self.expr(self.ex(*a), None) {
+                Ok(Operand { kind: OpKind::Tuple(ts), .. }) if ts.len() > 1 => Some((*a, ts)),
+                Ok(_) => None,
+                Err(e) if strict => return Err(e),
+                Err(_) => return Ok(None),
+            },
+            _ => None,
+        };
+        if let Some((a, ts)) = multi {
+            if ts.len() > lit.params.len() {
+                return if strict {
+                    err(at(self.ex(a).span), Category::ArgCount, format!("Too many arguments for '{}'", self.text(self.ex(a))))
+                } else {
+                    Ok(None)
+                };
             }
-            match self.arg_info(*a, strict, hints[i])? {
-                Some(info) => infos.push(Some(info)),
-                None => return Ok(None),
+            let span = self.ex(a).span;
+            infos = (0..by_param.len()).map(|i| ts.get(i).map(|&ty| ArgInfo { ty, val: None, is_type: false, span, expr: a })).collect();
+        } else {
+            for (i, a) in by_param.iter().enumerate() {
+                let p = &lit.params[i];
+                let wanted = p.has(pflag::POLY_CONST) || p.ty.is_some_and(|t| self.has_poly(self.ex(t)));
+                let Some(a) = a else {
+                    if group && !wanted && p.default.is_none() && !p.has(pflag::VARIADIC) {
+                        return Ok(None);
+                    }
+                    infos.push(None);
+                    continue;
+                };
+                if !wanted && !group {
+                    infos.push(None);
+                    continue;
+                }
+                // An implicit selector or untyped compound literal for a polymorphic parameter
+                // binds nothing: it is checked against the instance's parameter type, bound by
+                // the other arguments (upstream `arg_is_deferrable_untyped_expr`; M5.5:
+                // `testing.expect_value(t, err, .Malformed_Quantum)` in tests/core).
+                if hints[i].is_none() && needs_hint(self, *a) && p.ty.is_some_and(|t| self.has_poly(self.ex(t))) {
+                    infos.push(None);
+                    continue;
+                }
+                match self.arg_info(*a, strict, hints[i])? {
+                    Some(info) => infos.push(Some(info)),
+                    None => return Ok(None),
+                }
             }
         }
         // `..$T` (M5): the variadic arguments bind the pattern; the first one (or the element
@@ -259,27 +363,55 @@ impl<'a> Checker<'a> {
                 }
                 continue;
             }
-            let Some(t) = p.ty else { continue };
-            let pt = self.resolve_type(self.ex(t))?;
+            let pt = match (p.ty, p.default) {
+                (Some(t), _) => self.resolve_type(self.ex(t))?,
+                // `allocator := context.allocator`: the default value's type (M5.5: an
+                // argument for it must fit too).
+                (None, Some(d)) if infos[i].is_some() => {
+                    let o = self.default_param_operand(self.ex(d))?;
+                    if o.ty.is_untyped() { o.ty.default_type() } else { o.ty }
+                }
+                _ => continue,
+            };
             if p.has(pflag::VARIADIC) {
                 for (a, spread) in rest {
                     let want = if *spread { self.out.tt.slice(pt) } else { pt };
-                    let Some(s) = self.arg_score(a, want) else {
-                        return Ok(false);
-                    };
                     // A variadic element ranks just below a direct argument (M5, upstream
                     // `assign_score_function`): `append(&hs, h)` is `append_elem`.
-                    self.poly_score += s * 4 - 1;
+                    let Some(s) = self.scaled_score(a, want, true) else {
+                        return Ok(false);
+                    };
+                    self.poly_score += s;
                 }
                 continue;
             }
             let Some(a) = &infos[i] else { continue };
-            match self.arg_score(a, pt) {
-                Some(s) => self.poly_score += s * 4,
+            match self.scaled_score(a, pt, false) {
+                Some(s) => self.poly_score += s,
+                // `#any_int`: fits, with the lowest score (M5.5: `make([]T, i32(n))`).
+                None if p.has(pflag::ANY_INT) && self.any_int_fits(self.ex(a.expr), a.ty, a.val.as_ref(), a.is_type, pt) => {}
                 None => return Ok(false),
             }
         }
         Ok(true)
+    }
+
+    /// An argument's score for a procedure group (four steps per `arg_score` point, one less
+    /// for a variadic element). Any value fits an `any` parameter, with the lowest score
+    /// (upstream `check_distance_between_types`: `MAXIMUM_TYPE_DISTANCE`; M5.5:
+    /// `core:terminal/ansi`'s `color` group never matched).
+    pub(super) fn scaled_score(&self, a: &ArgInfo, pt: TypeId, variadic: bool) -> Option<u32> {
+        // An implicit selector in a group call (M5.5): it fits an enum with that member.
+        if a.ty == TypeId::INVALID {
+            let ExprKind::ImplicitSel(name) = strip_parens(self.file, self.ex(a.expr)).kind else { return None };
+            let Some(TypeKind::Enum(en)) = self.base_kind(pt) else { return None };
+            let member = self.out.tt.names.lookup(self.nm(&name)).is_some_and(|s| en.fields.iter().any(|f| f.0 == s));
+            return member.then_some(if variadic { 11 } else { 12 });
+        }
+        match self.arg_score(a, pt) {
+            Some(s) => Some(if variadic { s * 4 - 1 } else { s * 4 }),
+            None => (pt.core() == Core::Any && !a.is_type).then_some(0),
+        }
     }
 
     /// How well an argument fits a parameter type (None: it does not).
@@ -291,6 +423,18 @@ impl<'a> Checker<'a> {
             Some(3)
         } else if a.ty.is_untyped() && a.val.is_some() && self.represent(self.ex(a.expr), a.val.as_ref().unwrap(), a.ty, pt, false).is_ok() {
             Some(if a.ty.default_type() == pt { 2 } else { 1 })
+        } else if a.ty.is_untyped() && a.val.is_none() && a.ty != TypeId::UNTYPED_NIL {
+            // An untyped value that is not constant (`1 if c else 0`, `1 << n`; M5.5:
+            // `big.set(res, 1 if square else 0)`): by its class.
+            let n = pt.native();
+            let fits = match a.ty {
+                TypeId::UNTYPED_INT | TypeId::UNTYPED_RUNE => n.is_integer() || n.is_any_float(),
+                TypeId::UNTYPED_FLOAT => n.is_any_float(),
+                TypeId::UNTYPED_BOOL => pt.is_boolean(),
+                TypeId::UNTYPED_STRING => matches!(pt.core(), Core::String | Core::Cstring),
+                _ => false,
+            };
+            fits.then_some(if a.ty.default_type() == pt { 2 } else { 1 })
         } else if (a.ty == TypeId::UNTYPED_NIL && TypeTable::nillable(pt.core())) || (!a.ty.is_untyped() && self.implicitly(a.ty, pt)) {
             Some(1)
         } else {
@@ -340,6 +484,15 @@ impl<'a> Checker<'a> {
                     Binding::Type(info.ty)
                 } else {
                     let Some(v) = info.val.clone() else {
+                        // A procedure as a constant polymorphic argument: Vili's constants hold
+                        // no procedure values yet (M5.5).
+                        if matches!(self.base_kind(pt), Some(TypeKind::Proc(_))) || matches!(self.base_kind(info.ty), Some(TypeKind::Proc(_))) {
+                            return err(
+                                at(info.span),
+                                Category::Unsupported,
+                                format!("a procedure as the constant polymorphic parameter '{}' is not supported by Vili yet", self.nm(&p.name)),
+                            );
+                        }
                         return self.mismatch(strict, info.span, format!("Expected a constant value for the polymorphic parameter '{}'", self.nm(&p.name)));
                     };
                     let t = if pt == TypeId::INVALID { info.ty.default_type() } else { pt };
@@ -362,6 +515,19 @@ impl<'a> Checker<'a> {
                 && b.iter().any(|(n, _)| *n == name.sym)
             {
                 continue; // an untyped constant converts to the bound type (checked later)
+            }
+            // A type given for a value parameter whose `$T` an earlier argument bound to
+            // `typeid` is a `typeid` value (M5.5, upstream #7975: `expect_value(t,
+            // typeid_of(X), f64)`); it does not bind `$T` itself (`id(f64)` is an error).
+            let info_ty = if info.is_type { TypeId::TYPEID } else { info.ty };
+            // `value, expected: $T` with `T` bound by `value`: `expected` need only convert to
+            // it (upstream; M5.5, tests/core/strings: `expect_value(t, raw_data(s), (^byte)(c))`
+            // binds `T = [^]u8`, and `^u8` converts to it).
+            if let ExprKind::PolyType { name, spec: None } = strip_parens(self.file, pat).kind
+                && let Some((_, Binding::Type(bt))) = b.iter().find(|(n, _)| *n == name.sym)
+                && self.implicitly(info_ty, *bt)
+            {
+                continue;
             }
             let mut at = info.ty;
             if at.is_untyped() {
@@ -396,6 +562,25 @@ impl<'a> Checker<'a> {
         b.push((name, binding));
     }
 
+    /// A pointer pattern's non-polymorphic struct pointee that `e` reaches through `using`
+    /// fields: `^Expr` matches `$T/^Node` (M5.5 hardening, upstream `subst_unify` with
+    /// `check_is_assignable_to_using_subtype`; test poly_using_subtype).
+    fn pointee_subtype(&mut self, pat: &'a Expr, e: TypeId) -> PResult<bool> {
+        if self.has_poly(pat) {
+            return Ok(false);
+        }
+        let p = self.resolve_type(pat)?;
+        Ok(p.core() == Core::Struct && !self.out.tt.identical(p, e) && e.core() == Core::Struct && self.out.tt.using_path(e, p).is_some())
+    }
+
+    /// [`Self::poly_match`] for the pointee of a pointer pattern.
+    fn poly_match_pointee(&mut self, pat: &'a Expr, t: TypeId, b: &mut Bindings) -> PResult<bool> {
+        self.poly_pointee += 1;
+        let r = self.poly_match(pat, t, b);
+        self.poly_pointee -= 1;
+        r
+    }
+
     /// Match type pattern `pat` against type `t`, binding polymorphic names.
     pub(super) fn poly_match(&mut self, pat: &'a Expr, t: TypeId, b: &mut Bindings) -> PResult<bool> {
         let base = self.out.tt.base(t).unwrap_or(t);
@@ -413,11 +598,11 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::PointerType(x) => match kind {
-                TypeKind::Pointer(e) => self.poly_match(self.ex(x), e, b),
+                TypeKind::Pointer(e) => Ok(self.pointee_subtype(self.ex(x), e)? || self.poly_match_pointee(self.ex(x), e, b)?),
                 _ => Ok(false),
             },
             ExprKind::MultiPointerType(x) => match kind {
-                TypeKind::MultiPointer(e) => self.poly_match(self.ex(x), e, b),
+                TypeKind::MultiPointer(e) => Ok(self.pointee_subtype(self.ex(x), e)? || self.poly_match_pointee(self.ex(x), e, b)?),
                 _ => Ok(false),
             },
             ExprKind::SliceType(x) => match kind {
@@ -503,7 +688,9 @@ impl<'a> Checker<'a> {
                                 None => self.bind(b, name.sym, Binding::Const(ct, v)),
                             },
                             _ => {
-                                let op = self.expr(ae, None)?;
+                                // The parameter's type is the hint (M5.5 hardening: `E(.A, $T)`,
+                                // upstream test 7708).
+                                let op = self.expr(ae, Some(ct))?;
                                 if op.val.as_ref().map(|x| self.coerce_untyped(x, op.ty, ct)) != Some(v) {
                                     return Ok(false);
                                 }
@@ -553,6 +740,25 @@ impl<'a> Checker<'a> {
                 // A plain type (possibly naming earlier bindings): `t` must be it.
                 let p = self.resolve_type(pat)?;
                 let pb = self.out.tt.base(p).unwrap_or(p);
+                // Two different named types never match, even with the same fields (M5.5
+                // hardening: `^Other` satisfied `$T/^Node`; upstream "does not satisfy the
+                // polymorphic constraint").
+                // A `distinct` copy of `p` (at any depth) satisfies it by value, but not
+                // behind a pointer (official: `Bar` is a `Foo`, `^Bar` is not a `^Foo`;
+                // test_issue_distinct_constraint).
+                let named = |x: TypeId| self.out.tt.base(x).is_some_and(|b| b != x);
+                if named(p) && named(t) && !self.out.tt.identical(p, t) {
+                    if self.poly_pointee == 0 {
+                        let mut d = t;
+                        while let Some(&up) = self.out.distinct_of.get(&d) {
+                            if self.out.tt.identical(up, p) {
+                                return Ok(true);
+                            }
+                            d = up;
+                        }
+                    }
+                    return Ok(false);
+                }
                 Ok(p == t || pb == base)
             }
         }
@@ -583,6 +789,12 @@ impl<'a> Checker<'a> {
         let saved_proc = self.cur_proc.take();
         let saved_deferred = std::mem::take(&mut self.deferred_lits);
         self.scopes.extend(t.scopes);
+        // The template's own name, declared after its scopes were captured: its body may
+        // call it (M5.5).
+        let mut own = Scope::default();
+        let s = self.add_sym(Some(t.name.sym), Span::new(0, 0), SymKind::Proc(pid));
+        own.insert(t.name.sym, s);
+        self.scopes.push(own);
         let mut sc = Scope::default();
         for (n, binding) in &b {
             let kind = match binding {
@@ -597,7 +809,23 @@ impl<'a> Checker<'a> {
         let id = self.next_inst;
         self.next_inst += 1;
         let saved_inst = self.out.inst.replace(id);
-        let r = self.where_clauses(&lit.where_clauses).and_then(|_| self.proc_literal(Some(&t.name), t.lit, lit, false));
+        // The body is checked after the instance is registered, so that a recursive call
+        // with the same bindings finds it (M5.5).
+        self.deferred_lits.push(Vec::new());
+        let r = self.where_clauses(&lit.where_clauses).and_then(|_| self.proc_literal(Some(&t.name), t.lit, lit, true));
+        let pending = self.deferred_lits.pop().unwrap_or_default();
+        let r = r.and_then(|inst| {
+            let p = &mut self.out.procs[inst];
+            p.instance = Some(Rc::new(sc));
+            p.inst = id;
+            self.poly_instances.insert(key, inst);
+            self.inst_depth.insert(inst, self.nested_depth);
+            self.instantiating = false;
+            for (pid, lit) in pending {
+                self.nested_body(pid, lit)?;
+            }
+            Ok(inst)
+        });
         self.out.inst.set(saved_inst);
         self.instantiating = false;
         self.scopes.truncate(1);
@@ -605,22 +833,37 @@ impl<'a> Checker<'a> {
         self.cur_proc = saved_proc;
         self.deferred_lits = saved_deferred;
         self.leave(prev);
-        let inst = r?;
-        let p = &mut self.out.procs[inst];
-        p.instance = Some(Rc::new(sc));
-        p.inst = id;
-        self.poly_instances.insert(key, inst);
-        Ok(inst)
+        r
     }
 
-    pub(super) fn instantiate(&mut self, pid: usize, b: Bindings) -> PResult<usize> {
+    /// The instance of template `pid` for bindings `b`, created by a call at `at` (the
+    /// callee) in the procedure being checked. A new instance is one level deeper than that
+    /// procedure; beyond [`MAX_INSTANTIATION_DEPTH`] levels the template instantiates itself
+    /// with new bindings forever, reported as upstream `check_polymorphic_instantiation_depth`
+    /// (M5.5, audit A-04: Vili kept instantiating until it ran out of memory).
+    pub(super) fn instantiate(&mut self, pid: usize, b: Bindings, at: Span) -> PResult<usize> {
         let key = (pid, format!("{b:?}"));
         if let Some(&i) = self.poly_instances.get(&key) {
             return Ok(i);
         }
-        if self.nested_templates.contains_key(&pid) {
-            return self.instantiate_nested(pid, b, key);
+        let depth = self.cur_proc.and_then(|p| self.inst_depth.get(&p).copied()).unwrap_or(0).max(self.nested_depth) + 1;
+        if depth > MAX_INSTANTIATION_DEPTH {
+            let name = self.out.procs[pid].name.clone();
+            return Err(too_deep(at, &name));
         }
+        let inst = if self.nested_templates.contains_key(&pid) {
+            let saved = std::mem::replace(&mut self.nested_depth, depth);
+            let r = self.instantiate_nested(pid, b, key);
+            self.nested_depth = saved;
+            r?
+        } else {
+            self.instantiate_global(pid, b, key)?
+        };
+        self.inst_depth.insert(inst, depth);
+        Ok(inst)
+    }
+
+    fn instantiate_global(&mut self, pid: usize, b: Bindings, key: (usize, String)) -> PResult<usize> {
         let di = self.out.procs[pid].decl.expect("template declaration");
         let Decl::Proc { name, lit, attrs } = &self.file.decls[di] else { unreachable!() };
         let prev = self.enter_file(self.file.decl_file[di] as usize);
@@ -677,6 +920,55 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// Do the `where` clauses of template `pid` hold for bindings `b`? A procedure group
+    /// drops a member whose clauses do not (upstream `check_proc_group`; M5.5:
+    /// `big.set(x, "12")` chose `int_set_from_integer` with `T = string`). A clause that is
+    /// not a constant boolean is left to the instantiation to report.
+    pub(super) fn where_holds(&mut self, pid: usize, b: &Bindings) -> PResult<bool> {
+        let file: &'a File = self.file;
+        let Some(lit) = self.out.proc_lit(file, pid) else { return Ok(true) };
+        if lit.where_clauses.is_empty() {
+            return Ok(true);
+        }
+        let (f, outer) = self.template_env(pid);
+        let prev = self.enter_file(f);
+        let saved = self.scopes.split_off(1);
+        self.scopes.extend(outer);
+        let mut sc = Scope::default();
+        for (n, binding) in b {
+            let kind = match binding {
+                Binding::Type(t) => SymKind::TypeName(*t),
+                Binding::Const(t, v) => SymKind::Const { ty: *t, val: v.clone() },
+            };
+            let s = self.add_sym(Some(*n), Span::new(0, 0), kind);
+            sc.insert(*n, s);
+        }
+        self.scopes.push(sc);
+        let id = self.next_inst;
+        self.next_inst += 1;
+        let saved_inst = self.out.inst.replace(id);
+        let mut holds = Ok(true);
+        for &w in &lit.where_clauses {
+            match self.expr(self.ex(w), None) {
+                Ok(op) if matches!(op.val, Some(ConstVal::Bool(false))) => {
+                    holds = Ok(false);
+                    break;
+                }
+                Ok(_) => {}
+                Err(e) if e.cat == Category::Unsupported => {
+                    holds = Err(e);
+                    break;
+                }
+                Err(_) => {}
+            }
+        }
+        self.out.inst.set(saved_inst);
+        self.scopes.truncate(1);
+        self.scopes.extend(saved);
+        self.leave(prev);
+        holds
+    }
+
     /// Upstream `evaluate_where_clauses`: each clause must be a constant `true`.
     pub(super) fn where_clauses(&mut self, clauses: &[ExprId]) -> PResult<()> {
         for &w in clauses {
@@ -692,4 +984,20 @@ impl<'a> Checker<'a> {
         }
         Ok(())
     }
+}
+
+/// Upstream `MAX_POLYMORPHIC_INSTANTIATION_DEPTH` ("instantiations within core, vendor, examples,
+/// and tests nest at most 9 deep").
+pub(super) const MAX_INSTANTIATION_DEPTH: u32 = 100;
+
+/// Upstream's diagnostic for a polymorphic procedure or record instantiating itself with new
+/// bindings at every level.
+pub(super) fn too_deep(at: Span, name: &str) -> Diag {
+    Diag::new(
+        at,
+        Category::InvalidOp,
+        format!(
+            "Polymorphic instantiations are nested too deeply: the limit is {MAX_INSTANTIATION_DEPTH} levels. '{name}' probably instantiates itself with a new type each time"
+        ),
+    )
 }

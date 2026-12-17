@@ -17,16 +17,16 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
         self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub(crate) fn below(&mut self, n: usize) -> usize {
         if n == 0 { 0 } else { (self.next() % n as u64) as usize }
     }
 }
@@ -107,7 +107,7 @@ const SNIPPETS: &[&str] = &[
     "340282366920938463463374607431768211456",
 ];
 
-fn mutate(rng: &mut Rng, src: &[u8], other: &[u8]) -> Vec<u8> {
+pub(crate) fn mutate(rng: &mut Rng, src: &[u8], other: &[u8]) -> Vec<u8> {
     let mut v = src.to_vec();
     let rounds = 1 + rng.below(4);
     for _ in 0..rounds {
@@ -170,7 +170,7 @@ fn mutate(rng: &mut Rng, src: &[u8], other: &[u8]) -> Vec<u8> {
 }
 
 /// Run every phase on `src`; Ok(true) if the checker accepted it, Err on an oracle violation.
-fn check_one(src: &str) -> Result<bool, String> {
+pub(crate) fn check_one(src: &str) -> Result<bool, String> {
     let r = catch_unwind(AssertUnwindSafe(|| {
         let Ok(ast) = vili::parser::parse_file(src) else { return Ok(false) };
         let Ok(mut ck) = vili::check::check(&ast) else { return Ok(false) };
@@ -192,7 +192,7 @@ fn check_one(src: &str) -> Result<bool, String> {
     }
 }
 
-fn seed_inputs(env: &Env, seed: u64) -> Vec<Vec<u8>> {
+pub(crate) fn seed_inputs(env: &Env, seed: u64) -> Vec<Vec<u8>> {
     let mut seeds: Vec<Vec<u8>> = Vec::new();
     for dir in ["run", "reject", "unsupported", "abi"] {
         let mut files: Vec<PathBuf> = std::fs::read_dir(env.root.join("tests/odin").join(dir))

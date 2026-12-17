@@ -1,6 +1,15 @@
 # Contributing to Vili
 
-Vili is an experimental, pre-alpha project in a private repository. **No license has been chosen yet, so outside contributions cannot be accepted for now.** This file describes how work on the project is done.
+Vili is alpha software. **No license has been chosen yet, so outside contributions cannot be accepted for now.** Bug reports are welcome once the project is public; see "Reporting bugs" below. This file also describes how work on the project is done.
+
+## Reporting bugs
+
+A useful report contains:
+- `vili --version` and `sw_vers` output;
+- the smallest program that shows the problem, and the exact command;
+- what Vili did (its full output) and what the official Odin compiler `dev-2026-12` does with the same program.
+
+Wrong output from an executable that Vili built (a *miscompilation*) is the most serious kind of bug: please say so in the title. Report security problems privately instead (see [SECURITY.md](SECURITY.md)). An `[unsupported]` error is a known gap, not a bug (see [docs/release/KNOWN-LIMITATIONS.md](docs/release/KNOWN-LIMITATIONS.md)), but reports of which missing features matter to you are useful.
 
 ## Workflow
 
@@ -32,7 +41,7 @@ bash m2/verify.sh
 
 - Every supported language feature needs differential coverage against the pinned official compiler (`dev-2026-12`, `709b1cf`). Corpus programs go in `tests/odin/`, and the random generators in `crates/difftest` should be extended to cover the feature.
 - Every new machine instruction form must be validated against `llvm-mc` and `clang` (`difftest enc`).
-- Anything outside the supported subset must be rejected with an `unsupported` diagnostic. Never compile it on a best-effort basis.
+- Anything Vili does not implement must be rejected with an `unsupported` diagnostic. Never compile it on a best-effort basis.
 - A bug fix comes with a regression test.
 - Backend selection is always explicit: no silent fallback between backends.
 
@@ -46,7 +55,7 @@ bash m2/verify.sh
 
 ## Benchmarks and evidence
 
-- Never edit or delete recorded measurements in `m0/`, `m1/` or `m2/results/`. Add new runs alongside them.
+- Never edit or delete recorded measurements under any milestone's `results/` directory. Add new runs alongside them.
 - A performance claim needs a reproducible command, the raw data, and the configuration it ran under.
 
 ## AI assistance

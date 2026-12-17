@@ -1744,7 +1744,7 @@ impl<'a> Cg<'a> {
                 self.release_dying(i, &[*ptr, *val]);
             }
             InstKind::MemCopy { dst, src, size } => {
-                self.mem_copy(*dst, Some(*src), *size);
+                self.mem_move(*dst, *src, *size);
                 self.release_dying(i, &[*dst, *src]);
             }
             InstKind::MemZero { dst, size } => {
@@ -1841,6 +1841,146 @@ impl<'a> Cg<'a> {
             let ra = self.use_g(a, S0);
             let rb = self.use_g(b, S1);
             self.e(enc::cmp_reg(Sz::X, ra, rb));
+        }
+    }
+
+    /// `MemCopy`, with `memmove` semantics (M5.5, audit A-02: `p^ = q^` through two pointers
+    /// into one object may overlap partially). Registers: S0 = source, S1 = destination,
+    /// S2 = loop counter, AT/S2 and F0/F1 = data.
+    /// - Up to 32 bytes, every byte is loaded before any is stored: at most four overlapping
+    ///   8-byte windows (smaller sizes: one or two windows of 1, 2 or 4 bytes).
+    /// - Larger copies test the direction at run time. Forward (`dst <= src`, unsigned) copies
+    ///   16-byte chunks then the tail pieces in ascending order; backward (`dst > src`) the tail
+    ///   pieces then the chunks in descending order. Each chunk or piece is loaded before it is
+    ///   stored, so a store never overwrites source bytes that are still to be read: forward,
+    ///   every source byte below the stored range has been read; backward, every one above it.
+    fn mem_move(&mut self, dst: ValueId, src: ValueId, size: u32) {
+        if size == 0 {
+            return;
+        }
+        let n = size as i64;
+        if size <= 32 {
+            let s_base = self.use_g_nz(src, S0);
+            let d_base = self.use_g_nz(dst, S1);
+            let (a, b) = (Rt::X(AT), Rt::X(S2));
+            let w: &[(Mem, i64, Rt)] = match size {
+                1 => &[(Mem::B, 0, a)],
+                2 => &[(Mem::H, 0, a)],
+                3 => &[(Mem::H, 0, a), (Mem::B, 2, b)],
+                4 => &[(Mem::W, 0, a)],
+                5..=7 => &[(Mem::W, 0, a), (Mem::W, n - 4, b)],
+                8 => &[(Mem::X, 0, a)],
+                9..=16 => &[(Mem::X, 0, a), (Mem::X, n - 8, b)],
+                _ => &[(Mem::X, 0, a), (Mem::X, 8, b), (Mem::D, n - 16, Rt::V(F0)), (Mem::D, n - 8, Rt::V(F1))],
+            };
+            for &(m, o, r) in w {
+                self.mem(Ls::Ldr(m), r, s_base, o);
+            }
+            for &(m, o, r) in w {
+                self.mem(Ls::Str(m), r, d_base, o);
+            }
+            return;
+        }
+        let k = size / 16;
+        let mut tail = Vec::new();
+        let mut o = 0i64;
+        let r = (size % 16) as i64;
+        while o < r {
+            let m = match r - o {
+                8.. => Mem::X,
+                4..=7 => Mem::W,
+                2..=3 => Mem::H,
+                _ => Mem::B,
+            };
+            tail.push((m, o));
+            o += m.bytes();
+        }
+        if size <= INLINE_MEM {
+            let s_base = self.use_g_nz(src, S0);
+            let d_base = self.use_g_nz(dst, S1);
+            let start = (k * 16) as i64;
+            let chunk = |me: &mut Self, i: u32| {
+                let o = (i * 16) as i64;
+                me.e(enc::pair(true, Idx::Offset, Rt::X(AT), Rt::X(S2), s_base, o));
+                me.e(enc::pair(false, Idx::Offset, Rt::X(AT), Rt::X(S2), d_base, o));
+            };
+            let piece = |me: &mut Self, m: Mem, o: i64| {
+                me.mem(Ls::Ldr(m), Rt::X(AT), s_base, start + o);
+                me.mem(Ls::Str(m), Rt::X(AT), d_base, start + o);
+            };
+            self.e(enc::cmp_reg(Sz::X, d_base, s_base));
+            let to_back = self.placeholder();
+            for i in 0..k {
+                chunk(self, i);
+            }
+            for &(m, o) in &tail {
+                piece(self, m, o);
+            }
+            let to_end = self.placeholder();
+            let back = self.code.len();
+            for &(m, o) in tail.iter().rev() {
+                piece(self, m, o);
+            }
+            for i in (0..k).rev() {
+                chunk(self, i);
+            }
+            let end = self.code.len();
+            self.patch(to_back, enc::b_cond(Cond::Hi, (back - to_back) as i64 * 4));
+            self.patch(to_end, enc::b((end - to_end) as i64 * 4));
+            return;
+        }
+        let s_base = self.own_g(src, S0);
+        let d_base = self.own_g(dst, S1);
+        self.e(enc::cmp_reg(Sz::X, d_base, s_base));
+        let to_back = self.placeholder();
+        // Forward: chunks with post-increment, then the tail at the advanced bases.
+        self.mov_imm(Sz::X, S2, k as u64);
+        let top = self.code.len();
+        self.e(enc::pair(true, Idx::Post, Rt::V(F0), Rt::V(F1), s_base, 16));
+        self.e(enc::pair(false, Idx::Post, Rt::V(F0), Rt::V(F1), d_base, 16));
+        self.e(enc::subs_imm(Sz::X, S2, S2, 1, false));
+        let up = (top as i64 - self.code.len() as i64) * 4;
+        self.e(enc::b_cond(Cond::Ne, up));
+        for &(m, o) in &tail {
+            self.mem(Ls::Ldr(m), Rt::X(AT), s_base, o);
+            self.mem(Ls::Str(m), Rt::X(AT), d_base, o);
+        }
+        let to_end = self.placeholder();
+        // Backward: the bases move to the tail, the tail is copied highest piece first, then
+        // the chunks with pre-decrement.
+        let back = self.code.len();
+        self.add_off(s_base, s_base, n - r);
+        self.add_off(d_base, d_base, n - r);
+        for &(m, o) in tail.iter().rev() {
+            self.mem(Ls::Ldr(m), Rt::X(AT), s_base, o);
+            self.mem(Ls::Str(m), Rt::X(AT), d_base, o);
+        }
+        self.mov_imm(Sz::X, S2, k as u64);
+        let top = self.code.len();
+        self.e(enc::pair(true, Idx::Pre, Rt::V(F0), Rt::V(F1), s_base, -16));
+        self.e(enc::pair(false, Idx::Pre, Rt::V(F0), Rt::V(F1), d_base, -16));
+        self.e(enc::subs_imm(Sz::X, S2, S2, 1, false));
+        let up = (top as i64 - self.code.len() as i64) * 4;
+        self.e(enc::b_cond(Cond::Ne, up));
+        let end = self.code.len();
+        self.patch(to_back, enc::b_cond(Cond::Hi, (back - to_back) as i64 * 4));
+        self.patch(to_end, enc::b((end - to_end) as i64 * 4));
+    }
+
+    /// Reserve one instruction for a branch patched by [`Self::patch`].
+    fn placeholder(&mut self) -> usize {
+        self.code.push(enc::NOP);
+        self.code.len() - 1
+    }
+
+    fn patch(&mut self, at: usize, r: Result<u32, enc::EncError>) {
+        match r {
+            Ok(w) => self.code[at] = w,
+            Err(e) => {
+                if self.err.is_none() {
+                    self.err = Some(format!("{}: internal error: {e}", self.f.name));
+                }
+            }
         }
     }
 

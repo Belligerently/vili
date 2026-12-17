@@ -32,7 +32,14 @@ impl<'a> Checker<'a> {
             ExprKind::AddrOf(x) => {
                 let xe = self.ex(x);
                 let inner = strip_parens(self.file, xe);
-                let o = self.expr(xe, None)?;
+                // `&{...}` with a pointer hint: the literal takes the pointed-to type (upstream
+                // `check_unary_expr`; M5.5, found by `--check-all` in core:os
+                // `kq.kevent(..., &{tv_sec = ..., tv_nsec = ...})`).
+                let inner_hint = match (inner.kind, hint.and_then(|h| self.base_kind(h))) {
+                    (ExprKind::Compound { ty: None, .. }, Some(TypeKind::Pointer(t))) => Some(t),
+                    _ => None,
+                };
+                let o = self.expr(xe, inner_hint)?;
                 self.expect_value(xe, &o)?;
                 let compound = matches!(inner.kind, ExprKind::Compound { .. });
                 // `&m[k]` (M5, upstream `Addressing_MapIndex`): a pointer to the value, or
@@ -40,6 +47,32 @@ impl<'a> Checker<'a> {
                 if self.is_map_index(inner) {
                     let t = self.out.tt.pointer(o.ty);
                     return Ok(Operand::value(t, None));
+                }
+                // `&u.(T)` and `&u.?` (M5.5, upstream `Addressing_OptionalOk`): a pointer to the
+                // asserted variant within the union (or the `any`'s data), after the same
+                // check. An addressable union is pointed into; another value is copied first.
+                // Upstream `check_is_not_addressable`: the union must be addressable; an
+                // `any`'s data is pointed to whatever the `any` is.
+                if let ExprKind::TypeAssert { x: u, .. } | ExprKind::MaybeUnwrap(u) = inner.kind {
+                    let ue = self.ex(u);
+                    let addressable = self.out.addressable_asserts.contains(&self.out.key(ue.id.0));
+                    let ut = self.out.types[ue.id.0 as usize];
+                    // Through a pointer (M5.5): the union it points to is addressable.
+                    let via_ptr = matches!(self.base_kind(ut), Some(TypeKind::Pointer(i)) if matches!(i.core(), Core::Union | Core::Any));
+                    if addressable || via_ptr || ut.core() == Core::Any {
+                        if addressable {
+                            self.note_addr_taken(strip_parens(self.file, ue));
+                        }
+                        // A failure reports through `runtime.type_assertion_check_*` at the
+                        // `&` (upstream `lb_build_unary_and`).
+                        self.record_check_loc(e.id.0, e.span.lo);
+                        if self.prog.runtime.is_some() {
+                            self.runtime_proc("type_assertion_check_with_context", e.span)?;
+                            self.runtime_proc("type_assertion_check_contextless", e.span)?;
+                        }
+                        let t = self.out.tt.pointer(o.ty);
+                        return Ok(Operand::value(t, None));
+                    }
                 }
                 if !o.addr && !compound {
                     if let Some(SymKind::Var { is_param: true, .. }) = self.sym_kind_of(inner) {
@@ -70,7 +103,7 @@ impl<'a> Checker<'a> {
                 if let Some(s) = self.package_selector(self.ex(x), &name)? {
                     return self.sym_operand(e, s, self.nm(&name));
                 }
-                self.selector(e, self.ex(x), name)
+                self.selector(e, self.ex(x), name, hint)
             }
             ExprKind::ImplicitSel(name) => {
                 // A union hint (M5, upstream `attempt_implicit_selector_expr`): the member of
@@ -93,6 +126,16 @@ impl<'a> Checker<'a> {
                 let xe = self.ex(x);
                 let o = self.expr(xe, None)?;
                 self.expect_value(xe, &o)?;
+                // Through one pointer to a union or `any` (upstream `type_deref`; M5.5).
+                let o = match self.base_kind(o.ty) {
+                    Some(TypeKind::Pointer(inner)) if matches!(inner.core(), Core::Union | Core::Any) => {
+                        Operand { ty: inner, val: None, kind: OpKind::Value, addr: false }
+                    }
+                    _ => o,
+                };
+                if o.addr {
+                    self.out.addressable_asserts.insert(self.out.key(xe.id.0));
+                }
                 let ty = match e.kind {
                     ExprKind::TypeAssert { ty, .. } => Some(ty),
                     _ => None,
@@ -110,6 +153,17 @@ impl<'a> Checker<'a> {
                 // must have a union type with only one variant").
                 let Some(ty) = ty else {
                     let vs = if o.ty.core() == Core::Union { self.union_variants(o.ty) } else { Vec::new() };
+                    // With several variants, the hint names one (upstream; M5.5:
+                    // `tlsf.ffs(test.v.?)` for a `union{u32, uint}` in tests/core/mem, the
+                    // group's candidates giving the hint).
+                    if vs.len() > 1
+                        && let Some(h) = hint
+                        && let Some(&v) = vs.iter().find(|&&v| self.out.tt.identical(v, h))
+                    {
+                        self.need_type_info(o.ty);
+                        self.need_type_info(v);
+                        return Ok(Operand::value(v, None));
+                    }
                     if vs.len() != 1 {
                         return err(
                             at(xe.span),
@@ -163,6 +217,26 @@ impl<'a> Checker<'a> {
                         format!("Cannot transmute '{}' from '{}' ({fs} bytes) to '{}' ({ts} bytes)", self.text(xe), self.tname(from), self.tname(t)),
                     );
                 }
+                // Upstream `check_transmute`: an integer constant transmuted to an integer type
+                // of the same internal byte order stays a constant, reinterpreted in the
+                // target's signedness (M5.5: `core:sys/kqueue`). To a `bit_set` it is a
+                // constant too (see `const_compound`).
+                if let Some(ConstVal::Int(v)) = &o.val
+                    && from.native().is_integer()
+                    && t.native().is_integer()
+                    && from.is_big_endian() == t.is_big_endian()
+                {
+                    let bits = ts * 8;
+                    let m = BigInt::from_u128(1).shl(bits);
+                    let mut w = v.divrem(&m).1;
+                    if w.is_neg() {
+                        w = w.add(&m);
+                    }
+                    if t.native().signed() && w.bits() == bits {
+                        w = w.sub(&m);
+                    }
+                    return Ok(Operand::value(t, Some(ConstVal::Int(w))));
+                }
                 Ok(Operand::value(t, None))
             }
             ExprKind::PointerType(_) | ExprKind::MultiPointerType(_) | ExprKind::ArrayType { .. } | ExprKind::SliceType(_) | ExprKind::TypeLit(_) => {
@@ -177,7 +251,7 @@ impl<'a> Checker<'a> {
             ExprKind::PolyType { name, .. } => match self.lookup(name.sym) {
                 Some(s) if matches!(self.out.syms[s].kind, SymKind::Const { .. } | SymKind::TypeName(_)) => self.sym_operand(e, s, self.nm(&name)),
                 Some(_) => err(at(e.span), Category::TypeMismatch, format!("'{}' is not a type", self.text(e))),
-                None => err(at(e.span), Category::Unsupported, format!("'{}' is not supported by Vili (M1 subset)", self.text(e))),
+                None => err(at(e.span), Category::Unsupported, format!("'{}' is not supported by Vili yet", self.text(e))),
             },
             ExprKind::Proc(i) => {
                 let lit = &self.file.procs[i as usize];
@@ -201,7 +275,7 @@ impl<'a> Checker<'a> {
             ExprKind::OrReturn(x) => self.or_return(e, x, hint),
             ExprKind::OrElse { x, y } => self.or_else(e, x, y, hint),
             ExprKind::OrBranch { x, is_continue, label } => self.or_branch(e, x, is_continue, label),
-            _ => err(at(e.span), Category::Unsupported, format!("'{}' is not supported by Vili (M1 subset)", self.text(e))),
+            _ => err(at(e.span), Category::Unsupported, format!("'{}' is not supported by Vili yet", self.text(e))),
         }
     }
 
@@ -210,8 +284,9 @@ impl<'a> Checker<'a> {
         let o = self.expr(i, Some(TypeId::int(IntTy::Int)))?;
         self.expect_value(i, &o)?;
         let t = if o.ty.is_untyped() { TypeId::int(IntTy::Int) } else { o.ty };
-        // An integer or an enum value (upstream `check_index_value`, M5).
-        if !(t.is_integer() || t.core() == Core::Enum) {
+        // An integer (endian-specific included, M5.5) or an enum value (upstream
+        // `check_index_value`, M5).
+        if !(t.is_integer() || matches!(t.core(), Core::Enum | Core::EndianInt(..))) {
             return err(at(i.span), Category::TypeMismatch, format!("Index '{}' must be an integer", self.text(i)));
         }
         self.convert(i, &o, t, "index")
@@ -239,8 +314,9 @@ impl<'a> Checker<'a> {
         let o = self.expr(i, Some(TypeId::int(IntTy::Int)))?;
         self.expect_value(i, &o)?;
         let t = if o.ty.is_untyped() { TypeId::int(IntTy::Int) } else { o.ty };
-        // An integer or an enum value (upstream `check_index_value`, M5).
-        if !(t.is_integer() || t.core() == Core::Enum) {
+        // An integer (endian-specific included, M5.5) or an enum value (upstream
+        // `check_index_value`, M5).
+        if !(t.is_integer() || matches!(t.core(), Core::Enum | Core::EndianInt(..))) {
             return err(at(i.span), Category::TypeMismatch, format!("Index '{}' must be an integer", self.text(i)));
         }
         self.convert(i, &o, t, "index")?;
@@ -426,20 +502,120 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn selector(&mut self, e: &Expr, x: &Expr, name: Name) -> PResult<Operand> {
+    /// The value of field `index` (named `fname`) of a constant compound literal `x` names, if
+    /// that field is given a basic constant (upstream: a selector on a constant compound
+    /// value is a constant; M5.5, `core:compress/lzma` `int(LZIP_PROPERTIES.lc)`).
+    fn const_field(&self, x: &Expr, index: usize, fname: &str) -> Option<ConstVal> {
+        let x = strip_parens(self.file, x);
+        let s = self.out.ident(x.id)?;
+        let SymKind::ConstExpr { expr, .. } = self.out.syms[s].kind else { return None };
+        let lit = strip_parens(self.file, self.ex(expr));
+        let ExprKind::Compound { elems, .. } = lit.kind else { return None };
+        let elems = self.ls(elems);
+        let el = match elems.first().map(|&el| self.ex(el).kind) {
+            Some(ExprKind::FieldValue { .. }) => elems.iter().find_map(|&el| match self.ex(el).kind {
+                ExprKind::FieldValue { field, value } if self.text(self.ex(field)) == fname => Some(value),
+                _ => None,
+            })?,
+            _ => *elems.get(index)?,
+        };
+        self.out.const_of(strip_parens(self.file, self.ex(el)).id).cloned()
+    }
+
+    /// `x.name` on an array (upstream `lookup_field_with_selection` and `check_selector`):
+    /// `x`..`w` / `r`..`a` name the first four elements of an array of at most four; two to
+    /// four such letters, not mixing the two sets, make a swizzle, a new array of those
+    /// elements (`[n]elem`, or the hint or `x`'s own type when it fits).
+    #[allow(clippy::too_many_arguments)]
+    fn array_swizzle(
+        &mut self,
+        e: &Expr,
+        x: &Expr,
+        o: &Operand,
+        name: &Name,
+        fname: &str,
+        st: TypeId,
+        len: u64,
+        elem: TypeId,
+        deref: bool,
+        hint: Option<TypeId>,
+    ) -> PResult<Operand> {
+        let idx = |c: u8| -> Option<(u8, bool)> {
+            let xyzw = b"xyzw".iter().position(|&k| k == c).map(|i| (i as u8, true));
+            xyzw.or_else(|| b"rgba".iter().position(|&k| k == c).map(|i| (i as u8, false)))
+        };
+        let b = fname.as_bytes();
+        let no_field = || err(at(e.span), Category::Undeclared, format!("'{}' of type '{}' has no field '{fname}'", self.text(x), self.tname(o.ty)));
+        if b.len() == 1 {
+            let Some((i, _)) = idx(b[0]) else { return no_field() };
+            if len > 4 || u64::from(i) >= len {
+                return no_field();
+            }
+            let esz = self.size_of(elem, e.span)?;
+            self.out.selections.insert(self.out.key(e.id.0), Selection::Builtin { off: (u64::from(i) * esz) as u32, deref });
+            return Ok(Operand { ty: elem, val: None, kind: OpKind::Value, addr: o.addr || deref });
+        }
+        let parts: Option<Vec<(u8, bool)>> = b.iter().map(|&c| idx(c)).collect();
+        let Some(parts) = parts.filter(|p| (2..=4).contains(&p.len())) else { return no_field() };
+        if parts.iter().any(|p| p.1) && parts.iter().any(|p| !p.1) {
+            return err(at(e.span), Category::InvalidOp, format!("Mixture of swizzle kinds for field index, got {}", self.text(x)));
+        }
+        let mut indices = 0u8;
+        for (k, &(i, xyzw)) in parts.iter().enumerate() {
+            if u64::from(i) >= len {
+                let c = if xyzw { b"xyzw"[i as usize] } else { b"rgba"[i as usize] } as char;
+                return err(at(name.span), Category::InvalidOp, format!("Swizzle value is out of bounds, got {c}, max count {len}"));
+            }
+            indices |= i << (2 * k);
+        }
+        let count = parts.len() as u64;
+        let ty = match hint.and_then(|h| self.base_kind(h).map(|k| (h, k))) {
+            Some((h, TypeKind::Array { len: hl, elem: he })) if hl == count && he == elem => h,
+            _ if count == len => st,
+            _ => self.out.tt.array(count, elem),
+        };
+        self.out.selections.insert(self.out.key(e.id.0), Selection::Swizzle { indices, count: count as u8, deref });
+        if o.addr || deref {
+            self.out.swizzle_vars.insert(self.out.key(e.id.0));
+        }
+        Ok(Operand { ty, val: None, kind: OpKind::Value, addr: false })
+    }
+
+    fn selector(&mut self, e: &Expr, x: &Expr, name: Name, hint: Option<TypeId>) -> PResult<Operand> {
         let o = self.expr(x, None)?;
         match o.kind {
             OpKind::TypeExpr(t) if t.core() == Core::Enum => return self.enum_member(t, &name),
+            // `Set.Member` for `Set :: bit_set[Enum]`: the element's member (upstream
+            // `check_selector`; M5.5, found by `--check-all` in core:sys/darwin).
+            OpKind::TypeExpr(t)
+                if let Some(TypeKind::BitSet { elem, .. }) = self.base_kind(t)
+                    && elem.core() == Core::Enum =>
+            {
+                return self.enum_member(elem, &name);
+            }
+            // A parameter of a polymorphic record instance, through its type (upstream: the
+            // instance's scope holds them; M5.5: `where C.D <= .Both` in `core:sync/chan`).
+            OpKind::TypeExpr(t)
+                if let Some(b) = self.record_instance_of.get(&t).and_then(|(_, b)| b.iter().find(|(n, _)| *n == name.sym)).map(|(_, b)| b.clone()) =>
+            {
+                return Ok(match b {
+                    super::poly::Binding::Type(bt) => Operand { ty: bt, val: None, kind: OpKind::TypeExpr(bt), addr: false },
+                    super::poly::Binding::Const(ct, v) => Operand::value(ct, Some(v)),
+                });
+            }
             OpKind::TypeExpr(t) => {
                 return err(at(name.span), Category::InvalidOp, format!("'{}' is not a declared field or member of type '{}'", self.nm(&name), self.tname(t)));
             }
             _ => self.expect_value(x, &o)?,
         }
         let (st, deref) = match self.base_kind(o.ty) {
-            Some(TypeKind::Pointer(inner)) if matches!(inner.core(), Core::Struct | Core::DynArray | Core::Map | Core::Any) => (inner, true),
+            Some(TypeKind::Pointer(inner)) if matches!(inner.core(), Core::Struct | Core::DynArray | Core::Map | Core::Any | Core::Array) => (inner, true),
             _ => (o.ty, false),
         };
         let fname = self.nm(&name).to_string();
+        if let Some(TypeKind::Array { len, elem }) = self.base_kind(st) {
+            return self.array_swizzle(e, x, &o, &name, &fname, st, len, elem, deref, hint);
+        }
         if st.core() == Core::Any && matches!(fname.as_str(), "data" | "id") {
             // `Raw_Any{data: rawptr, id: typeid}`.
             let (off, ty) = if fname == "data" { (0, TypeId::RAWPTR) } else { (8, TypeId::TYPEID) };
@@ -457,7 +633,8 @@ impl<'a> Checker<'a> {
         match self.struct_field(st, &fname) {
             Some((index, fty)) => {
                 self.out.selections.insert(self.out.key(e.id.0), Selection::Field { index, deref });
-                Ok(Operand { ty: fty, val: None, kind: OpKind::Value, addr: o.addr || deref })
+                let val = if deref { None } else { self.const_field(x, index as usize, &fname) };
+                Ok(Operand { ty: fty, val, kind: OpKind::Value, addr: o.addr || deref })
             }
             None => {
                 if let Some((path, fty)) = self.using_field(st, &fname, e.span)? {
@@ -474,6 +651,15 @@ impl<'a> Checker<'a> {
                 err(at(e.span), Category::Undeclared, format!("'{}' of type '{}' has no field '{fname}'", self.text(x), self.tname(o.ty)))
             }
         }
+    }
+
+    /// Whether a `using` field of struct `t`, at any depth, is a `#raw_union`.
+    fn has_raw_union_using(&self, t: TypeId) -> bool {
+        let Some(TypeKind::Struct(s)) = self.base_kind(t) else { return false };
+        s.fields.iter().filter(|f| f.using).any(|f| match self.base_kind(f.ty) {
+            Some(TypeKind::Struct(inner)) => inner.raw_union || self.has_raw_union_using(f.ty),
+            _ => false,
+        })
     }
 
     /// `name` found through the `using` fields of struct `st` (breadth first, as upstream
@@ -610,6 +796,7 @@ impl<'a> Checker<'a> {
                 }
                 if named.first().copied().unwrap_or(false) {
                     let mut seen: Vec<u32> = Vec::new();
+                    let mut promoted = Vec::new();
                     for &el in elems {
                         let ExprKind::FieldValue { field, value } = self.ex(el).kind else { unreachable!() };
                         let fe = self.ex(field);
@@ -618,6 +805,34 @@ impl<'a> Checker<'a> {
                         };
                         let fname = self.sym_str(fsym).to_string();
                         let Some((idx, fty)) = self.struct_field(t, &fname) else {
+                            // A field reached through `using` fields (M5.5 hardening,
+                            // upstream test 3973_valid): stored at its offset.
+                            if let Some((path, fty)) = self.using_field(t, &fname, fe.span)? {
+                                let UsingPath::Direct(off) = path else {
+                                    return err(
+                                        at(fe.span),
+                                        Category::InvalidOp,
+                                        format!("Cannot assign to the nested anonymous indirect field '{fname}' in a structure literal"),
+                                    );
+                                };
+                                if self.has_raw_union_using(t) {
+                                    return err(
+                                        at(fe.span),
+                                        Category::Unsupported,
+                                        "fields reached through 'using' in a literal of a struct with a '#raw_union' 'using' field are not supported by Vili yet",
+                                    );
+                                }
+                                if promoted.contains(&fsym) {
+                                    return err(at(fe.span), Category::Redeclared, format!("Duplicate or reused field '{fname}' in structure literal"));
+                                }
+                                promoted.push(fsym);
+                                self.out.promoted_elems.insert(self.out.key(el.0), (off, fty));
+                                let ve = self.ex(value);
+                                let vo = self.expr(ve, Some(fty))?;
+                                self.expect_value_for(ve, &vo, fty)?;
+                                self.convert(ve, &vo, fty, "structure literal")?;
+                                continue;
+                            }
                             return err(at(fe.span), Category::Undeclared, format!("Unknown field '{fname}' in structure literal"));
                         };
                         if seen.contains(&idx) {
@@ -650,24 +865,66 @@ impl<'a> Checker<'a> {
                         }
                     }
                 } else {
+                    // A call with several results fills as many fields (M5.5 hardening,
+                    // upstream test 6853): `field_elems` holds its first field.
                     let nf = st.fields.len();
-                    if elems.len() > nf {
-                        return err(
-                            at(self.ex(elems[nf]).span),
-                            Category::ArgCount,
-                            format!("Too many values in structure literal, expected {nf}, got {}", elems.len()),
-                        );
-                    }
-                    if !elems.is_empty() && elems.len() < nf {
-                        return err(at(e.span), Category::ArgCount, format!("Too few values in structure literal, expected {nf}, got {}", elems.len()));
-                    }
-                    for (k, &el) in elems.iter().enumerate() {
+                    let too_many = |l: &Self, at_el: ExprId, got: usize| -> PResult<Operand> {
+                        err(at(l.ex(at_el).span), Category::ArgCount, format!("Too many values in structure literal, expected {nf}, got {got}"))
+                    };
+                    let mut k = 0usize;
+                    for (i, &el) in elems.iter().enumerate() {
+                        if k >= nf {
+                            return too_many(self, el, k + elems.len() - i);
+                        }
                         let fty = st.fields[k].ty;
                         self.out.field_elems.insert(self.out.key(el.0), k as u32);
                         let ve = self.ex(el);
-                        let vo = self.expr(ve, Some(fty))?;
+                        let inner = strip_parens(self.file, ve);
+                        let several = matches!(inner.kind, ExprKind::Call { callee, .. } if self.may_have_several_results(self.ex(callee)))
+                            && self.optional_results(inner).is_none();
+                        let vo = self.expr(ve, if several { None } else { Some(fty) })?;
+                        if let OpKind::Tuple(ts) = &vo.kind {
+                            if k + ts.len() > nf {
+                                return err(
+                                    at(ve.span),
+                                    Category::ArgCount,
+                                    format!("Expansion overflows structure literal, expected {nf}, got {}", k + ts.len() + elems.len() - i - 1),
+                                );
+                            }
+                            for (j, &from) in ts.iter().enumerate() {
+                                let to = st.fields[k + j].ty;
+                                if to.core() == Core::Any && from.core() != Core::Any {
+                                    return err(
+                                        at(ve.span),
+                                        Category::Unsupported,
+                                        "a call with several results filling 'any' fields is not supported by Vili yet",
+                                    );
+                                }
+                                if !(from == to || self.out.tt.identical(from, to) || self.implicitly(from, to)) {
+                                    return err(
+                                        at(ve.span),
+                                        Category::TypeMismatch,
+                                        format!(
+                                            "Cannot assign value '{}' of type '{}' to '{}' in a structure literal",
+                                            self.text(ve),
+                                            self.tname(from),
+                                            self.tname(to)
+                                        ),
+                                    );
+                                }
+                            }
+                            self.out.multi_elems.insert(self.out.key(el.0));
+                            k += ts.len();
+                            continue;
+                        }
                         self.expect_value_for(ve, &vo, fty)?;
                         self.convert(ve, &vo, fty, "structure literal")?;
+                        k += 1;
+                    }
+                    if !elems.is_empty() && k < nf {
+                        // At the closing brace, as upstream (`cl->close`).
+                        let close = Span::new(e.span.hi as usize - 1, e.span.hi as usize);
+                        return err(at(close), Category::ArgCount, format!("Too few values in structure literal, expected {nf}, got {k}"));
                     }
                 }
                 Ok(Operand::value(t, None))
@@ -729,6 +986,20 @@ impl<'a> Checker<'a> {
                             format!("Index {len} is out of bounds (0..<{len}) for array literal"),
                         );
                     }
+                    // Positional elements must fill a fixed array; an enumerated array takes
+                    // only `field = value` elements (M5.5 final audit: both were accepted;
+                    // upstream `check_compound_literal`, at the literal).
+                    if index.is_some() && !elems.is_empty() {
+                        let msg = if (elems.len() as u64) < len {
+                            format!("Expected {len} values for this enumerated array literal, got {}", elems.len())
+                        } else {
+                            "Enumerated array literals must only have 'field = value' elements, bare elements are not allowed".to_string()
+                        };
+                        return err(at(e.span), Category::InvalidOp, msg);
+                    }
+                    if matches!(k, TypeKind::Array { .. }) && !elems.is_empty() && (elems.len() as u64) < len {
+                        return err(at(e.span), Category::ArgCount, format!("Expected {len} values for this array literal, got {}", elems.len()));
+                    }
                     for &el in elems {
                         let ve = self.ex(el);
                         let vo = self.expr(ve, Some(elem))?;
@@ -781,6 +1052,21 @@ impl<'a> Checker<'a> {
             // Upstream: an empty literal of any other type is its zero value (`T{}` in
             // generic code with `T = int`).
             _ if elems.is_empty() => Ok(Operand::value(t, None)),
+            // `#+feature dynamic-literals` enables literals of dynamic arrays and maps; Vili
+            // does not implement them yet (M5.5: an explicit diagnostic, not a type error).
+            Some(TypeKind::DynArray(_) | TypeKind::Map { .. })
+                if self
+                    .file
+                    .file_tags
+                    .get(self.cur_file)
+                    .is_some_and(|tags| tags.iter().any(|tg| tg.name == "feature" && tg.value.split([',', ' ']).any(|f| f.trim() == "dynamic-literals"))) =>
+            {
+                err(
+                    at(e.span),
+                    Category::Unsupported,
+                    "compound literals of dynamic arrays and maps ('#+feature dynamic-literals') are not supported by Vili yet",
+                )
+            }
             _ => err(at(e.span), Category::TypeMismatch, format!("Invalid type '{}' for a compound literal", self.tname(t))),
         }
     }

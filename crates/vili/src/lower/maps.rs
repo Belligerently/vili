@@ -129,7 +129,7 @@ impl<'a> Lower<'a> {
             match self.place(x) {
                 Place::Var(var) => return self.var_addr(var),
                 Place::Mem(p) => return p,
-                Place::Discard | Place::Map { .. } => {}
+                Place::Discard | Place::Map { .. } | Place::Swizzle { .. } => {}
             }
         }
         let v = self.val(x);

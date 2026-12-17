@@ -115,6 +115,10 @@ pub enum UnaryOp {
     Neg,
     Not,
     BitNot,
+    /// `*x`: not an Odin operator; parsed (as upstream) so the checker can report it.
+    CDeref,
+    /// `**x`: upstream's `expand_values` operator (parsed; not supported by Vili yet).
+    ExpandValues,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -335,6 +339,11 @@ pub enum ExprKind {
         args: ExprList,
     },
     /// `#force_inline f(x)` (inline true) or `#force_no_inline f(x)`.
+    /// An `asm(...) -> ... [...] { ... }` template or an `asm { ... }` group (M5.5: recognised
+    /// and skipped by the parser; the checker reports it as unsupported).
+    Asm,
+    /// `#must_tail f(x)` (parsed; Vili does not guarantee tail calls yet).
+    MustTail(ExprId),
     InlineCall {
         inline: bool,
         x: ExprId,
@@ -444,6 +453,10 @@ pub struct StructField {
     pub ty: ExprId,
     /// `using name: T`.
     pub using: bool,
+    /// `#subtype name: T` (M5.5): a subtype for conversions, without promoted names.
+    pub subtype: bool,
+    /// `#soa_split` (M5.5: parsed; not supported).
+    pub soa_split: Option<Span>,
     /// Field tag string (raw bytes), e.g. `json:"x"`.
     pub tag: Option<LitId>,
 }
@@ -527,6 +540,8 @@ pub enum StmtKind {
     ForRange {
         label: Option<Name>,
         var: Option<Name>,
+        /// `for v, i in lo..<hi`: the iteration count, an `int` from 0 (M5.5).
+        index: Option<Name>,
         lo: ExprId,
         hi: ExprId,
         inclusive: bool,
@@ -643,7 +658,9 @@ pub struct ProcLit {
     pub params: Vec<Param>,
     /// Results: `-> T` is one unnamed result; `-> (a: T, b: U)` named ones.
     pub results: Vec<(Option<Name>, ExprId)>,
-    /// Default values of named results, parallel to `results` (rare).
+    /// Default values of named results, parallel to `results` (rare). For `name := value`
+    /// (a result whose type is inferred, M5.5) the result's type expression *is* its default
+    /// value: `results[i].1 == result_defaults[i]` (see [`ProcLit::result_inferred`]).
     pub result_defaults: Vec<Option<ExprId>>,
     /// `-> !`
     pub diverging: bool,
@@ -657,6 +674,13 @@ pub struct ProcLit {
     /// `#no_bounds_check`, `#bounds_check`, ...
     pub tags: Vec<Name>,
     pub where_clauses: Vec<ExprId>,
+}
+
+impl ProcLit {
+    /// Whether result `i` is `name := value`: its type is the default value's type.
+    pub fn result_inferred(&self, i: usize) -> bool {
+        self.result_defaults.get(i).copied().flatten() == Some(self.results[i].1)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -717,6 +741,9 @@ pub enum Decl {
         name: Option<Name>,
         /// One path, or several for `foreign import x { "a", "b" }`.
         paths: Vec<(String, Span)>,
+        /// Entries of the braced form that are not plain string literals: constant
+        /// expressions (`LIB_PATH`, `"a" when X else "b"`), evaluated by the checker.
+        exprs: Vec<ExprId>,
         attrs: Vec<Attribute>,
     },
     ForeignBlock {

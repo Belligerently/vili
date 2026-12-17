@@ -24,6 +24,8 @@ pub struct RecordTemplate {
     pub file: usize,
     /// Offset of the declaration's name.
     pub lo: u32,
+    /// The record literal's span (upstream reports record errors at its keyword).
+    pub span: Span,
 }
 
 /// One instantiation argument, checked in the caller's context.
@@ -193,7 +195,9 @@ impl<'a> Checker<'a> {
                         let Some(v) = op.val.clone() else {
                             return err(at(de.span), Category::InvalidOp, "Expected a constant default value");
                         };
-                        let v = self.represent(de, &v, op.ty, pt, false)?;
+                        // As an argument: a typed default (`Direction.Both`, M5.5:
+                        // `core:sync/chan`) is assigned, an untyped one represented.
+                        let v = if !op.ty.is_untyped() && (op.ty == pt || self.implicitly(op.ty, pt)) { v } else { self.represent(de, &v, op.ty, pt, false)? };
                         Binding::Const(pt, v)
                     }
                 }
@@ -203,6 +207,11 @@ impl<'a> Checker<'a> {
         let key = (ti, format!("{b:?}"));
         if let Some(&t) = self.record_instances.get(&key) {
             return Ok(t);
+        }
+        // A record whose body names a new instance of itself (`next: ^S([1]T)`) nests forever:
+        // upstream's limit and diagnostic (M5.5, audit A-03: Vili overflowed its stack).
+        if self.record_depth >= super::poly::MAX_INSTANTIATION_DEPTH {
+            return Err(super::poly::too_deep(at(span), &tmpl.name));
         }
         // Names: `Maybe($T=int)` printed (upstream `write_type_to_string` of the instance's
         // parameter tuple), `runtime::Maybe(T:$int)` canonical.
@@ -244,7 +253,9 @@ impl<'a> Checker<'a> {
         self.record_instance_of.insert(named, (ti, b));
         self.out.tt.canon.insert(named, canon.into());
         self.record_body = true;
-        let r = self.type_lit(tmpl.lit, Some(named));
+        self.record_depth += 1;
+        let r = self.type_lit(tmpl.lit, Some(named), tmpl.span);
+        self.record_depth -= 1;
         self.record_body = false;
         let base = r?;
         self.out.tt.set_base(named, base);

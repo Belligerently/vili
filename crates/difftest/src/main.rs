@@ -22,6 +22,7 @@
 
 mod abigen;
 mod bench;
+mod covfuzz;
 mod encval;
 mod frontbench;
 mod fuzz;
@@ -187,7 +188,10 @@ fn first_diag_file(text: &str) -> Option<(String, u32, u32)> {
 }
 
 pub fn vili(env: &Env, args: &[&str]) -> std::process::Output {
-    Command::new(&env.vili).args(args).output().unwrap()
+    // Without `--runtime`, a corpus program is a subset-mode program (Vili's default became
+    // runtime mode in M5.5).
+    let subset: &[&str] = if args.contains(&"--runtime") { &[] } else { &["--subset"] };
+    Command::new(&env.vili).args(args).args(subset).output().unwrap()
 }
 
 /// First `path(line:col)` and `[category]` of a diagnostic text.
@@ -230,7 +234,7 @@ pub fn compare_three(env: &Env, src: &Path, name: &str, prep: Option<&Path>) -> 
         }
     }
     if prep.is_none() {
-        let interp = run_exe(&env.vili, &["interp", src.to_str().unwrap()]);
+        let interp = run_exe(&env.vili, &["interp", src.to_str().unwrap(), "--subset"]);
         if interp != expect {
             errs.push(format!("interpreter differs\n  official: {}\n  interp:   {}", show(&expect), show(&interp)));
         }
@@ -464,7 +468,7 @@ fn corpus(env: &Env, filter: &str) -> bool {
                     errs.push(format!("{backend} differs\n  official: {}\n  {backend}: {}", show(&expect), show(&got)));
                 }
             }
-            let interp = run_exe(&env.vili, &["interp", p.to_str().unwrap()]);
+            let interp = run_exe(&env.vili, &["interp", p.to_str().unwrap(), "--subset"]);
             if interp != expect {
                 errs.push(format!("interpreter differs\n  official: {}\n  interp:   {}", show(&expect), show(&interp)));
             }
@@ -605,9 +609,14 @@ fn main() {
             let seed = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
             fuzz::run(&env, n, seed)
         }
+        Some("covfuzz") => {
+            let n = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(20_000);
+            let seed = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
+            covfuzz::run(&env, n, seed, !args.iter().any(|a| a == "--unguided"))
+        }
         _ => {
             eprintln!(
-                "usage: difftest (corpus [FILTER] | gen N [SEED] | fuzz N [SEED] | fuzz-dump N [SEED] [DIR] | abi N [SEED] | enc N [SEED] | oir N [SEED] | unwind | bench KIND SIZE SEED BACKEND REPS [OBJ] | bench-check KIND SIZE SEED | frontend FILE [REPS])"
+                "usage: difftest (corpus [FILTER] | gen N [SEED] | fuzz N [SEED] | covfuzz N [SEED] [--unguided] | fuzz-dump N [SEED] [DIR] | abi N [SEED] | enc N [SEED] | oir N [SEED] | unwind | bench KIND SIZE SEED BACKEND REPS [OBJ] | bench-check KIND SIZE SEED | frontend FILE [REPS])"
             );
             std::process::exit(2);
         }

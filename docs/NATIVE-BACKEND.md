@@ -1,6 +1,8 @@
 # Native backend (`crates/codegen_native`)
 
-This is the original AArch64 code generator built in M2. It is a feasibility experiment and has not been chosen as the production architecture; that decision is Gate B's.
+This is the original AArch64 code generator built in M2.
+
+> **Status (M5.5).** Gate B chose this backend; it has been Vili's default since the M3 review and is the only backend in the release binary. Since M2 it has grown to handle aggregates, the full Odin and C calling conventions, thread-local storage and the unmodified `base:runtime` (M3–M5). The text below is the M2 design record; its scope notes describe M2 and are kept as written.
 
 - **Input:** verified OIR (`oir::verify::Verified`).
 - **Output:** a Mach-O relocatable object for `arm64-apple-macos11`.

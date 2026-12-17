@@ -287,6 +287,8 @@ impl TypeTable {
                     // `using` field is written "#subtype using name".
                     if f.using {
                         s.push_str("#subtype using ");
+                    } else if f.subtype {
+                        s.push_str("#subtype ");
                     }
                     s.push_str(self.names.get(f.name));
                     s.push(':');

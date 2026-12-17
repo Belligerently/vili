@@ -33,13 +33,15 @@ pub struct Field {
     pub ty: TypeId,
     /// `using name: T` (M4): the field's own fields are selectable through the struct.
     pub using: bool,
+    /// `#subtype name: T` (M5.5): converts like a `using` field; its fields are not promoted.
+    pub subtype: bool,
     /// The field tag (M4), as written between backquotes.
     pub tag: Option<Box<str>>,
 }
 
 impl Field {
     pub fn plain(name: Sym, ty: TypeId) -> Field {
-        Field { name, ty, using: false, tag: None }
+        Field { name, ty, using: false, subtype: false, tag: None }
     }
 }
 
@@ -367,8 +369,17 @@ impl TypeTable {
             // Through `using` fields (upstream `check_is_assignable_to_using_subtype`):
             // a struct to the type of one of its `using` fields, a pointer likewise.
             (Core::Struct, _) => self.using_path(from, to).is_some(),
-            (Core::Pointer, Core::Pointer) => match (self.base(from).map(|b| self.kind(b)), self.base(to).map(|b| self.kind(b))) {
-                (Some(TypeKind::Pointer(a)), Some(TypeKind::Pointer(b))) => self.using_path(*a, *b).is_some(),
+            (Core::Pointer, Core::Pointer)
+                if matches!((self.base(from).map(|b| self.kind(b)), self.base(to).map(|b| self.kind(b))),
+                    (Some(TypeKind::Pointer(a)), Some(TypeKind::Pointer(b))) if self.using_path(*a, *b).is_some()) =>
+            {
+                true
+            }
+            // A pointer to a struct to the type of one of its `using` fields itself (upstream
+            // compares the field's type with `dst` after `type_deref(src)`; M5.5: `^Chan(T)`
+            // to `^Raw_Chan` through `#subtype impl: ^Raw_Chan`, `core:testing`).
+            (Core::Pointer, _) => match self.base(from).map(|b| self.kind(b)) {
+                Some(TypeKind::Pointer(a)) => self.using_path(*a, to).is_some(),
                 _ => false,
             },
             _ => false,
@@ -452,7 +463,7 @@ impl TypeTable {
     fn offset_zero_subtype(&self, src: TypeId, dst: TypeId) -> bool {
         let Some(TypeKind::Struct(st)) = self.base(src).map(|b| self.kind(b)) else { return false };
         for (i, f) in st.fields.iter().enumerate() {
-            if !f.using {
+            if !f.using && !f.subtype {
                 continue;
             }
             if i != 0 && !st.raw_union {
@@ -468,7 +479,7 @@ impl TypeTable {
     pub fn using_path(&self, src: TypeId, dst: TypeId) -> Option<Vec<usize>> {
         let Some(TypeKind::Struct(s)) = self.base(src).map(|b| self.kind(b)) else { return None };
         for (i, f) in s.fields.iter().enumerate() {
-            if !f.using {
+            if !f.using && !f.subtype {
                 continue;
             }
             if f.ty == dst {

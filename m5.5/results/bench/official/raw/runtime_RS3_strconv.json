@@ -1,0 +1,49 @@
+{
+ "output": "89013156075000 1.406315625e+09 2770623",
+ "sizes": {
+  "official -o:none": {
+   "exe_bytes": 522072,
+   "text_bytes": 335300
+  },
+  "official -o:minimal": {
+   "exe_bytes": 439408,
+   "text_bytes": 257208
+  },
+  "vili native": {
+   "exe_bytes": 591056,
+   "text_bytes": 423912
+  }
+ },
+ "run": {
+  "official -o:none": {
+   "attempt_cvs": [
+    0.02399588628006686
+   ],
+   "median_s": 0.08442620850000002,
+   "min_s": 0.083994,
+   "cv": 0.02399588628006686,
+   "peak_rss_median_bytes": 2015232.0,
+   "instructions_median": 766483563.5
+  },
+  "official -o:minimal": {
+   "attempt_cvs": [
+    0.007145223228594985
+   ],
+   "median_s": 0.0528745835,
+   "min_s": 0.052248625,
+   "cv": 0.007145223228594985,
+   "peak_rss_median_bytes": 1949696.0,
+   "instructions_median": 558879206.0
+  },
+  "vili native": {
+   "attempt_cvs": [
+    0.0040695757877917205
+   ],
+   "median_s": 0.08888612500000001,
+   "min_s": 0.088349708,
+   "cv": 0.0040695757877917205,
+   "peak_rss_median_bytes": 2031616.0,
+   "instructions_median": 897394235.0
+  }
+ }
+}

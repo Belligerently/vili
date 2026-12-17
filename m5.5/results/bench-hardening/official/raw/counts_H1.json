@@ -1,0 +1,211 @@
+{
+ "lines": 7,
+ "build": {
+  "official -o:none": {
+   "instructions_median": 5179163336,
+   "max_rss_median_bytes": 307757056,
+   "wall_median_s": 0.22,
+   "reps": [
+    {
+     "wall_s": 0.22,
+     "user_s": 0.68,
+     "sys_s": 0.12,
+     "max_rss_bytes": 307363840,
+     "peak_footprint_bytes": 280019784,
+     "instructions_retired": 5174868978,
+     "cycles_elapsed": 2129649145
+    },
+    {
+     "wall_s": 0.22,
+     "user_s": 0.67,
+     "sys_s": 0.12,
+     "max_rss_bytes": 307757056,
+     "peak_footprint_bytes": 280445792,
+     "instructions_retired": 5179163336,
+     "cycles_elapsed": 2120966946
+    },
+    {
+     "wall_s": 0.22,
+     "user_s": 0.68,
+     "sys_s": 0.12,
+     "max_rss_bytes": 307757056,
+     "peak_footprint_bytes": 280412976,
+     "instructions_retired": 5180077302,
+     "cycles_elapsed": 2116172580
+    },
+    {
+     "wall_s": 0.21,
+     "user_s": 0.67,
+     "sys_s": 0.12,
+     "max_rss_bytes": 308346880,
+     "peak_footprint_bytes": 281019232,
+     "instructions_retired": 5177364476,
+     "cycles_elapsed": 2123326674
+    },
+    {
+     "wall_s": 0.22,
+     "user_s": 0.67,
+     "sys_s": 0.11,
+     "max_rss_bytes": 306987008,
+     "peak_footprint_bytes": 279610136,
+     "instructions_retired": 5187399179,
+     "cycles_elapsed": 2088599283
+    }
+   ]
+  },
+  "official -o:minimal": {
+   "instructions_median": 4378875584,
+   "max_rss_median_bytes": 306036736,
+   "wall_median_s": 0.19,
+   "reps": [
+    {
+     "wall_s": 0.19,
+     "user_s": 0.61,
+     "sys_s": 0.12,
+     "max_rss_bytes": 306151424,
+     "peak_footprint_bytes": 277627720,
+     "instructions_retired": 4381420430,
+     "cycles_elapsed": 1896962040
+    },
+    {
+     "wall_s": 0.2,
+     "user_s": 0.61,
+     "sys_s": 0.12,
+     "max_rss_bytes": 305414144,
+     "peak_footprint_bytes": 276890416,
+     "instructions_retired": 4387899522,
+     "cycles_elapsed": 1892750072
+    },
+    {
+     "wall_s": 0.2,
+     "user_s": 0.57,
+     "sys_s": 0.11,
+     "max_rss_bytes": 306036736,
+     "peak_footprint_bytes": 277529416,
+     "instructions_retired": 4378875584,
+     "cycles_elapsed": 1806239990
+    },
+    {
+     "wall_s": 0.19,
+     "user_s": 0.6,
+     "sys_s": 0.12,
+     "max_rss_bytes": 306774016,
+     "peak_footprint_bytes": 278250312,
+     "instructions_retired": 4373216170,
+     "cycles_elapsed": 1885040362
+    },
+    {
+     "wall_s": 0.19,
+     "user_s": 0.6,
+     "sys_s": 0.11,
+     "max_rss_bytes": 306020352,
+     "peak_footprint_bytes": 277496624,
+     "instructions_retired": 4374159043,
+     "cycles_elapsed": 1874845580
+    }
+   ]
+  },
+  "vili native": {
+   "instructions_median": 676222156,
+   "max_rss_median_bytes": 43548672,
+   "wall_median_s": 0.08,
+   "reps": [
+    {
+     "wall_s": 0.09,
+     "user_s": 0.09,
+     "sys_s": 0.03,
+     "max_rss_bytes": 43614208,
+     "peak_footprint_bytes": 38863328,
+     "instructions_retired": 717480574,
+     "cycles_elapsed": 199936360
+    },
+    {
+     "wall_s": 0.08,
+     "user_s": 0.08,
+     "sys_s": 0.02,
+     "max_rss_bytes": 43319296,
+     "peak_footprint_bytes": 38683104,
+     "instructions_retired": 676222156,
+     "cycles_elapsed": 191295819
+    },
+    {
+     "wall_s": 0.08,
+     "user_s": 0.08,
+     "sys_s": 0.02,
+     "max_rss_bytes": 43548672,
+     "peak_footprint_bytes": 38879712,
+     "instructions_retired": 675710031,
+     "cycles_elapsed": 192975924
+    },
+    {
+     "wall_s": 0.08,
+     "user_s": 0.08,
+     "sys_s": 0.02,
+     "max_rss_bytes": 43614208,
+     "peak_footprint_bytes": 38683104,
+     "instructions_retired": 675000434,
+     "cycles_elapsed": 191209178
+    },
+    {
+     "wall_s": 0.09,
+     "user_s": 0.08,
+     "sys_s": 0.02,
+     "max_rss_bytes": 43532288,
+     "peak_footprint_bytes": 38994400,
+     "instructions_retired": 676640213,
+     "cycles_elapsed": 192917507
+    }
+   ]
+  }
+ },
+ "sizes": {
+  "official -o:none": {
+   "exe_bytes": 485344,
+   "text_bytes": 313724
+  },
+  "official -o:minimal": {
+   "exe_bytes": 419216,
+   "text_bytes": 239620
+  },
+  "vili native": {
+   "exe_bytes": 555960,
+   "text_bytes": 392876
+  }
+ },
+ "vili_phases": {
+  "native": {
+   "startup": {
+    "ms": 2.9495,
+    "instructions": 18272446
+   },
+   "parse": {
+    "ms": 30.763833,
+    "instructions": 370825223
+   },
+   "check": {
+    "ms": 10.379,
+    "instructions": 122380361
+   },
+   "lower": {
+    "ms": 5.551292,
+    "instructions": 74626759
+   },
+   "verify": {
+    "ms": 0.679333,
+    "instructions": 7153065
+   },
+   "codegen": {
+    "ms": 6.447792,
+    "instructions": 78278829
+   },
+   "write_object": {
+    "ms": 0.181792,
+    "instructions": 696311
+   },
+   "link": {
+    "ms": 32.148208,
+    "instructions": 1374286
+   }
+  }
+ }
+}

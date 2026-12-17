@@ -24,8 +24,18 @@ impl<'a> Checker<'a> {
         let clash = if self.scopes.len() > 1 {
             self.scopes.last().unwrap().contains_key(&name.sym)
         } else {
-            // Package and file scopes of one package share a namespace (upstream).
-            self.pkg_scopes[self.cur_pkg].contains_key(&name.sym) || self.file_scopes[self.cur_file].contains_key(&name.sym)
+            // Package and file scopes of one package share a namespace, except that an
+            // import may share its name with a package-level declaration: the file sees the
+            // import, the package's other files the declaration (upstream: they are in
+            // different scopes; `core:compress/lzma` declares `compress` and imports
+            // `core:compress`; M5.5).
+            let file_clash = |c: &Self, s: SymId| !(matches!(c.out.syms[s].kind, SymKind::Package(_)) && !in_file);
+            // A `@(private="file")` declaration is in its file's scope: it may share its
+            // name with a package-level declaration of another file, which the package's
+            // other files see (upstream; M5.5: markdown-preview and `tests/internal`).
+            let pkg_clash =
+                self.pkg_scopes[self.cur_pkg].get(&name.sym).is_some_and(|&s| !in_file || self.file.file_of(self.out.syms[s].span.lo) == self.cur_file);
+            pkg_clash || self.file_scopes[self.cur_file].get(&name.sym).is_some_and(|&s| file_clash(self, s))
         };
         if clash {
             return err(at(name.span), Category::Redeclared, format!("Redeclaration of '{}' in this scope", self.nm(name)));
@@ -45,15 +55,21 @@ impl<'a> Checker<'a> {
     /// Local scopes (innermost first), then the current file's and package's scopes, then
     /// the universe.
     pub(super) fn lookup(&self, name: Sym) -> Option<SymId> {
-        self.scopes[1..]
+        let r = self.scopes[1..]
             .iter()
             .rev()
             .chain([&self.file_scopes[self.cur_file], &self.pkg_scopes[self.cur_pkg], &self.scopes[0]])
-            .find_map(|s| s.get(&name).copied())
+            .find_map(|s| s.get(&name).copied());
+        if self.when_owner.is_some()
+            && let Some(s) = r
+        {
+            self.note_when_use(s);
+        }
+        r
     }
 
     /// A predeclared enum type (upstream `add_global_enum_type`).
-    fn global_enum(&mut self, name: &str, values: &[(&str, i128)], base: TypeId) -> TypeId {
+    pub(super) fn global_enum(&mut self, name: &str, values: &[(&str, i128)], base: TypeId) -> TypeId {
         let fields: Vec<(Sym, i128)> = values.iter().map(|&(n, v)| (self.out.tt.names.intern(n), v)).collect();
         let named = self.out.tt.declare_named(name, Core::Enum, false);
         let e = self.out.tt.intern(crate::types::TypeKind::Enum(crate::types::EnumType { base, fields: fields.into() }));
@@ -149,6 +165,7 @@ impl<'a> Checker<'a> {
         };
         vec![
             ("ODIN_VENDOR", st("odin")),
+            ("ODIN_ROOT", st(&self.prog.odin_root.clone())),
             ("ODIN_VERSION", st("dev-2026-12")),
             // Upstream: the name of the initial package's directory (M5; was "").
             ("ODIN_BUILD_PROJECT_NAME", st(&project)),
@@ -168,14 +185,15 @@ impl<'a> Checker<'a> {
             ("ODIN_ERROR_POS_STYLE", k(pos, 0)),
             ("ODIN_MINIMUM_OS_VERSION", k(TypeId::UNTYPED_INT, 110000)),
             ("ODIN_DEBUG", b(false)),
-            ("ODIN_DISABLE_ASSERT", b(false)),
+            ("ODIN_DISABLE_ASSERT", b(self.prog.disable_assert)),
             ("ODIN_DEFAULT_TO_NIL_ALLOCATOR", b(false)),
             ("ODIN_NO_BOUNDS_CHECK", b(false)),
             ("ODIN_NO_TYPE_ASSERT", b(false)),
             ("ODIN_DEFAULT_TO_PANIC_ALLOCATOR", b(false)),
             ("ODIN_NO_CRT", b(false)),
             ("ODIN_USE_SEPARATE_MODULES", b(true)),
-            ("ODIN_TEST", b(false)),
+            // True under `vili test`, as under `odin test` (M5.5 hardening).
+            ("ODIN_TEST", b(self.prog.entry.as_deref() == Some(crate::loader::TEST_ENTRY))),
             ("ODIN_NO_ENTRY_POINT", b(false)),
             ("ODIN_FOREIGN_ERROR_PROCEDURES", b(false)),
             ("ODIN_NO_RTTI", b(false)),

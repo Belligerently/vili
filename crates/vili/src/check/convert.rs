@@ -65,6 +65,24 @@ impl<'a> Checker<'a> {
                     self.set_final(e, vt, Some(converted));
                     return Ok(());
                 }
+                // No basic variant: an array variant whose elements represent it, filled with
+                // it (M5.5 hardening, upstream test `const_array_broadcast`).
+                if best.is_empty() {
+                    let arrays: Vec<(TypeId, TypeId)> = self
+                        .union_variants(target)
+                        .into_iter()
+                        .filter_map(|v| match self.base_kind(v) {
+                            Some(TypeKind::Array { elem, .. }) => self.untyped_const_distance(e, &val, op.ty, elem).map(|_| (v, elem)),
+                            _ => None,
+                        })
+                        .collect();
+                    if let [(_, elem)] = arrays.as_slice() {
+                        let converted = self.represent(e, &val, op.ty, *elem, false)?;
+                        self.set_final(e, *elem, Some(converted));
+                        return Ok(());
+                    }
+                    best = arrays.into_iter().map(|(v, _)| (0, v)).collect();
+                }
                 if best.len() > 1 {
                     let names: Vec<String> = best.iter().map(|&(_, v)| format!("'{}'", self.tname(v))).collect();
                     return err(
@@ -74,12 +92,31 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
+            // A numeric constant to a complex or quaternion type (M5.5 hardening, upstream
+            // test `equal_proc_dependencies`): the constant is the real part, given the
+            // component type; the lowering converts it, as for a cast.
+            if target.is_complex_like() && matches!(val, ConstVal::Int(_) | ConstVal::Float(_)) {
+                let comp = match target.native().core() {
+                    Core::Complex(32) | Core::Quaternion(64) => TypeId::F16,
+                    Core::Complex(64) | Core::Quaternion(128) => TypeId::F32,
+                    _ => TypeId::F64,
+                };
+                let converted = self.represent(e, &val, op.ty, comp, false)?;
+                self.set_final(e, comp, Some(converted));
+                return Ok(());
+            }
             let converted = self.represent(e, &val, op.ty, target, false)?;
             self.set_final(e, target, Some(converted));
             return Ok(());
         }
         if op.ty != target && self.implicitly(op.ty, target) {
             // The lowering converts (union construction, pointer to rawptr).
+            return Ok(());
+        }
+        // A comparison is an untyped boolean upstream: it converts to any boolean type
+        // (M5.5, found by `--check-all` in core:sys/posix: `-> b32 { return a.s6_addr == 0 }`).
+        // Vili types it `bool`; the lowering widens it.
+        if op.ty == TypeId::BOOL && target.is_boolean() && self.untyped_bool_expr(e) {
             return Ok(());
         }
         if op.ty != target {
@@ -92,6 +129,16 @@ impl<'a> Checker<'a> {
         }
         self.set_final(e, target, op.val.clone());
         Ok(())
+    }
+
+    /// Is `e` a comparison, or `!`, `&&` or `||` of comparisons (an untyped boolean upstream)?
+    pub(super) fn untyped_bool_expr(&self, e: &Expr) -> bool {
+        match strip_parens(self.file, e).kind {
+            ExprKind::Binary { op, .. } if op.is_comparison() || matches!(op, BinaryOp::In | BinaryOp::NotIn) => true,
+            ExprKind::Binary { op: BinaryOp::CmpAnd | BinaryOp::CmpOr, l, r, .. } => self.untyped_bool_expr(self.ex(l)) && self.untyped_bool_expr(self.ex(r)),
+            ExprKind::Unary { op: UnaryOp::Not, x } => self.untyped_bool_expr(self.ex(x)),
+            _ => false,
+        }
     }
 
     /// Upstream `check_distance_between_types` for an untyped constant and a basic type:
@@ -155,6 +202,11 @@ impl<'a> Checker<'a> {
         // An endian-specific type holds the values of its native type (M5).
         if to.is_endian() && !matches!(v, ConstVal::Str(_) | ConstVal::Typeid(_)) {
             return self.represent(e, v, from, to.native(), cast);
+        }
+        // A `rawptr` constant is an address (upstream: `rawptr` is a constant type;
+        // `NULL :: rawptr(uintptr(0))` in core:c; M5.5).
+        if to.core() == Core::Rawptr && matches!(v, ConstVal::Int(_)) {
+            return self.represent(e, v, from, TypeId::int(IntTy::Uintptr), cast);
         }
         let fail_cat = |cat: Category, msg: String| -> PResult<ConstVal> { err(at(e.span), cat, msg) };
         // The value's text is only needed for a diagnostic (formatting a constant allocates).
@@ -253,7 +305,14 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn conversion(&mut self, e: &Expr, to: TypeId, x: &Expr) -> PResult<Operand> {
-        let o = self.expr(x, None)?;
+        // An implicit selector or untyped compound literal takes the target type (upstream
+        // `check_cast` checks the operand with it as the hint; M5.5: `Major(.Bytes)` in
+        // `core:encoding/cbor`).
+        let hint = match strip_parens(self.file, x).kind {
+            ExprKind::ImplicitSel(_) | ExprKind::Compound { ty: None, .. } => Some(to),
+            _ => None,
+        };
+        let o = self.expr(x, hint)?;
         self.expect_value(x, &o)?;
         let from = o.ty;
         if from == TypeId::INVALID {
@@ -277,12 +336,26 @@ impl<'a> Checker<'a> {
             let simd = matches!(self.base_kind(to), Some(TypeKind::Simd { .. }));
             return Ok(Operand::value(to, simd.then_some(v)));
         }
+        // An untyped constant to a union: as an assignment, to the variant it is
+        // representable in (M5.5: `U(1)`; upstream `check_is_castable_to`).
+        if from.is_untyped() && from != TypeId::UNTYPED_NIL && to.core() == Core::Union && self.fits_hint(x, &o, to) {
+            self.convert(x, &o, to, "cast")?;
+            return Ok(Operand::value(to, None));
+        }
+        // Any value to `any`, as an assignment boxes it (M5.5: `switch x in any(v)`;
+        // upstream `check_is_castable_to`).
+        if to.core() == Core::Any && from.core() != Core::Any && from != TypeId::UNTYPED_NIL {
+            self.convert(x, &o, to, "cast")?;
+            return Ok(Operand::value(to, None));
+        }
         let ok = match (from.core(), to.core()) {
             _ if from == to => true,
             (Core::UntypedString, Core::Cstring | Core::String | Core::String16 | Core::Cstring16) => true,
             // Any boolean type to any other (M5: `b8(true)`).
             _ if from.is_boolean() && to.is_boolean() => true,
-            (Core::UntypedBool | Core::Bool, Core::Int(_)) => true,
+            // Booleans to integers, endian-specific ones included (M5.5, upstream test
+            // `bool_to_be_conversion`).
+            (_, Core::Int(_) | Core::EndianInt(..)) if from.is_boolean() => true,
             (_, Core::Int(_) | Core::F32 | Core::F64) if from.is_numeric() => true,
             // M5: `f16`, endian, complex and quaternion targets of untyped constants.
             (Core::UntypedInt | Core::UntypedFloat | Core::UntypedRune, _) if to.is_number() || to.is_complex_like() => true,
@@ -313,6 +386,13 @@ impl<'a> Checker<'a> {
             _ => false,
         };
         if !ok {
+            // Arrays of the same length cast element by element upstream (#7477); Vili does
+            // not implement that yet (M5.5).
+            if let (Some(TypeKind::Array { len: a, .. }), Some(TypeKind::Array { len: b, .. })) = (self.base_kind(from), self.base_kind(to))
+                && a == b
+            {
+                return err(at(x.span), Category::Unsupported, "element-wise casts between array types are not supported by Vili yet");
+            }
             return err(at(x.span), Category::TypeMismatch, format!("Cannot cast '{}' as '{}' from '{}'", self.text(x), self.tname(to), self.tname(from)));
         }
         let (nf, nt) = (from.native(), to.native());
@@ -353,21 +433,24 @@ impl<'a> Checker<'a> {
         // Basic targets keep a constant, which must be representable (upstream
         // `check_cast_internal`): only a boolean constant is a boolean (M5: `b32(i64(1))` is
         // refused, as upstream).
-        let const_target = matches!(
-            to.core(),
-            Core::Int(_)
-                | Core::F16
-                | Core::F32
-                | Core::F64
-                | Core::Bool
-                | Core::B8
-                | Core::B16
-                | Core::B32
-                | Core::B64
-                | Core::Enum
-                | Core::String
-                | Core::Cstring
-        );
+        let const_target = (to.core() == Core::Rawptr && matches!(o.val, Some(ConstVal::Int(_))))
+            || matches!(
+                to.core(),
+                Core::Int(_)
+                    | Core::EndianInt(..)
+                    | Core::EndianFloat(..)
+                    | Core::F16
+                    | Core::F32
+                    | Core::F64
+                    | Core::Bool
+                    | Core::B8
+                    | Core::B16
+                    | Core::B32
+                    | Core::B64
+                    | Core::Enum
+                    | Core::String
+                    | Core::Cstring
+            );
         if o.val.is_some() && !const_target {
             if from.is_untyped() {
                 let dt = self.default_type_of(x, &o)?;
@@ -396,6 +479,16 @@ impl<'a> Checker<'a> {
         // procedure variant whose base type is the value's (M5: a `proc "contextless"()`
         // is a `Thread_Local_Cleaner_Contextless :: #type proc "contextless" ()`).
         to.core() == Core::Union && self.union_variants(to).iter().any(|&v| self.out.tt.variant_matches(v, from))
+    }
+
+    /// The array variant of union `u` a value of type `from` (not itself a variant) is
+    /// broadcast into (M5.5 hardening).
+    pub(super) fn union_broadcast_variant(&self, u: TypeId, from: TypeId) -> Option<TypeId> {
+        let vs = self.union_variants(u);
+        if vs.iter().any(|&v| self.out.tt.variant_matches(v, from)) {
+            return None;
+        }
+        vs.into_iter().find(|&v| matches!(self.base_kind(v), Some(TypeKind::Array { elem, .. }) if self.out.tt.identical(elem, from)))
     }
 
     pub(super) fn union_variants(&self, t: TypeId) -> Vec<TypeId> {

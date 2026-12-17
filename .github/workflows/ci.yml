@@ -1,5 +1,5 @@
-# Lightweight CI: formatting, lints and tests in the three build configurations, plus a native
-# backend smoke test. The differential and benchmark suites need the official Odin release and
+# Lightweight CI: formatting, lints and tests in the three build configurations, plus native
+# backend and runtime smoke tests (build, run and test Odin programs without LLVM or Cranelift). The differential and benchmark suites need the official Odin release and
 # Homebrew llvm@22, and stay local (see README.md and m2/verify.sh).
 #
 # Cost note: this repository is private, and macOS runner minutes count at a higher rate
@@ -52,6 +52,16 @@ jobs:
           key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-
 
+      # The pinned Odin libraries (dev-2026-12, 709b1cf), fetched read-only; nothing from them
+      # is cached or uploaded. A clean checkout has no `third_party/` (it is ignored), and the
+      # tests that build `core:fmt` programs find the libraries through ODIN_ROOT, so this
+      # comes before the tests (M5.5 hardening: it used to come after them).
+      - name: Pinned Odin libraries (dev-2026-12, 709b1cf)
+        run: |
+          git clone --quiet --depth 1 --branch dev-2026-12 https://github.com/odin-lang/Odin.git "$RUNNER_TEMP/odin"
+          test "$(git -C "$RUNNER_TEMP/odin" rev-parse HEAD)" = 709b1cf510c95f4890976aae2f57e06e2efde230
+          echo "ODIN_ROOT=$RUNNER_TEMP/odin" >> "$GITHUB_ENV"
+
       - name: Formatting
         run: cargo fmt --all -- --check
 
@@ -84,3 +94,12 @@ jobs:
           ./target/release/vili interp tests/odin/run/070_recursion.odin > /tmp/interp.txt
           /tmp/vili-070 > /tmp/native.txt
           cmp /tmp/interp.txt /tmp/native.txt
+
+      - name: Runtime smoke test (core:fmt, vili test, version)
+        run: |
+          ./target/release/vili --version | grep -q "vili 0.1.0-alpha.1"
+          printf 'package main\nimport "core:fmt"\nmain :: proc() { fmt.println("Hellope!", 40 + 2) }\n' > "$RUNNER_TEMP/hello.odin"
+          test "$(./target/release/vili run "$RUNNER_TEMP/hello.odin")" = "Hellope! 42"
+          mkdir -p "$RUNNER_TEMP/pkg"
+          printf 'package pkg\nimport "core:testing"\n@(test)\nadds :: proc(t: ^testing.T) { testing.expect_value(t, 1 + 1, 2) }\n' > "$RUNNER_TEMP/pkg/pkg.odin"
+          ./target/release/vili test "$RUNNER_TEMP/pkg" | tail -1 | grep -q "1 passed, 0 failed"

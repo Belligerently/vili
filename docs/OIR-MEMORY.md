@@ -61,7 +61,7 @@ All offsets and sizes are in bytes. `ty` is any scalar type; booleans are `I8`.
 | `PtrAdd { ptr, idx, scale, off }` | `Ptr` | `ptr + idx * scale + off`, computed modulo 2^64. `idx` is optional (`I64`, signed); `scale` is a `u32`; `off` is an `i32` |
 | `Load { ty, ptr, off }` | `ty` | Read `size(ty)` bytes at `ptr + off` (little-endian) |
 | `Store { ty, ptr, off, val }` | — | Write `val` (of type `ty`) to `size(ty)` bytes at `ptr + off` |
-| `MemCopy { dst, src, size }` | — | Copy `size` bytes. The two ranges must be identical or disjoint (struct assignment never overlaps partially). `size` is a constant |
+| `MemCopy { dst, src, size }` | — | Copy `size` bytes with `memmove` semantics: the ranges may overlap, partially included (M5.5; before, identical or disjoint ranges were required, but `p^ = q^` through two pointers into one object is valid Odin and overlaps partially: audit A-02). `size` is a constant |
 | `MemZero { dst, size }` | — | Set `size` bytes to zero (`size` constant) |
 | `BoundsCheck { idx, len }` | — | Trap unless `idx < len`, compared as unsigned `I64` (so a negative index traps) |
 | `SliceCheck { lo, hi, len }` | — | Trap unless `lo <= hi <= len`, compared as unsigned `I64` |

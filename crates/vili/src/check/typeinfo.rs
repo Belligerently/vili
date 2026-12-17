@@ -77,6 +77,11 @@ pub struct Rtti {
     pub table_global: Option<usize>,
     /// The declaration of each named type (`Type_Info_Named.loc`).
     pub locs: FxHashMap<TypeId, Location>,
+    /// Entries left out of `entries` because another has the same typeid, with the index of
+    /// that one: their records are its record (M5.5, audit A-07: a procedure's results
+    /// tuple with the same typeid as another's parameters was left without a record, so its
+    /// type information said it had no results).
+    pub aliases: Vec<(TiEntry, usize)>,
 }
 
 /// The runtime types the type information records are built from.
@@ -208,7 +213,15 @@ impl<'a> Checker<'a> {
             })
             .collect();
         hashed.sort_by_key(|&(_, id)| id);
+        let all = hashed.clone();
         hashed.dedup_by_key(|&mut (_, id)| id);
+        let aliases: Vec<(TiEntry, usize)> = all
+            .into_iter()
+            .filter_map(|(en, id)| {
+                let i = hashed.binary_search_by_key(&id, |&(_, h)| h).expect("kept entry");
+                (hashed[i].0 != en).then_some((en, i))
+            })
+            .collect();
         let n = hashed.len() * 2 + 1;
         let mut slots = vec![0u32; n];
         for (i, &(_, id)) in hashed.iter().enumerate() {
@@ -243,7 +256,7 @@ impl<'a> Checker<'a> {
                 locs.insert(t, loc);
             }
         }
-        self.out.rtti = Some(Rtti { entries: hashed, slots, rec, table_global, locs });
+        self.out.rtti = Some(Rtti { entries: hashed, slots, rec, table_global, locs, aliases });
         Ok(())
     }
 }

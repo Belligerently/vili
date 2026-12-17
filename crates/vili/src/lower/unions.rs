@@ -166,8 +166,12 @@ impl<'a> Lower<'a> {
                 && self.ck.syms[sid].name.is_some_and(|n| self.f.str(n) != "_")
             {
                 let up = self.local_get(ul, Ty::Ptr);
-                // An `any` case of one type binds what its data points to.
-                let up = if is_any && ty.core() != Core::Any { self.load(Ty::Ptr, up, 0) } else { up };
+                // An `any` case of one type binds what its data points to, `case any` included
+                // (the `any` the data holds, as upstream); a case of several types, `case nil`
+                // and the default bind the switched `any` itself.
+                let items = self.ls(cl.items);
+                let single = items.len() == 1 && matches!(items[0], CaseItem::Single(te) if self.ty(self.ex(te)) != TypeId::UNTYPED_NIL);
+                let up = if is_any && single { self.load(Ty::Ptr, up, 0) } else { up };
                 if by_ref {
                     let l = self.local_of(up);
                     self.vars.insert(sid, Var::Ind(l));
@@ -189,6 +193,8 @@ impl<'a> Lower<'a> {
 
     pub(super) fn branch(&mut self, cond: &'a Expr, then_: BlockId, else_: BlockId) {
         let c = self.expr(cond);
+        let ct = self.sty(self.ty(cond));
+        let c = self.bool_width(c, ct, Ty::I8);
         self.b.terminate(Term::Br { cond: c, then_, else_ });
     }
 }

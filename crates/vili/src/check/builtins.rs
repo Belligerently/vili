@@ -100,12 +100,20 @@ impl<'a> Checker<'a> {
                     }
                 }
                 for (a, o) in &ops {
-                    if o.ty != t {
+                    // Untyped constants of a lower rank are compared as the higher one
+                    // (`max(1, 2.5)` is an untyped float; M5.5).
+                    if o.ty != t && !(t.is_untyped() && o.ty.is_untyped()) {
                         self.convert(a, o, t, "built-in procedure")?;
                     }
                 }
                 if ops.iter().all(|(a, o)| self.out.const_of(a.id).is_some() || o.val.is_some()) {
-                    let vals: Vec<ConstVal> = ops.iter().map(|(a, o)| self.out.const_of(a.id).cloned().or(o.val.clone()).unwrap()).collect();
+                    let vals: Vec<ConstVal> = ops
+                        .iter()
+                        .map(|(a, o)| {
+                            let v = self.out.const_of(a.id).cloned().or(o.val.clone()).unwrap();
+                            if o.ty != t && o.ty.is_untyped() && t.is_untyped() { self.coerce_untyped(&v, o.ty, t) } else { v }
+                        })
+                        .collect();
                     let mut best = vals[0].clone();
                     for v in &vals[1..] {
                         let less = const_less(v, &best);
@@ -127,6 +135,11 @@ impl<'a> Checker<'a> {
                 let a = self.ex(*a);
                 let o = self.expr(a, None)?;
                 self.expect_value(a, &o)?;
+                // M5.5 (found by `--check-all` in `base:runtime`): `f16`, endian and complex
+                // values are numeric upstream; Vili does not implement `abs` of them.
+                if o.ty.core() == Core::F16 || o.ty.is_endian() || o.ty.is_complex_like() {
+                    return err(at(a.span), Category::Unsupported, format!("'abs' of '{}' values is not supported by Vili yet", self.tname(o.ty)));
+                }
                 if !o.ty.is_numeric() {
                     return err(at(a.span), Category::InvalidOp, format!("Expected a numeric type for 'abs', got '{}'", self.tname(o.ty)));
                 }
@@ -157,18 +170,26 @@ impl<'a> Checker<'a> {
                     let a = self.ex(a);
                     let o = self.expr(a, if t.is_untyped() { None } else { Some(t) })?;
                     self.expect_value(a, &o)?;
-                    if t.is_untyped() && !o.ty.is_untyped() {
+                    if t.is_untyped() && (!o.ty.is_untyped() || o.ty.untyped_rank() > t.untyped_rank()) {
                         t = o.ty;
                     }
                     ops.push((a, o));
                 }
                 for (a, o) in &ops {
-                    if o.ty != t {
+                    // As `min`/`max`: untyped constants of a lower rank are compared as the
+                    // higher one (`clamp(3, 0.5, 2)` is an untyped float; M5.5).
+                    if o.ty != t && !(t.is_untyped() && o.ty.is_untyped()) {
                         self.convert(a, o, t, "built-in procedure")?;
                     }
                 }
                 if ops.iter().all(|(a, o)| self.out.const_of(a.id).is_some() || o.val.is_some()) {
-                    let v: Vec<ConstVal> = ops.iter().map(|(a, o)| self.out.const_of(a.id).cloned().or(o.val.clone()).unwrap()).collect();
+                    let v: Vec<ConstVal> = ops
+                        .iter()
+                        .map(|(a, o)| {
+                            let v = self.out.const_of(a.id).cloned().or(o.val.clone()).unwrap();
+                            if o.ty != t && o.ty.is_untyped() && t.is_untyped() { self.coerce_untyped(&v, o.ty, t) } else { v }
+                        })
+                        .collect();
                     let r = if const_less(&v[0], &v[1]) {
                         v[1].clone()
                     } else if const_less(&v[2], &v[0]) {
@@ -188,7 +209,13 @@ impl<'a> Checker<'a> {
                 let a = self.ex(*a);
                 let o = self.expr(a, None)?;
                 self.expect_value(a, &o)?;
-                let t = if o.ty.is_untyped() { self.default_type_of(a, &o)? } else { o.ty };
+                // Upstream: an untyped operand (a constant, or a comparison) has no type here
+                // (M5.5: Vili used its default type).
+                if o.ty.is_untyped() || (o.ty == TypeId::BOOL && self.untyped_bool_expr(a)) {
+                    let what = if o.ty.is_untyped() { self.tname(o.ty) } else { "untyped bool".to_string() };
+                    return err(at(a.span), Category::InvalidOp, format!("'type_of' of {what} cannot be determined"));
+                }
+                let t = o.ty;
                 Ok(Operand { ty: t, val: None, kind: OpKind::TypeExpr(t), addr: false })
             }
             Builtin::TypeidOf => {
@@ -238,12 +265,19 @@ impl<'a> Checker<'a> {
             return Ok(Operand::value(t, Some(ConstVal::Int(v))));
         }
         match t.core() {
+            // An endian-specific integer: its integer's bounds (M5.5: `max(u128be)` in
+            // `core:encoding/json`).
+            Core::EndianInt(i, _) => Ok(Operand::value(t, Some(ConstVal::Int(if min { i.min() } else { i.max() })))),
             Core::F32 => Ok(Operand::value(t, Some(ConstVal::Float(FVal::F64(if min { -(f32::MAX as f64) } else { f32::MAX as f64 }))))),
             Core::F64 => Ok(Operand::value(t, Some(ConstVal::Float(FVal::F64(if min { -f64::MAX } else { f64::MAX }))))),
             Core::Enum => {
                 let Some(TypeKind::Enum(en)) = self.base_kind(t) else { unreachable!() };
                 let v = if min { en.fields.iter().map(|f| f.1).min() } else { en.fields.iter().map(|f| f.1).max() };
                 Ok(Operand::value(t, Some(ConstVal::Int(BigInt::from_i128(v.unwrap_or(0))))))
+            }
+            // Ordered types Vili does not support yet (M5.5: `min(f16)` in tests/core/math/ease).
+            Core::F16 | Core::EndianFloat(..) => {
+                err(at(a.span), Category::Unsupported, format!("'{}' of '{}' is not supported by Vili yet", if min { "min" } else { "max" }, self.tname(t)))
             }
             _ => err(at(a.span), Category::InvalidOp, format!("Expected an ordered type, got '{}'", self.tname(t))),
         }

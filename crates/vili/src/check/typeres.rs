@@ -90,11 +90,11 @@ impl<'a> Checker<'a> {
             ExprKind::TypeDirective { name, .. } if self.nm(&name) != "type" => {
                 err(at(e.span), Category::Unsupported, format!("'#{}' types are not supported by Vili yet", self.nm(&name)))
             }
-            ExprKind::TypeLit(i) => self.type_lit(i, None),
+            ExprKind::TypeLit(i) => self.type_lit(i, None, e.span),
             // `$T` in an instance's signature: its binding.
             ExprKind::PolyType { name, .. } => match self.lookup(name.sym).map(|s| &self.out.syms[s].kind) {
                 Some(SymKind::TypeName(t)) => Ok(*t),
-                _ => err(at(e.span), Category::Unsupported, format!("'{}' is not supported by Vili (M1 subset)", self.text(e))),
+                _ => err(at(e.span), Category::Unsupported, format!("'{}' is not supported by Vili yet", self.text(e))),
             },
             ExprKind::Proc(i) => self.proc_type(&self.file.procs[i as usize]),
             ExprKind::TypeDirective { name, arg: None, ty } if self.nm(&name) == "type" => self.resolve_type(self.ex(ty)),
@@ -107,7 +107,14 @@ impl<'a> Checker<'a> {
                         _ => err(at(e.span), Category::TypeMismatch, format!("'{}' is not a type", self.text(e))),
                     }
                 }
-                None => err(at(e.span), Category::TypeMismatch, format!("'{}' is not a type", self.text(e))),
+                None => {
+                    // A type parameter of a polymorphic record instance (`Chan(f32).T`, M5.5).
+                    let o = self.expr(e, None)?;
+                    match o.kind {
+                        OpKind::TypeExpr(t) => Ok(t),
+                        _ => err(at(e.span), Category::TypeMismatch, format!("'{}' is not a type", self.text(e))),
+                    }
+                }
             },
             _ => {
                 // Not a type expression: check it as a value for the diagnostic.
@@ -163,7 +170,9 @@ impl<'a> Checker<'a> {
     pub(super) fn const_count(&mut self, e: &Expr, what: &str) -> PResult<u64> {
         let op = self.expr(e, None)?;
         match &op.val {
-            Some(ConstVal::Int(i)) if op.ty.is_integer() => match i.to_i128() {
+            // An integer or enum constant (upstream `check_array_count` takes the core
+            // type: `[Token_Kind.COUNT]string`, M5.5).
+            Some(ConstVal::Int(i)) if op.ty.is_integer() || op.ty.core() == Core::Enum => match i.to_i128() {
                 // Upstream `check_array_count`: a count must fit in one big-integer digit
                 // (60 bits).
                 Some(v) if what == "array length" && v >= 1 << 60 => err(at(e.span), Category::InvalidOp, format!("Array count too large, {v}")),
@@ -200,6 +209,15 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         let proc_type = matches!(inner.kind, ExprKind::Proc(i) if self.file.procs[i as usize].is_type);
+        let early_core = |e: &Expr| match e.kind {
+            ExprKind::PointerType(_) => Some(Core::Pointer),
+            ExprKind::MultiPointerType(_) => Some(Core::MultiPointer),
+            ExprKind::SliceType(_) => Some(Core::Slice),
+            ExprKind::DynArrayType(_) => Some(Core::DynArray),
+            ExprKind::MapType { .. } => Some(Core::Map),
+            ExprKind::Proc(_) if proc_type => Some(Core::Proc),
+            _ => None,
+        };
         let tname = self.nm(name).to_string();
         let canon = self.canonical_entity_name(&tname);
         // A polymorphic record (M5): a template, instantiated by `Name(args)`.
@@ -208,7 +226,21 @@ impl<'a> Checker<'a> {
             && matches!(&self.file.type_lits[i as usize], TypeLit::Struct { params, .. } | TypeLit::Union { params, .. } if !params.is_empty())
         {
             let t = self.record_templates.len();
-            self.record_templates.push(super::poly_record::RecordTemplate { name: tname, canon, lit: i, file: self.cur_file, lo: name.span.lo });
+            // Upstream checks a polymorphic `#no_nil` union with exactly one variant at its
+            // declaration; other counts are checked per instance (M5.5 hardening, #2395).
+            if let TypeLit::Union { no_nil: true, variants, .. } = &self.file.type_lits[i as usize]
+                && variants.len() == 1
+            {
+                return err(at(inner.span), Category::InvalidOp, "A union with #no_nil must have at least 2 variants");
+            }
+            self.record_templates.push(super::poly_record::RecordTemplate {
+                name: tname,
+                canon,
+                lit: i,
+                file: self.cur_file,
+                lo: name.span.lo,
+                span: inner.span,
+            });
             self.out.syms[s].kind = SymKind::RecordTemplate(t);
             return Ok(true);
         }
@@ -219,12 +251,30 @@ impl<'a> Checker<'a> {
                     TypeLit::Union { .. } => Core::Union,
                     TypeLit::Enum { .. } => Core::Enum,
                     TypeLit::BitSet { .. } => Core::BitSet,
-                    TypeLit::BitField { .. } => return err(at(inner.span), Category::Unsupported, "'bit_field' types are not supported by Vili (M1 subset)"),
+                    TypeLit::BitField { .. } => return err(at(inner.span), Category::Unsupported, "'bit_field' types are not supported by Vili yet"),
                 };
                 let named = self.out.tt.declare_named(&tname, core, distinct);
                 self.out.syms[s].kind = SymKind::TypeName(named);
-                let base = self.type_lit(i, Some(named))?;
+                let base = self.type_lit(i, Some(named), inner.span)?;
                 self.out.set_ty(inner.id, named);
+                self.out.tt.set_base(named, base);
+                named
+            }
+            // When the base's class is evident from the syntax, the name is bound before the
+            // base is resolved, as upstream does for every named type (M5.5: `Thread_Proc ::
+            // #type proc(^Thread)` with a `Thread_Proc` field in `Thread`, and json's `Array
+            // :: distinct [dynamic]Value` inside `Value`, were refused as cyclic).
+            None if (distinct || proc_type) && early_core(inner).is_some() => {
+                let core = early_core(inner).expect("checked");
+                let named = self.out.tt.declare_named(&tname, core, true);
+                self.out.syms[s].kind = SymKind::TypeName(named);
+                let base = self.resolve_type(inner)?;
+                if base.is_untyped() || base == TypeId::INVALID || base.core() != core {
+                    return err(at(inner.span), Category::TypeMismatch, format!("Invalid distinct base type '{}'", self.tname(base)));
+                }
+                if distinct && self.out.tt.base(base).is_some_and(|b| b != base) {
+                    self.out.distinct_of.insert(named, base);
+                }
                 self.out.tt.set_base(named, base);
                 named
             }
@@ -234,6 +284,9 @@ impl<'a> Checker<'a> {
                     return err(at(inner.span), Category::TypeMismatch, format!("Invalid distinct base type '{}'", self.tname(base)));
                 }
                 let named = self.out.tt.declare_named(&tname, base.core(), true);
+                if distinct && self.out.tt.base(base).is_some_and(|b| b != base) {
+                    self.out.distinct_of.insert(named, base);
+                }
                 self.out.tt.set_base(named, base);
                 self.out.syms[s].kind = SymKind::TypeName(named);
                 named
@@ -321,7 +374,7 @@ impl<'a> Checker<'a> {
 
     /// The structural type of a type literal. `named` is the type being declared, if any
     /// (enum member constants take it as their type).
-    pub(super) fn type_lit(&mut self, i: u32, named: Option<TypeId>) -> PResult<TypeId> {
+    pub(super) fn type_lit(&mut self, i: u32, named: Option<TypeId>, lit_span: Span) -> PResult<TypeId> {
         let file = self.file;
         match &file.type_lits[i as usize] {
             TypeLit::Struct { fields, packed, raw_union, align, params, where_clauses, directives } => {
@@ -342,14 +395,12 @@ impl<'a> Checker<'a> {
                     match (self.nm(n), arg) {
                         // M5 (karl2d): checked by struct literals.
                         ("all_or_none", None) => all_or_none = true,
-                        _ => return err(at(n.span), Category::Unsupported, format!("struct directive #{} is not supported by Vili (M1 subset)", self.nm(n))),
+                        _ => return err(at(n.span), Category::Unsupported, format!("struct directive #{} is not supported by Vili yet", self.nm(n))),
                     }
                 }
 
-                if *packed && *raw_union {
-                    let first = fields.first().map_or(Span::default(), |f| f.names[0].span);
-                    return err(at(first), Category::InvalidOp, "'#raw_union' cannot also be '#packed'");
-                }
+                // `#raw_union #packed` is valid upstream (M5.5, `core:rexcode/isa/ppc`): every
+                // field at offset 0, alignment 1.
                 if let (true, Some(a)) = (*packed, align) {
                     // Upstream `ST_ALIGN`: checked before the alignment value.
                     return err(at(self.ex(*a).span), Category::InvalidOp, "'#align' cannot be applied with '#packed'");
@@ -357,7 +408,7 @@ impl<'a> Checker<'a> {
                 let align = self.record_align(*align)?;
                 let mut out: Vec<Field> = Vec::new();
                 let mut seen: Vec<Sym> = Vec::new();
-                for StructField { names, ty, using, tag } in fields {
+                for StructField { names, ty, using, subtype, soa_split, tag } in fields {
                     let tag: Option<Box<str>> = tag.map(|l| String::from_utf8_lossy(self.file.lit(l)).into());
                     let t = self.resolve_type(self.ex(*ty))?;
                     if t.is_untyped() || t == TypeId::INVALID {
@@ -365,7 +416,10 @@ impl<'a> Checker<'a> {
                     }
                     // `using` on a struct, or (M5) a pointer to a struct, as upstream.
                     let using_ok = t.core() == Core::Struct || matches!(self.base_kind(t), Some(TypeKind::Pointer(p)) if p.core() == Core::Struct);
-                    if *using && !using_ok {
+                    if let Some(sp) = soa_split {
+                        return err(at(*sp), Category::Unsupported, "'#soa_split' fields are not supported by Vili yet");
+                    }
+                    if (*using || *subtype) && !using_ok {
                         return err(at(names[0].span), Category::Unsupported, "'using' fields of a type other than a struct are not supported by Vili yet");
                     }
                     for n in names {
@@ -374,13 +428,15 @@ impl<'a> Checker<'a> {
                             return err(at(n.span), Category::Redeclared, format!("'{}' is already declared in this struct", self.nm(n)));
                         }
                         seen.push(fname);
-                        out.push(Field { name: fname, ty: t, using: *using, tag: tag.clone() });
+                        out.push(Field { name: fname, ty: t, using: *using, subtype: *subtype, tag: tag.clone() });
                     }
                 }
                 let st = StructType { fields: out.into(), packed: *packed, raw_union: *raw_union, all_or_none, align, ..Default::default() };
                 Ok(self.out.tt.intern(TypeKind::Struct(st)))
             }
-            TypeLit::BitField { .. } => err(at(Span::default()), Category::Unsupported, "'bit_field' types are not supported by Vili (M1 subset)"),
+            // Reported at the backing type (the literal has no span of its own; M5.5: it was
+            // reported at the start of the first file).
+            TypeLit::BitField { backing, .. } => err(at(self.ex(*backing).span), Category::Unsupported, "'bit_field' types are not supported by Vili yet"),
             TypeLit::Union { variants, no_nil, shared_nil, align, params, where_clauses, directives } => {
                 let instance = std::mem::take(&mut self.record_body);
                 if let Some(p) = params.first()
@@ -395,7 +451,7 @@ impl<'a> Checker<'a> {
                     self.where_clauses(where_clauses)?;
                 }
                 if let Some((n, _)) = directives.first() {
-                    return err(at(n.span), Category::Unsupported, format!("union directive #{} is not supported by Vili (M1 subset)", self.nm(n)));
+                    return err(at(n.span), Category::Unsupported, format!("union directive #{} is not supported by Vili yet", self.nm(n)));
                 }
                 let align = self.record_align(*align)?;
                 if *no_nil && *shared_nil {
@@ -428,8 +484,7 @@ impl<'a> Checker<'a> {
                     vs.push(t);
                 }
                 if *no_nil && vs.len() < 2 {
-                    let sp = variants.first().map_or(Span::default(), |&v| self.ex(v).span);
-                    return err(at(sp), Category::InvalidOp, "A #no_nil union must have at least two variants");
+                    return err(at(lit_span), Category::InvalidOp, "A union with #no_nil must have at least 2 variants");
                 }
                 let u = UnionType { variants: vs.into(), no_nil: *no_nil, shared_nil: *shared_nil, align };
                 Ok(self.out.tt.intern(TypeKind::Union(u)))
