@@ -24,7 +24,7 @@ The official Odin compiler has a fast, multithreaded frontend, but most of a deb
 
 ## Installing
 
-Prebuilt archives for `v0.1.0-alpha.1` are in preparation and have not been published yet. The archive will contain the native-only `vili` executable and the Odin `base` and `core` libraries it compiles against. Installation and requirements are described in [docs/release/INSTALL.md](docs/release/INSTALL.md). Until then, build from source.
+The first alpha, `v0.1.0-alpha.1`, is available as a prebuilt archive for Apple Silicon macOS from the [releases page](https://github.com/Belligerently/vili/releases). It contains the native-only `vili` executable and the Odin `base` and `core` libraries it compiles against. Installation and requirements: [docs/release/INSTALL.md](docs/release/INSTALL.md).
 
 ## Building from source
 
@@ -150,7 +150,7 @@ The `m0/` to `m5.5/` directories hold the **historical record** of each mileston
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md). Milestones M0–M5.5 are complete, and the first alpha, `v0.1.0-alpha.1`, is being prepared. Planned next:
+See [ROADMAP.md](ROADMAP.md). Milestones M0–M5.5 are complete, and the first alpha, `v0.1.0-alpha.1`, has been released. Planned next:
 - native backend improvements;
 - incremental compilation;
 - broader language coverage;

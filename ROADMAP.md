@@ -12,7 +12,7 @@ Vili is developed in milestones. Each milestone ends with a written report and r
 | M4 | Runtime compatibility | Complete (accepted 2026-12-15) |
 | M5 | Standard library compatibility and alpha feature completion | Complete (accepted 2026-12-16) |
 | M5.5 | Stabilization, release preparation and final audit | Complete (accepted 2026-12-16) |
-| v0.1.0-alpha.1 | First public alpha release | Release candidate prepared; publication pending |
+| v0.1.0-alpha.1 | First public alpha release | Released 2026-12-16 |
 | M6 | Native backend improvements and feature parity | Planned |
 | M7 | Incremental compilation | Planned |
 | M8 | Expanded language compatibility | Planned |
@@ -106,12 +106,12 @@ The plan it followed:
   release-blocking defect, nothing is released until that defect is fixed and independently
   verified. Neither audit is permission to publish.
 
-## Planned
-
 ### v0.1.0-alpha.1 — First public alpha release
-Vili is licensed under the Apache License 2.0. The release candidate is built by
-`release/build.sh` from a tagged commit; the tag and the published binaries follow a separate
-approval.
+Released on 2026-12-16 under the Apache License 2.0: a native-only build for Apple Silicon
+macOS with the Odin `base` and `core` libraries, built reproducibly by `release/build.sh` from
+the tagged commit. Release notes: [docs/release/RELEASE-NOTES.md](docs/release/RELEASE-NOTES.md).
+
+## Planned
 
 ### M6 — Native backend improvements and feature parity
 The native backend reaches Cranelift's coverage of the corpus and adds:

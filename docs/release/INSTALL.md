@@ -12,7 +12,7 @@ Vili is an independent compiler for the Odin programming language, written in Ru
 
 ## Install from the release archive
 
-The archive `vili-0.1.0-alpha.1-arm64-macos.tar.gz` contains:
+Download `vili-0.1.0-alpha.1-arm64-macos.tar.gz` and `SHA256SUMS` from the [v0.1.0-alpha.1 release](https://github.com/Belligerently/vili/releases/tag/v0.1.0-alpha.1). The archive contains:
 
 | Path | Contents |
 |---|---|
