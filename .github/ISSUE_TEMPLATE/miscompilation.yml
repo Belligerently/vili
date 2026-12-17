@@ -1,0 +1,47 @@
+name: Miscompilation
+description: An executable built by Vili behaves differently from the official Odin compiler's build of the same program.
+title: "[miscompilation] "
+labels: ["miscompilation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Silent wrong code is the most serious kind of bug in Vili. Please make the program as small as you can. Compare with the official Odin compiler `dev-2026-12` at `-o:none`.
+  - type: textarea
+    id: program
+    attributes:
+      label: Program
+      description: The smallest complete program that shows the difference.
+      render: odin
+    validations:
+      required: true
+  - type: textarea
+    id: commands
+    attributes:
+      label: Commands
+      description: The exact commands, for example `vili run bug.odin` and `odin run bug.odin -file -o:none`.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: vili-output
+    attributes:
+      label: Output of the program built by Vili
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: odin-output
+    attributes:
+      label: Output of the program built by the official compiler
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: version
+    attributes:
+      label: Versions
+      description: Output of `vili version`, `odin version` and `sw_vers`.
+      render: text
+    validations:
+      required: true

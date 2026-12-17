@@ -1,0 +1,29 @@
+name: Compatibility issue
+description: Code that the official Odin compiler builds stops at an [unsupported] feature in Vili, or a library or project does not build.
+title: "[compatibility] "
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [KNOWN-LIMITATIONS.md](https://github.com/Belligerently/vili/blob/main/docs/release/KNOWN-LIMITATIONS.md) first. Reports of which missing features matter to real code help set priorities.
+  - type: textarea
+    id: what
+    attributes:
+      label: What does not build
+      description: The project, package or program, and where to find it. Include the first diagnostic Vili prints.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Minimal example (optional)
+      render: odin
+  - type: textarea
+    id: version
+    attributes:
+      label: Versions
+      description: Output of `vili version`.
+      render: text
+    validations:
+      required: true

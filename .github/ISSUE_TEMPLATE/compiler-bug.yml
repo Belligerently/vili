@@ -1,0 +1,40 @@
+name: Compiler bug
+description: Vili crashes, hangs, reports an internal error, rejects a valid program, accepts an invalid one, or fails to link.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If an executable built by Vili produces wrong results, use the **Miscompilation** template instead. An `[unsupported]` error names a known gap; use **Compatibility issue** for those.
+  - type: textarea
+    id: program
+    attributes:
+      label: Program
+      description: The smallest complete program that shows the problem.
+      render: odin
+    validations:
+      required: true
+  - type: textarea
+    id: commands
+    attributes:
+      label: Command and full output
+      description: The exact command, and everything Vili printed.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      description: What the official Odin compiler `dev-2026-12` does with the same program.
+    validations:
+      required: true
+  - type: textarea
+    id: version
+    attributes:
+      label: Versions
+      description: Output of `vili version` and `sw_vers`.
+      render: text
+    validations:
+      required: true
