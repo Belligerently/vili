@@ -1,25 +1,26 @@
 # Contributing to Vili
 
-Vili is alpha software. **No license has been chosen yet, so outside contributions cannot be accepted for now.** Bug reports are welcome once the project is public; see "Reporting bugs" below. This file also describes how work on the project is done.
+Thank you for your interest in Vili. It is alpha software: bug reports, in particular reports of miscompilations, are the most valuable contribution right now. Code contributions are welcome too.
+
+By contributing, you agree that your contribution is licensed under the [Apache License, Version 2.0](LICENSE), the licence of the project, as section 5 of that licence describes. There is no separate contributor agreement.
 
 ## Reporting bugs
 
-A useful report contains:
-- `vili --version` and `sw_vers` output;
+Open an issue using the matching template. A useful report contains:
+- the output of `vili version` and of `sw_vers`;
 - the smallest program that shows the problem, and the exact command;
-- what Vili did (its full output) and what the official Odin compiler `dev-2026-12` does with the same program.
+- what Vili did (its full output);
+- what the official Odin compiler `dev-2026-12` does with the same program.
 
-Wrong output from an executable that Vili built (a *miscompilation*) is the most serious kind of bug: please say so in the title. Report security problems privately instead (see [SECURITY.md](SECURITY.md)). An `[unsupported]` error is a known gap, not a bug (see [docs/release/KNOWN-LIMITATIONS.md](docs/release/KNOWN-LIMITATIONS.md)), but reports of which missing features matter to you are useful.
+**Miscompilations come first.** A miscompilation is an executable built by Vili that behaves differently from the official compiler's `-o:none` build of the same program. Use the *Miscompilation* template for these, even when the difference looks small.
 
-## Workflow
+An `[unsupported]` error is a known gap, not a bug (see [docs/release/KNOWN-LIMITATIONS.md](docs/release/KNOWN-LIMITATIONS.md)). Reports of which missing features matter to you are still useful: use the *Compatibility issue* template.
 
-- Work happens in approved milestones (see [ROADMAP.md](ROADMAP.md)). Changes outside the current milestone's scope need approval first.
-- Keep changes small and reviewable. Do not mix behaviour changes with renames or formatting.
-- Record decisions and deviations in the milestone's progress log under `docs/`.
+Report security problems privately instead (see [SECURITY.md](SECURITY.md)).
 
-## Before committing
+## Building and testing
 
-Run, from the repository root:
+See [README.md](README.md#building-from-source) to build Vili and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the compiler is organized. Before opening a pull request, run these from the repository root:
 
 ```sh
 cargo fmt --all -- --check
@@ -29,35 +30,43 @@ cargo test -p vili -p oir -p codegen_native --no-default-features --features vil
 cargo test -p vili -p oir --no-default-features
 ```
 
-If the change can affect compiler output, also run the differential suite. It needs the official Odin release binary; see [README.md](README.md#testing).
+GitHub Actions runs the same checks on every pull request.
+
+If the change can affect compiler output, also run the differential suites. They need the official Odin `dev-2026-12` release binary in `third_party/odin-release/` (see [m0/README.md](m0/README.md)) and, for the encoder check, `llvm-mc`.
 
 ```sh
 cargo build --release
 ./target/release/difftest corpus
-bash m2/verify.sh
+bash m3/verify.sh          # the full verification suite, about 15 minutes
 ```
+
+## Pull requests
+
+- **Discuss large changes in an issue first.** Larger features follow the milestones in [ROADMAP.md](ROADMAP.md).
+- **Keep changes small and reviewable.** Do not mix behaviour changes with renames or formatting.
+- **Describe what changed, why, and how it was tested.**
 
 ## Correctness rules
 
-- Every supported language feature needs differential coverage against the pinned official compiler (`dev-2026-12`, `709b1cf`). Corpus programs go in `tests/odin/`, and the random generators in `crates/difftest` should be extended to cover the feature.
-- Every new machine instruction form must be validated against `llvm-mc` and `clang` (`difftest enc`).
-- Anything Vili does not implement must be rejected with an `unsupported` diagnostic. Never compile it on a best-effort basis.
-- A bug fix comes with a regression test.
-- Backend selection is always explicit: no silent fallback between backends.
+- **Differential coverage.** Every supported language feature needs differential coverage against the pinned official compiler (`dev-2026-12`, `709b1cf`). Corpus programs go in `tests/odin/`. Extend the random generators in `crates/difftest` to cover the feature where possible.
+- **Encoder validation.** Every new machine-instruction form must be validated against `llvm-mc` and `clang` (`difftest enc`).
+- **Reject what is not implemented.** Anything Vili does not implement must be rejected with an `[unsupported]` diagnostic, never compiled on a best-effort basis.
+- **Regression tests.** A bug fix comes with a regression test.
+- **No silent fallback.** Backend selection is always explicit; Vili never falls back to another backend silently.
 
 ## Code rules
 
-- `unsafe` is denied workspace-wide. An exception needs a local `#[allow(unsafe_code)]` with a `SAFETY:` comment, and must be listed in the M2 report. `codegen_native` forbids `unsafe` entirely.
-- No LLVM, Cranelift or external assembler on the native backend's production path.
-- New dependencies need a reason and a license compatible with the project. Record them in [docs/PROVENANCE.md](docs/PROVENANCE.md).
-- Do not copy code from upstream Odin or any other project without checking its license and recording it in `docs/PROVENANCE.md`. Behaviour mirrored from upstream is cited at the implementation site.
-- Formatting follows `rustfmt.toml` (max width 160).
+- **`unsafe`.** It is denied workspace-wide. An exception needs a local `#[allow(unsafe_code)]` with a `SAFETY:` comment. `codegen_native` forbids `unsafe` entirely.
+- **No external code generators.** No LLVM, Cranelift or external assembler on the native backend's path.
+- **Dependencies.** A new dependency needs a reason and a licence compatible with Apache-2.0, and must be recorded in [docs/PROVENANCE.md](docs/PROVENANCE.md).
+- **Copied code.** Do not copy code from the official Odin compiler or any other project without checking its licence and recording it in `docs/PROVENANCE.md`. Behaviour reimplemented from the official compiler is cited at the implementation site.
+- **Formatting.** Code follows `rustfmt.toml` (maximum width 160).
 
 ## Benchmarks and evidence
 
-- Never edit or delete recorded measurements under any milestone's `results/` directory. Add new runs alongside them.
-- A performance claim needs a reproducible command, the raw data, and the configuration it ran under.
+- **Recorded measurements.** Do not edit or delete recorded measurements under a milestone's `results/` directory. Add new runs alongside them.
+- **Performance claims.** A performance claim needs a reproducible command, the raw data and the configuration it ran under (see [docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
 
 ## AI assistance
 
-Most of Vili has been written with AI assistance (Claude, via Claude Code). Treat AI-written changes like any other: the tests, the differential checks and review decide whether they are correct.
+Most of Vili has been written with AI assistance (Claude, through Claude Code). Treat AI-written changes like any other: the tests, the differential checks and review decide whether they are correct.

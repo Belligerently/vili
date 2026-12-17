@@ -1,94 +1,83 @@
 # Vili
 
-An independent Odin compiler written in Rust, designed for fast compilation, low memory consumption and original native code generation.
+An independent Odin compiler written in Rust, featuring an original native code generation backend.
 
-> **Status: alpha (0.1.0-alpha.1 release candidate, not yet published).** Vili compiles a growing subset of Odin for Apple Silicon macOS, including the unmodified official `base:runtime` and programs that use `core:fmt`, `core:strings`, `core:os`, `core:mem`, `core:strconv` and other standard packages. Many language and library features are still missing, and they are refused with an explicit `unsupported` error rather than miscompiled. See [docs/release/KNOWN-LIMITATIONS.md](docs/release/KNOWN-LIMITATIONS.md) before relying on it.
+> **Status: alpha.** Vili compiles a subset of [Odin](https://odin-lang.org) for Apple Silicon macOS. That subset includes the unmodified official `base:runtime` and programs that use `core:fmt`, `core:strings`, `core:os`, `core:mem`, `core:strconv` and other standard packages. Many language and library features are still missing; each one is refused with an explicit `[unsupported]` error rather than compiled incorrectly. Vili is **not production-ready and not fully compatible with Odin**. Read [docs/release/KNOWN-LIMITATIONS.md](docs/release/KNOWN-LIMITATIONS.md) before relying on it.
 
-Vili is an independent implementation of the [Odin programming language](https://odin-lang.org). It is not a fork of Odin, not a new language, and not affiliated with or endorsed by the Odin project. The official Odin compiler is the reference for Vili's behaviour.
+Vili is an independent implementation of the Odin programming language. It is not a fork of Odin and not a new language. It is **not affiliated with or endorsed by the Odin project**. The official Odin compiler, release `dev-2026-12` (commit `709b1cf`), is the reference for Vili's behaviour.
 
-## Motivation
+## Why
 
-The official Odin compiler already has a fast, multithreaded frontend, and spends most of a debug build inside LLVM. Vili aims to show that an original backend, written specifically for Odin, can make debug builds much faster and lighter than an LLVM-based pipeline while staying compatible with existing Odin code. Later goals are incremental compilation and low peak memory. Every design decision is gated on measurements: see the milestone reports below.
+The official Odin compiler has a fast, multithreaded frontend, but most of a debug build is spent inside LLVM. Vili tests whether an original code generator, written specifically for Odin, can make debug builds faster and lighter while staying compatible with existing Odin code. Later goals are incremental compilation and lower peak memory. Design decisions are gated on recorded measurements (see [Documentation](#documentation)).
 
 ## Status
 
 | Area | State |
 |---|---|
-| Language | Most of the core language: structs, unions, enums, bit_sets, arrays, slices, dynamic arrays, maps, strings, `any`, type information and reflection, procedure groups, parametric polymorphism with `where` clauses, polymorphic structs and unions, `using` struct fields, `defer`, `or_return`/`or_else`, `when`, `#config`/`-define`, enumerated arrays, 128-bit integers, endian-specific types, thread-local storage and C interop through `foreign import`. |
-| Not yet supported | Atomics (so `core:sync`, `core:thread` and `core:crypto`), `[dynamic; N]T` (so `core:nbio` and networking), `bit_field`, `#soa`, matrices, most SIMD, Objective-C, inline `asm`, `#load` and `#exists`, procedures as constant polymorphic parameters, and others: [docs/release/KNOWN-LIMITATIONS.md](docs/release/KNOWN-LIMITATIONS.md). Each is refused with an `unsupported` diagnostic. |
-| Runtime and libraries | The official `base:runtime` and `core:` packages of Odin `dev-2026-12`, compiled unmodified. Compatibility results: [docs/release/COMPATIBILITY.md](docs/release/COMPATIBILITY.md). |
-| Code generation | An original AArch64 backend (`native`): no LLVM, no Cranelift, no external assembler. The temporary Cranelift backend is kept in development builds for differential testing; the release binary is native-only. |
-| Debug information, optimization | Neither yet. Generated code is unoptimized, like the official compiler's `-o:none`, but slower: 1.05–1.63× its run time on the M5.5 benchmark programs. |
-| Incremental compilation | Not implemented (planned for M7). |
-| Platform | macOS on Apple Silicon (arm64) only. Linking uses Apple's Command Line Tools (`clang`, `ld`). |
-
-## Architecture
-
-```
-Odin source ─► lexer ─► parser ─► semantic analysis ─► OIR ─► verifier
-                                                                 │
-           ┌─────────────────────────────────────────────────────┤
-           ▼                              ▼                      ▼
-   native backend (original)     Cranelift (temporary)    OIR interpreter
-           │                              │               (test oracle)
-           ▼                              ▼
-       Mach-O object  ──────────►  Apple linker (via clang)  ──►  executable
-```
-
-| Crate | Role |
-|---|---|
-| [`crates/vili`](crates/vili) | Lexer, parser, semantic analysis, lowering to OIR, and the `vili` command-line driver |
-| [`crates/oir`](crates/oir) | OIR, a small backend-neutral intermediate representation, with a verifier, an interpreter and a text printer |
-| [`crates/codegen_native`](crates/codegen_native) | The original AArch64 backend: instruction selection, register allocation and machine-code encoding, all written for Vili. It writes Mach-O objects with the [`object`](https://crates.io/crates/object) crate. It uses no LLVM, no Cranelift and no external assembler. |
-| [`crates/codegen_cranelift`](crates/codegen_cranelift) | A temporary backend built on Cranelift, kept as an independent second code generator for differential testing and comparison. It can be compiled out. |
-| [`crates/difftest`](crates/difftest) | Differential testing, fuzzing, encoder validation and benchmarking harness |
-
-Vili still needs Apple's toolchain to produce an executable: `vili build` links the object with `clang`, which runs Apple `ld` and ad-hoc signs the result.
-
-The design of the native backend is described in [docs/NATIVE-BACKEND.md](docs/NATIVE-BACKEND.md).
+| Language | Most of the core language: structs, unions, enums, bit_sets, arrays, slices, dynamic arrays, maps, strings, `any`, type information and reflection, procedure groups, parametric polymorphism with `where` clauses, polymorphic structs and unions, `using` struct fields, `defer`, `or_return`/`or_else`, `when`, `#config`/`-define`, enumerated arrays, 128-bit integers, endian-specific types, thread-local storage, and C interop through `foreign import`. |
+| Not yet supported | Atomics (so `core:sync`, `core:thread` and `core:crypto`), `[dynamic; N]T` (so `core:nbio` and networking), dynamic literals, `bit_field`, `#soa`, matrices, most SIMD, Objective-C, inline `asm`, `#load` and `#exists`, procedures as constant polymorphic parameters, and others. Each is refused with an `[unsupported]` diagnostic. |
+| Runtime and libraries | The official `base:runtime` and `core:` packages of Odin `dev-2026-12`, compiled unmodified. Measured results: [docs/release/COMPATIBILITY.md](docs/release/COMPATIBILITY.md). |
+| Code generation | An original AArch64 backend: Vili's own instruction selection, register allocation and machine-code encoding, with no LLVM, no Cranelift and no external assembler. A Cranelift backend is kept in development builds for differential testing only; release builds are native-only. |
+| Debug information, optimization | Neither yet. Generated code is unoptimized, and runs 1.05–1.63× as long as official `-o:none` code on the benchmark programs. |
+| Incremental compilation | Not implemented (planned). |
+| Platform | macOS 11 or later on Apple Silicon (arm64) only. Linking uses Apple's Command Line Tools (`clang`, `ld`). |
 
 ## Installing
 
-Release archives contain the native-only `vili` executable and the Odin `base` and `core` libraries it compiles against. Installation, requirements (including Apple's Command Line Tools) and a first program: [docs/release/INSTALL.md](docs/release/INSTALL.md).
+Prebuilt archives for `v0.1.0-alpha.1` are in preparation and have not been published yet. The archive will contain the native-only `vili` executable and the Odin `base` and `core` libraries it compiles against. Installation and requirements are described in [docs/release/INSTALL.md](docs/release/INSTALL.md). Until then, build from source.
 
 ## Building from source
 
 Requirements:
 - A Mac with Apple Silicon.
 - Rust 1.97 or newer.
-- Xcode Command Line Tools (`clang` and `ld`).
-- The Odin `dev-2026-12` sources (`base/` and `core/`), pointed to by `ODIN_ROOT`. A development build also finds them in `third_party/odin`, if that pinned checkout exists (see [m0/README.md](m0/README.md)).
+- The Xcode Command Line Tools (`xcode-select --install`), for `clang` and `ld`.
+- The Odin `dev-2026-12` library sources (`base/` and `core/`).
 
 ```sh
+git clone https://github.com/Belligerently/vili.git
+cd vili
+git clone --depth 1 --branch dev-2026-12 https://github.com/odin-lang/Odin.git third_party/odin
 cargo build --release
-./target/release/vili --version
+./target/release/vili version
 ```
 
-This builds Vili with both backends. The release configuration is native-only, with no Cranelift or LLVM code in its dependency graph:
+A development build finds the Odin libraries in `third_party/odin`. Otherwise, set `ODIN_ROOT` to an Odin `dev-2026-12` tree.
+
+The default build includes both backends. A native-only build has no Cranelift or LLVM code in its dependency graph:
 
 ```sh
 cargo build --release -p vili --no-default-features --features native
 ```
 
-`release/build.sh` builds the release archive: twice, checking that the builds are identical, then staged with the Odin libraries, notices and checksums. It publishes nothing.
+`release/build.sh` builds the release archive. It builds the compiler twice and checks that the two builds are identical, then stages the executable with the Odin libraries, licences, notices and checksums. It publishes nothing.
 
 ## Usage
 
+```odin
+// hello.odin
+package main
+
+import "core:fmt"
+
+main :: proc() {
+	fmt.println("Hellope!")
+}
+```
+
 ```sh
-vili run hello.odin                               # build and run
-vili build hello.odin -out:hello                  # compile and link an executable
-vili build mypkg/                                 # a directory: one package of several .odin files
-vili check mypkg/                                 # parse and type-check only
-vili test mypkg/                                  # run the package's @(test) procedures
+vili run hello.odin                 # build and run
+vili build hello.odin -out:hello    # compile and link an executable
+vili build mypkg/                   # a directory: one package of several .odin files
+vili check mypkg/                   # parse and type-check only
+vili test mypkg/                    # run the package's @(test) procedures
 vili build app/ -collection:libs=./libs -define:DEBUG=true
 vili --help
 ```
 
-Most of the official compiler's option spellings are accepted (`-out:`, `-define:`, `-collection:`, `-file`, `-no-entry-point`, ...). Options that Vili cannot honour either warn that they have no effect or are refused: `vili --help` lists which. `--backend` selects the code generator in builds that include several. A backend that is not compiled in is an error, never a silent fallback.
+Vili accepts most of the official compiler's option spellings (`-out:`, `-define:`, `-collection:`, `-file`, `-no-entry-point`, …). Options that Vili cannot honour are either refused or accepted with a warning that they have no effect; `vili --help` lists which. In builds with several code generators, `--backend` selects one. Asking for a backend that is not compiled in is an error; Vili never falls back to another backend silently.
 
 ## Testing
-
-Unit and integration tests:
 
 ```sh
 cargo fmt --all -- --check
@@ -98,66 +87,97 @@ cargo test -p vili -p oir -p codegen_native --no-default-features --features vil
 cargo test -p vili -p oir --no-default-features                                            # frontend and interpreter only
 ```
 
-Correctness rests on differential testing against the official compiler. The harness compares the official compiler, the OIR interpreter and every Vili backend on the test corpus, on randomly generated programs, on a randomized C↔Odin calling-convention matrix, and on random OIR. It also checks every instruction encoding against `llvm-mc` and `clang`. This needs:
-- the official Odin release `dev-2026-12` (commit `709b1cf`). Put it in `third_party/odin-release/` as described in [m0/README.md](m0/README.md), or point the `ODIN` environment variable at it;
-- Homebrew `llvm@22` (`llvm-mc`, test-only).
+Correctness rests on differential testing against the official compiler. The `difftest` harness compares the official compiler, the OIR interpreter and every Vili backend on:
+- the test corpus (`tests/odin`);
+- randomly generated programs;
+- a randomized C↔Odin calling-convention matrix;
+- random OIR.
+
+It also checks every instruction encoding against `llvm-mc` and `clang`. The differential suites need the official Odin `dev-2026-12` release binary, and the encoder check needs `llvm-mc` (Homebrew `llvm@22`). [m0/README.md](m0/README.md) describes the expected layout.
 
 ```sh
 cargo build --release
 ./target/release/difftest corpus          # tests/odin: run, runtime, abi, reject, unsupported and package programs
-./target/release/difftest gen 2100 2026   # 2,100 generated scalar programs
-./target/release/difftest sem 300 2026    # 300 generated programs over the M3B features
-./target/release/difftest layout 300 2026 # type-layout probes (sizes, alignments, offsets)
-bash m3/verify.sh                         # the full M3 verification suite (about an hour)
+./target/release/difftest gen 2100 2026   # generated programs
+./target/release/difftest sem 300 2026    # generated programs over aggregates, pointers and calls
+bash m3/verify.sh                         # the full verification suite (about 15 minutes)
 ```
 
-See [tests/README.md](tests/README.md) and [m2/README.md](m2/README.md).
+See [tests/README.md](tests/README.md).
 
 ## Performance
 
-Current measurements, from the M5.5 release benchmarks on one MacBook Air (M2, 8 GB), are in [m5.5/report/M5.5-report.md](m5.5/report/M5.5-report.md). The earlier backend measurements are in [the M2 Gate B report](m2/report/M2-GateB-report.md) and [the M4](m4/report/M4-report.md) and [M5](m5/report/M5-report.md) reports.
+All measurements were made on one MacBook Air (M2, 8 GB, macOS 27.2), with the official compiler `dev-2026-12` as the baseline. Small programs (7–44 lines) that use `core:fmt` and other standard packages, built at each compiler's default debug-oriented settings:
 
-These results do **not** show that Vili is generally faster than the official Odin compiler. Vili supports less of the language, generates no debug information and does not optimize, so the two compilers do not do equal work. Every number comes with its workload, configuration and raw data.
+| | Official `-o:none` | Vili |
+|---|---:|---:|
+| Whole build, wall time (compile and link) | 214–241 ms | 85–102 ms |
+| Whole build, instructions retired | 5.2–6.8 billion | 0.68–0.87 billion |
+| Peak memory | 293–323 MiB | 41–46 MiB |
+| Run time of the generated code (3 programs) | 1× | 1.05–1.63× |
+
+**These results do not show that Vili is generally faster than the official compiler.**
+- **Unequal work.** Vili supports less of the language, checks library code only as far as a program reaches it, generates no debug information and does not optimize.
+- **Small programs.** The workloads are small, and most of their compile time is spent on library code.
+- **Power source.** Wall times were measured on battery power with Low Power Mode off, a recorded deviation from the method.
+- **Slower generated code.** Code generated by Vili runs slower than the official compiler's.
+
+Method, workloads and raw data: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Compatibility and limitations
 
-- Constructs outside what Vili implements are rejected with an `unsupported` diagnostic. They are never miscompiled knowingly.
+- Constructs that Vili does not implement are rejected with an `[unsupported]` diagnostic. None is knowingly miscompiled.
 - Behaviour is checked against one pinned official release, `dev-2026-12` (`709b1cf`).
 - Diagnostics aim for the same position and category as the official compiler, not identical wording. Vili stops at the first error.
-- No debug information (DWARF) and no optimizer. The native backend emits compact unwind information only.
+- There is no debug information (DWARF) and no optimizer. The native backend emits compact unwind information only.
 - Only Apple Silicon macOS is supported, and Apple's linker is required.
-- Vili deliberately differs from the official compiler where the official compiler has a bug. Examples: it zero-extends narrow unsigned results of exported `proc "c"` procedures, and passes small aggregates to C in 8-byte stack slots, as the C ABI requires (see [docs/ABI.md](docs/ABI.md)).
-- The full list: [docs/release/KNOWN-LIMITATIONS.md](docs/release/KNOWN-LIMITATIONS.md).
+- Where the official compiler has a calling-convention bug, Vili follows the C ABI instead. Two examples: it zero-extends narrow unsigned results of exported `proc "c"` procedures, and it passes small aggregates to C in 8-byte stack slots ([docs/ABI.md](docs/ABI.md)).
+- Full lists: [docs/release/COMPATIBILITY.md](docs/release/COMPATIBILITY.md) and [docs/release/KNOWN-LIMITATIONS.md](docs/release/KNOWN-LIMITATIONS.md).
 
-## Roadmap
-
-See [ROADMAP.md](ROADMAP.md). M0–M5 are complete. M5.5 (stabilization, release preparation and a final audit) has prepared a local release candidate, which is published only with explicit approval. Later milestones cover native backend parity, incremental compilation, broader language coverage, optimized builds and more platforms. No release dates are planned.
-
-## Project history and documents
+## Documentation
 
 | Document | Contents |
 |---|---|
-| [m0/report/](m0/report) | M0: benchmarks of the official compiler on this machine |
-| [m1/report/M1-report.md](m1/report/M1-report.md) | M1: the minimal end-to-end compiler |
-| [m2/report/M2-GateB-report.md](m2/report/M2-GateB-report.md) | M2: the original native backend and the Gate B assessment |
-| [m3/report/M3A-report.md](m3/report/M3A-report.md) | M3A: frontend architecture and backend efficiency (behavior-preserving) |
-| [m3/report/M3-report.md](m3/report/M3-report.md) | M3 (M3A and M3B): type system, memory operations and the shared ABI |
-| [m4/report/M4-report.md](m4/report/M4-report.md) | M4: the unmodified official `base:runtime` |
-| [m5/report/M5-report.md](m5/report/M5-report.md) | M5: standard library compatibility and the pre-alpha audit |
-| [m5.5/report/M5.5-report.md](m5.5/report/M5.5-report.md) | M5.5: stabilization, release preparation and the final audit |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the compiler is organized: pipeline, crates, testing oracles |
+| [docs/NATIVE-BACKEND.md](docs/NATIVE-BACKEND.md), [docs/ABI.md](docs/ABI.md), [docs/OIR-MEMORY.md](docs/OIR-MEMORY.md) | The native backend, the calling conventions and the IR's memory model |
 | [docs/release/](docs/release) | Release notes, installation, compatibility matrix and known limitations |
-| [docs/](docs) | Language subset, native backend design, provenance, progress logs |
+| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Benchmark methodology and current results |
+| [docs/PROVENANCE.md](docs/PROVENANCE.md) | Where every piece of the repository comes from, and its licence |
+| [ROADMAP.md](ROADMAP.md) | Milestones, completed and planned |
+| [docs/README.md](docs/README.md) | Index of all documents, current and historical |
 
-Milestones M0–M2 were completed before the project was named Vili. Their reports, progress logs and raw data use the earlier working name, `odinc`, for the compiler binary and crate. They are kept unchanged as historical records.
+The `m0/` to `m5.5/` directories hold the **historical record** of each milestone: its brief, reports, scripts and raw measurements, as recorded at the time. Their numbers describe the compiler at that milestone. The documents above describe the current state. The most recent milestone report is [m5.5/report/M5.5-COMPLETE-REPORT.md](m5.5/report/M5.5-COMPLETE-REPORT.md). Milestones M0–M2 predate the name Vili and use the working name `odinc`.
+
+## Roadmap
+
+See [ROADMAP.md](ROADMAP.md). Milestones M0–M5.5 are complete, and the first alpha, `v0.1.0-alpha.1`, is being prepared. Planned next:
+- native backend improvements;
+- incremental compilation;
+- broader language coverage;
+- optimized builds;
+- more platforms.
+
+No release dates are planned.
+
+## Contributing and reporting bugs
+
+Bug reports, especially **miscompilations** (an executable built by Vili that behaves differently from the official compiler's build), and contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately, as described in [SECURITY.md](SECURITY.md).
 
 ## Development with AI assistance
 
-Vili is developed with extensive AI assistance: most of the code, tests and documentation were written by Anthropic's Claude through Claude Code, directed and reviewed by the project's maintainer. Because of this, the project relies on independent checks rather than on review alone: differential testing against the official compiler, randomized and fuzz testing, validation of every instruction encoding against two assemblers, and recorded, reproducible measurements.
+Vili is developed with extensive AI assistance. Most of the code, tests and documentation were written by Anthropic's Claude through Claude Code, directed and reviewed by the project's maintainer. For that reason, the project relies on independent checks rather than on review alone:
+- differential testing against the official compiler;
+- randomized and fuzz testing;
+- validation of every instruction encoding against two assemblers;
+- recorded, reproducible measurements.
 
 ## License
 
-**No license has been chosen yet.** Until one is, no permission to use, copy, modify or distribute Vili's code is granted. Third-party components keep their own licenses. Upstream Odin (zlib) informed the reimplemented behaviour; its source is not included in this repository. Release archives include upstream's unmodified `base` and `core` libraries under their own licences. See [docs/PROVENANCE.md](docs/PROVENANCE.md).
+Vili is licensed under the [Apache License, Version 2.0](LICENSE). Copyright 2026 Belligerently and the Vili contributors; see [NOTICE](NOTICE).
 
-## Contributing and security
+Third-party components keep their own licences:
+- **Odin libraries.** Release archives include upstream Odin's `base` and `core` libraries, unmodified, under their own licences (zlib, and the licence files inside them).
+- **Rust crates** used by Vili keep their licences.
+- **The official compiler's source** is not included. Vili reimplements, in Rust, behaviour studied in that source, which is under the zlib licence.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+Details, including what programs built by Vili contain: [docs/PROVENANCE.md](docs/PROVENANCE.md).

@@ -4,7 +4,9 @@ Vili is alpha software. It has not been audited for security or hardened. Do not
 
 ## Reporting a problem
 
-Report suspected vulnerabilities privately to the repository owner through GitHub. Do not open a public issue. Include the input that triggers the problem, the command used, and the observed and expected behaviour.
+Report suspected vulnerabilities privately through GitHub's private vulnerability reporting: on the repository's **Security** tab, choose **Report a vulnerability**. Do not open a public issue. Include the input that triggers the problem, the command used, and the observed and expected behaviour.
+
+Only the latest release and the `main` branch are supported.
 
 ## What counts as a security issue
 

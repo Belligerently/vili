@@ -11,8 +11,8 @@ Vili is developed in milestones. Each milestone ends with a written report and r
 | M3B | Type system, memory operations and aggregate ABI | Complete |
 | M4 | Runtime compatibility | Complete (accepted 2026-12-15) |
 | M5 | Standard library compatibility and alpha feature completion | Complete (accepted 2026-12-16) |
-| M5.5 | Stabilization, release preparation and final audit | In progress: release candidate prepared locally, awaiting review |
-| v0.1.0-alpha.1 | First public release | Subject to explicit approval; licence not yet chosen |
+| M5.5 | Stabilization, release preparation and final audit | Complete (accepted 2026-12-16) |
+| v0.1.0-alpha.1 | First public alpha release | Release candidate prepared; publication pending |
 | M6 | Native backend improvements and feature parity | Planned |
 | M7 | Incremental compilation | Planned |
 | M8 | Expanded language compatibility | Planned |
@@ -77,9 +77,16 @@ aggregates, variadics, enumerated arrays and reflection; the first standard-libr
 benchmarks; a 30-minute pre-alpha audit and the M5.5 backlog. Reports:
 [m5/report/M5-report.md](m5/report/M5-report.md), [m5/report/M5-AUDIT.md](m5/report/M5-AUDIT.md).
 
-## Planned
-
 ### M5.5 — Stabilization and release preparation
+Every verified defect from the M5 audit fixed with a regression test; the standard library's
+62 wrong rejections resolved; parser coverage of the upstream tree; `vili test`,
+`-collection`, `-define` and `--check-all`; packaging, licensing and provenance; a final
+hardening pass with a time-limited final audit. Verdict: ready for an alpha with documented
+limitations. Reports: [m5.5/report/M5.5-COMPLETE-REPORT.md](m5.5/report/M5.5-COMPLETE-REPORT.md)
+(complete), [m5.5/report/M5.5-report.md](m5.5/report/M5.5-report.md),
+[m5.5/report/HARDENING-REPORT.md](m5.5/report/HARDENING-REPORT.md).
+
+The plan it followed:
 - Resolve every verified release-blocking defect from the M5 audit; fix or explicitly defer
   the rest with a justification.
 - Technical debt, compatibility testing, packaging, licensing and provenance, documentation,
@@ -99,8 +106,12 @@ benchmarks; a 30-minute pre-alpha audit and the M5.5 backlog. Reports:
   release-blocking defect, nothing is released until that defect is fixed and independently
   verified. Neither audit is permission to publish.
 
-### v0.1.0-alpha.1 — First public release
-Only with explicit approval, after the M5.5 final audit. The licence must be chosen first.
+## Planned
+
+### v0.1.0-alpha.1 — First public alpha release
+Vili is licensed under the Apache License 2.0. The release candidate is built by
+`release/build.sh` from a tagged commit; the tag and the published binaries follow a separate
+approval.
 
 ### M6 — Native backend improvements and feature parity
 The native backend reaches Cranelift's coverage of the corpus and adds:
