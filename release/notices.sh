@@ -1,5 +1,5 @@
 #!/bin/bash
-# Print THIRD-PARTY-NOTICES.txt for the native-only `vili` executable (M5.5): every crate
+# Print THIRD-PARTY-NOTICES.txt for the native-only `vili` executable: every crate
 # linked into it, with the licence texts shipped in that crate's own package, and the Rust
 # standard library. Reads the crates from Cargo's local registry; prints no local paths.
 set -euo pipefail
@@ -13,6 +13,10 @@ SYSROOT="$(rustc --print sysroot)"
 
 cat <<'EOF'
 THIRD-PARTY NOTICES FOR THE VILI EXECUTABLE (bin/vili)
+
+Vili's own code is licensed under the Apache License, Version 2.0 (LICENSE and NOTICE at
+the top of this archive), Copyright 2026 Belligerently and the Vili contributors. The
+third-party components below are not: each keeps its own licence.
 
 The vili executable is a native-only build: it contains Vili's own code and the Rust
 crates listed below, compiled by rustc together with the Rust standard library. It contains
@@ -33,7 +37,17 @@ The Odin libraries in lib/vili/odin are not part of the vili executable. They ar
 Odin's base and core collections, unmodified, under their own licences: see
 lib/vili/odin/LICENSE and lib/vili/odin/PROVENANCE.txt. Programs that Vili compiles include
 code from those libraries (base:runtime and the packages they import), as programs compiled
-by the official Odin compiler do.
+by the official Odin compiler do. What a compiled program can contain, and the licences:
+- code compiled from the Odin libraries it uses: zlib (lib/vili/odin/LICENSE); the zlib
+  licence asks nothing of binary distributions;
+- runtime.fixint and runtime.fixuint (base:runtime, used by some 128-bit conversions),
+  derived from LLVM compiler-rt: Apache-2.0 WITH LLVM-exception
+  (lib/vili/odin/base/runtime/LICENSE-compiler-rt.txt), whose exception lifts the
+  attribution conditions for such code embedded in compiled programs;
+- machine code that Vili generates from the program's own source (and, in executables
+  built by `vili test`, a small test entry point that Vili generates);
+- whatever the system linker adds when Vili links with clang (Apple's libSystem, and parts
+  of the compiler runtime clang links for any program), under Apple's terms.
 
 EOF
 echo "== Components"

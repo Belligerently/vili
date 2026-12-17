@@ -19,6 +19,7 @@ The archive `vili-0.1.0-alpha.1-arm64-macos.tar.gz` contains:
 | `bin/vili` | the compiler (native backend only; no LLVM or Cranelift code generator) |
 | `lib/vili/odin/` | the Odin `base` and `core` library collections of Odin `dev-2026-12`, unmodified, with their licences |
 | `share/doc/vili/` | these documents and the third-party notices |
+| `LICENSE`, `NOTICE` | Vili's licence (Apache-2.0) and notice |
 
 1. Check the archive against the published checksum:
    ```bash

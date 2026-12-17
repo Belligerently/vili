@@ -1,6 +1,6 @@
 # Provenance and licensing record
 
-This file records every piece of this repository that derives from someone else's work, and the license that governs it. It is kept up to date with each change. The project's own license is still undecided (decision D5); nothing is released.
+This file records every piece of this repository that derives from someone else's work, and the license that governs it. It is kept up to date with each change. Vili itself is licensed under the Apache License 2.0 (`LICENSE`, `NOTICE`); nothing in this file relicenses third-party work, which keeps its own license.
 
 ## 1. Upstream Odin (zlib license)
 
@@ -124,15 +124,15 @@ Every program under `tests/odin/` (including the M3B `package/` directories) and
 
 Apple clang / ld (linking, compiling ABI test objects), lldb, dsymutil, hyperfine, Python 3 standard library. These are invoked as external programs only.
 
-## 5. Release archive (M5.5, prepared locally, not published)
+## 5. Release archive
 
 `release/build.sh` builds a release candidate. It distributes only the following:
 
 | Path in the archive | Origin | Licence |
 |---|---|---|
-| `bin/vili` | Vili's own code: crates `vili`, `oir`, `codegen_native`, built native-only. Also linked in: the eight crates the native-only graph contains (`object`, `crc32fast`, `cfg-if`, `hashbrown` 0.17, `foldhash`, `indexmap`, `equivalent`, `memchr`) and the Rust standard library. | Vili: **not yet chosen** (decision D5, `LICENSE-PENDING.txt`). The crates and std: MIT/Apache-2.0, Zlib (`foldhash`), Unlicense/MIT (`memchr`). Their licence texts are reproduced in `share/doc/vili/THIRD-PARTY-NOTICES.txt` by `release/notices.sh`. |
+| `bin/vili` | Vili's own code: crates `vili`, `oir`, `codegen_native`, built native-only. Also linked in: the eight crates the native-only graph contains (`object`, `crc32fast`, `cfg-if`, `hashbrown` 0.17, `foldhash`, `indexmap`, `equivalent`, `memchr`) and the Rust standard library. | Vili: Apache-2.0 (`LICENSE`, `NOTICE` at the top of the archive). The crates and std: MIT/Apache-2.0, Zlib (`foldhash`), Unlicense/MIT (`memchr`). Their licence texts are reproduced in `share/doc/vili/THIRD-PARTY-NOTICES.txt` by `release/notices.sh`. |
 | `lib/vili/odin/base`, `lib/vili/odin/core`, `lib/vili/odin/LICENSE` | Upstream Odin `dev-2026-12` (`709b1cf`), taken with `git archive` from the pinned checkout. Unmodified, tracked files only. | zlib (`LICENSE`), plus the licence files inside these directories: `base/runtime/LICENSE-compiler-rt.txt` (Apache-2.0 WITH LLVM-exception), `core/mem/tlsf/LICENSE` (BSD-3-Clause), `core/compress/bzip2/LICENSE-libbzip2`, `core/compress/deflate/LICENSE-zlib-ng.md`, `core/encoding/entity/LICENSE_table.md`, `core/encoding/uuid/LICENSE` and `core/flags/LICENSE`. `lib/vili/odin/PROVENANCE.txt` states the origin and that the files are unmodified. |
-| `share/doc/vili/*`, `INSTALL.md` | Written for this project | As Vili |
+| `share/doc/vili/*`, `INSTALL.md`, `LICENSE`, `NOTICE` | Written for this project; `LICENSE` is the unmodified Apache License 2.0 text | Apache-2.0 |
 
 **Not distributed:**
 - `vendor/`: its bindings and prebuilt libraries carry many other licences. Users who need it point `ODIN_ROOT` at a full Odin tree.
@@ -147,6 +147,14 @@ Apple clang / ld (linking, compiling ABI test objects), lldb, dsymutil, hyperfin
 
 Paths compiled into the executable are remapped (`--remap-path-prefix`). The executable is stripped of debug symbols, whose debug map would name every object file by absolute path. A release build (`--cfg vili_release`) contains no development fallback path. The build is reproducible: two builds in separate target directories must be byte-identical, and the archive is deterministic (sorted entries, fixed owner and time, `gzip -n`).
 
-**Release blocker for publication:** Vili's own licence must be chosen by the copyright holder before the archive is published (decision D5).
+## 6. What programs built by Vili contain
+
+An executable that Vili builds contains:
+- machine code that Vili generates from the program's own source (and, for `vili test`, a small test entry point that Vili generates);
+- code compiled from the Odin libraries the program uses (`base:runtime` and imported `core` packages): zlib, which places no conditions on binary distribution;
+- when used (some 128-bit conversions), `runtime.fixint` and `runtime.fixuint`, which upstream derived from LLVM compiler-rt: Apache-2.0 WITH LLVM-exception (`base/runtime/LICENSE-compiler-rt.txt`), whose exception lifts the attribution conditions for such code embedded in compiled programs;
+- what Apple's `clang` and `ld` add when linking any program (`libSystem`, dynamically, and the compiler runtime), under Apple's terms.
+
+This is the same as for programs built by the official Odin compiler. `release/notices.sh` states it in the archive's `THIRD-PARTY-NOTICES.txt`.
 
 The coverage-guided fuzzer added in M5.5 (`crates/difftest/src/covfuzz.rs`) uses the Rust compiler's built-in SanitizerCoverage instrumentation, through stable `-C` flags, and defines its two callback functions itself. It uses no libFuzzer, no cargo-fuzz and no nightly toolchain, and it is not part of releases.

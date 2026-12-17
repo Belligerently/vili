@@ -50,11 +50,11 @@ The M5.5 evaluation found one such program (`@(disabled)` procedures still ran) 
 
 ## Performance
 
-The M5.5 report measures compile times, memory and generated-code speed on one MacBook Air (M2, 8 GB). Vili compiles less of the language than the official compiler, does not optimize and generates no debug information, so the two compilers do not do equal work. **The measurements are not a claim that Vili is faster than the official compiler in general.**
+The [M5.5 complete report](https://github.com/Belligerently/vili/blob/main/m5.5/report/M5.5-COMPLETE-REPORT.md) and [docs/BENCHMARKS.md](https://github.com/Belligerently/vili/blob/main/docs/BENCHMARKS.md) give the measurements and methods for compile times, memory and generated-code speed on one MacBook Air (M2, 8 GB). Vili compiles less of the language than the official compiler, does not optimize and generates no debug information, so the two compilers do not do equal work. **The measurements are not a claim that Vili is faster than the official compiler in general.**
 
 ## Licence
 
-This alpha is a release candidate prepared for its owner's review. The project's own licence has not been chosen yet (see `LICENSE-PENDING.txt`). The included Odin libraries are under the zlib licence, and Vili's Rust dependencies are under their own licences (see `THIRD-PARTY-NOTICES.txt`).
+Vili is licensed under the Apache License, Version 2.0 (`LICENSE`, `NOTICE`). The included Odin libraries keep their own licences (zlib, and the licence files inside `lib/vili/odin`), and the Rust crates compiled into `vili` keep theirs (`THIRD-PARTY-NOTICES.txt`, which also lists what programs built by Vili contain).
 
 ## Reporting problems
 

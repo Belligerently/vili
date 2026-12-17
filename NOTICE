@@ -1,0 +1,17 @@
+Vili
+Copyright 2026 Belligerently and the Vili contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Vili is an independent implementation of the Odin programming language. It is not
+affiliated with or endorsed by the Odin project. Parts of Vili reimplement, in Rust,
+behaviour studied in the source code of the official Odin compiler
+(https://github.com/odin-lang/Odin), which is distributed under the zlib licence,
+Copyright (c) 2016-2025 Ginger Bill. No code of the official compiler is included.
+docs/PROVENANCE.md records each such reimplementation.
+
+Release archives of Vili include, unmodified, the Odin "base" and "core" library
+collections. They are not covered by Vili's licence: they keep their own licences
+(lib/vili/odin/LICENSE and the licence files inside those directories). The Rust crates
+compiled into the vili executable keep their own licences, reproduced in
+share/doc/vili/THIRD-PARTY-NOTICES.txt.

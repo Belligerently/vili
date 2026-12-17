@@ -8,7 +8,7 @@ edition = "2024"
 rust-version = "1.97"
 publish = false
 repository = "https://github.com/Belligerently/vili"
-# License intentionally unset: project license is deferred (decision D5). See docs/PROVENANCE.md.
+license = "Apache-2.0"
 
 [workspace.lints.rust]
 # Unsafe code is denied everywhere; the few FFI call sites opt in locally with a documented justification.

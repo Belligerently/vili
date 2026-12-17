@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build and stage a Vili release candidate locally (M5.5). Publishes nothing.
+# Build and stage a Vili release candidate locally. Publishes nothing.
 #
 # usage: release/build.sh [OUT_DIR]      (default: work/release)
 #
@@ -7,8 +7,9 @@
 #    Cranelift, no LLVM) twice, in two separate target directories, with `--cfg
 #    vili_release` (no development fallback paths) and `--remap-path-prefix` (no path of
 #    this machine in panic locations), and checks that the two executables are identical.
-# 2. Stages PREFIX/{bin/vili, lib/vili/odin/{base,core,LICENSE}, share/doc/vili/...}:
-#    upstream Odin dev-2026-12 `base` and `core`, unmodified, under their own licences;
+# 2. Stages PREFIX/{LICENSE, NOTICE, bin/vili, lib/vili/odin/{base,core,LICENSE},
+#    share/doc/vili/...}: Vili under Apache-2.0 (LICENSE, NOTICE); upstream Odin
+#    dev-2026-12 `base` and `core`, unmodified, under their own licences;
 #    `vendor` is left out (its bindings and binaries carry many other licences).
 # 3. Writes a deterministic tarball (sorted entries, fixed owner and times, `gzip -n`) and
 #    SHA256SUMS, and refuses to finish if the staged tree contains a private path or name.
@@ -82,7 +83,9 @@ for f in RELEASE-NOTES.md COMPATIBILITY.md KNOWN-LIMITATIONS.md INSTALL.md; do
   sed -e 's#](\.\./\.\./SECURITY\.md)#](SECURITY.md)#g' -e 's#](\.\./\.\./CONTRIBUTING\.md)#](CONTRIBUTING.md)#g' \
     "$ROOT/docs/release/$f" > "$STAGE/share/doc/vili/$f"
 done
-cp "$ROOT/docs/release/LICENSE-PENDING.txt" "$STAGE/LICENSE-PENDING.txt"
+# Vili's own licence (Apache-2.0) and NOTICE, at the top of the archive.
+cp "$ROOT/LICENSE" "$STAGE/LICENSE"
+cp "$ROOT/NOTICE" "$STAGE/NOTICE"
 "$ROOT/release/notices.sh" > "$STAGE/share/doc/vili/THIRD-PARTY-NOTICES.txt"
 cp "$ROOT/docs/release/INSTALL.md" "$STAGE/INSTALL.md"
 
