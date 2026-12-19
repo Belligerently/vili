@@ -47,6 +47,7 @@ pub fn compile_with_stats(m: &oir::verify::Verified, mode: Mode) -> Result<(Vec<
     // relaxation otherwise uses only for functions whose conditional branches are out of
     // range, so the whole corpus can exercise it.
     scratch.force_far = std::env::var_os("VILI_NATIVE_FAR_BRANCHES").is_some_and(|v| v == "1");
+    scratch.force_share = std::env::var_os("VILI_NATIVE_SHARE_HOMES").is_some_and(|v| v == "1");
     // M6: Fast mode first runs the block-local OIR cleanup (`oir::opt`) on a copy of each
     // function; Baseline compiles the OIR as given (the unoptimized reference).
     let mut osc = oir::opt::OptScratch::default();

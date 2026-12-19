@@ -381,11 +381,6 @@ pub enum ExprKind {
         row: ExprId,
         col: ExprId,
     },
-    /// `#bounds_check x` (on) / `#no_bounds_check x` in expression position.
-    BoundsCheckExpr {
-        on: bool,
-        x: ExprId,
-    },
     /// `lo..<hi` / `lo..=hi` as a compound-literal key (`[?]T{0..<4 = x}`).
     RangeKey {
         lo: ExprId,

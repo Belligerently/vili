@@ -1,4 +1,4 @@
-# Known limitations of Vili 0.1.0-alpha.1
+# Known limitations of Vili 0.1.0-alpha.2
 
 Vili is alpha software. It implements a subset of the Odin language. Its reference is one pinned official release, Odin `dev-2026-12` (commit `709b1cf`). This file lists what is missing or different. [COMPATIBILITY.md](COMPATIBILITY.md) gives the measured results.
 
@@ -65,26 +65,25 @@ The final hardening pass fixed the other nine reported here before: `using` fiel
 
   As under `odin test`, `ODIN_TEST` is `true`, and the runtime starts up as usual (`@(init)` procedures, global initializers, `os.args`) before the tests run.
 - **Options accepted with no effect.**
-  - `-o:speed`, `-o:size`, `-debug`: Vili has no optimizer and generates no debug information. It warns.
-  - `-no-bounds-check`, `#no_bounds_check`: bounds checks stay on.
+  - `-o:speed`, `-o:size`, `-debug`: Vili has one code quality level (a block-local cleanup and register allocation, always on; see below) and generates no debug information. It warns.
   - `-vet*`, `-strict-style`: no vetting.
   - Also accepted silently or with a warning: `-microarch:X`, `-use-separate-modules`, `-thread-count:N`, `-ignore-unused-defineables`.
 - **No debug information.** There is no DWARF, so debuggers show no source lines or variables. The native backend emits compact unwind information only, so backtraces still work.
-- **Generated code is unoptimized, and slower than the official compiler's `-o:none`.** On the three benchmark programs of the M5.5 report, it took 1.05–1.63× as long, with the largest gap on aggregate-heavy code. Do not use Vili to measure program performance.
+- **Generated code has one quality level.** The native backend runs a block-local cleanup and assigns registers, but does not inline, has no global optimizations and no optimizing mode. On the 12 benchmark programs of the M6.5 report it ran 0.23–0.93× as long as official `-o:none` code, but official `-o:minimal` was faster on the map-heavy one, and Apple Clang `-O1` on 7 of 9 paired kernels. Maps go through the runtime's generic procedures (official specialises them). Do not use Vili to measure program performance.
 - **Deliberate differences where the official compiler has a bug.** Vili follows the C ABI where the official `dev-2026-12` compiler deviates from it. Examples: narrow unsigned results of exported `proc "c"` procedures are zero-extended, and small aggregates are passed to C in 8-byte stack slots. Details: `docs/ABI.md` in the repository.
 - **Global `any` initializers.** `g: any = 41` at package level holds its value in Vili. The official `dev-2026-12` executables crash on this.
 
 ## Compiler limits
 
 - Code nested more than 100 levels deep is refused with the official compiler's "Code nested too deeply" syntax error, at the same position.
-- A single procedure of about 1 MiB of machine code or more (tens of thousands of lines) is refused with an explicit encoding error: conditional branches have no long-range fallback yet. It is never miscompiled.
-- Stack frames larger than a page are not probed, so a very large frame (Vili's limit is 16 MiB) that overflows the stack might not stop at the guard page.
+- A single procedure of more than about 128 MiB of machine code is refused with an explicit error. (Since alpha.2, conditional branches out of their ±1 MiB range are relaxed; before, the limit was about 1 MiB.) It is never miscompiled.
+- Stack frames are limited to 16 MiB. Since alpha.2, frames larger than 4 KiB are probed page by page, so a frame that overflows the stack faults on the guard page.
 - Types larger than 2 GiB are refused: OIR sizes are 32-bit.
 - Polymorphic instantiation depth is limited, as it is upstream.
 
 ## Performance claims
 
-The measurements in [COMPATIBILITY.md](COMPATIBILITY.md) and the M5.5 report come from one MacBook Air (M2, 8 GB) on the workloads named there. They show what Vili does on those programs. They are not a general statement that Vili is faster than the official compiler: Vili compiles less of the language, generates no debug information and does not optimize.
+The measurements in [COMPATIBILITY.md](COMPATIBILITY.md), [BENCHMARKS.md](../BENCHMARKS.md) and the milestone reports come from one MacBook Air (M2, 8 GB) on the workloads named there. They show what Vili does on those programs. They are not a general statement that Vili is faster than the official compiler: Vili compiles less of the language, generates no debug information and has no optimizing mode.
 
 ## Not done yet
 

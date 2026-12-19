@@ -1505,7 +1505,7 @@ impl<'a> Checker<'a> {
             cc: tcc,
             variadic: c_vararg,
             odin_variadic: variadic.is_some(),
-            names: Some(Box::new(pnames)),
+            names: Some(std::rc::Rc::new(pnames)),
         }));
         if cc == Cc::C && params.iter().chain(&results).any(|t| t.core() == Core::Simd) {
             // Upstream passes vectors in SIMD registers; Vili keeps them in memory.

@@ -94,6 +94,8 @@ pub struct OptScratch {
     remat: Vec<Remat>,
     def_of: Vec<u32>,
     rbw: Vec<bool>,
+    exposed: Vec<bool>,
+    wstamp: Vec<u32>,
     da: DaScratch,
 }
 
@@ -296,16 +298,28 @@ pub fn optimize(m: &Module, f: &mut Func, sc: &mut OptScratch) -> OptStats {
     sc.remat.clear();
     sc.remat.resize(nl, Remat::Unknown);
     let mut any_remat = false;
+    let mut any_remat_checked = false;
     if nl > nparams {
         reset(&mut sc.def_of, nv, u32::MAX);
-        for blk in &f.blocks {
+        // Locals read in some block before that block writes them ("exposed"), found with
+        // a per-block stamp of the last block that wrote each local.
+        reset(&mut sc.exposed, nl, false);
+        reset(&mut sc.wstamp, nl, 0u32);
+        for (bi, blk) in f.blocks.iter().enumerate() {
             let r = blk.insts;
+            let stamp = bi as u32 + 1;
             for k in r.start as usize..(r.start + r.len) as usize {
                 let inst = &f.insts[k];
                 if let Some(v) = inst.result {
                     sc.def_of[v.index()] = k as u32;
                 }
+                if let InstKind::LocalGet(l) = inst.kind
+                    && sc.wstamp[l.index()] != stamp
+                {
+                    sc.exposed[l.index()] = true;
+                }
                 if let InstKind::LocalSet(l, v) = inst.kind {
+                    sc.wstamp[l.index()] = stamp;
                     let d = sc.def_of[v.index()];
                     let kind = (d != u32::MAX).then(|| f.insts[d as usize].kind).filter(|k| rematerializable(m, k));
                     sc.remat[l.index()] = match (sc.remat[l.index()], kind) {
@@ -318,7 +332,12 @@ pub fn optimize(m: &Module, f: &mut Func, sc: &mut OptScratch) -> OptStats {
             }
         }
         any_remat = sc.remat.iter().any(|r| matches!(r, Remat::Kind(_)));
-        if any_remat {
+        // The common case needs no data-flow analysis (M6.5): no candidate is read in a
+        // block before that block writes it, so every read sees a write of its own block.
+        if any_remat && !sc.remat.iter().zip(&sc.exposed).any(|(r, &e)| e && matches!(r, Remat::Kind(_))) {
+            any_remat_checked = true;
+        }
+        if any_remat && !any_remat_checked {
             sc.rbw.clear();
             sc.rbw.resize(nl, false);
             if read_before_write(f, nparams, &mut sc.rbw, &mut sc.da) {
@@ -476,12 +495,12 @@ pub fn optimize(m: &Module, f: &mut Func, sc: &mut OptScratch) -> OptStats {
                     // A copy whose whole source is known values (stored in this block into
                     // a private slot) becomes stores of those values: the source is then
                     // often never read, and its stores and frame space go (M6).
-                    if zero_cover(sc, src, size) && dst != src {
+                    if zero_cover(sc, src, size) && !same_addr(sc, dst, src) {
                         sc.insts.push(Inst { result: None, kind: InstKind::MemZero { dst, size } });
                         emit = false;
                         st.expanded_copies += 1;
                     } else if let Some(n) = known_cover(sc, src, size)
-                        && dst != src
+                        && !same_addr(sc, dst, src)
                     {
                         let Ptr::Slot(_, so) = sc.ptr[src.index()] else { unreachable!() };
                         let _ = n;
@@ -761,11 +780,19 @@ enum Ident {
     Const(u64),
 }
 
+/// Whether two pointers are known to be the same address: the same value, or the same
+/// offset in the same slot (M6.5, M6 audit finding 4: the copy expansion compared value ids
+/// only). A copy onto itself is left as it is.
+fn same_addr(sc: &OptScratch, a: ValueId, b: ValueId) -> bool {
+    a == b || matches!((sc.ptr[a.index()], sc.ptr[b.index()]), (Ptr::Slot(s, o), Ptr::Slot(t, p)) if s == t && o == p)
+}
+
 /// Algebraic identities with one constant operand (integer types).
 fn identity(op: BinOp, ty: Ty, a: ValueId, b: ValueId, ka: Option<u64>, kb: Option<u64>) -> Option<Ident> {
     let ones = crate::interp::mask(ty);
     let bits = ty.bits() as u64;
-    let comm = matches!(op, BinOp::Add | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor);
+    // `UMulHi` (the high half of an unsigned product) commutes too (M6.5, M6 audit finding 9).
+    let comm = matches!(op, BinOp::Add | BinOp::Mul | BinOp::UMulHi | BinOp::And | BinOp::Or | BinOp::Xor);
     // Normalize a constant to the right for commutative operators.
     let (x, kx, ky) = if comm && ka.is_some() && kb.is_none() { (b, kb, ka) } else { (a, ka, kb) };
     if a == b {
@@ -925,6 +952,54 @@ pub struct DaScratch {
     gen_: Vec<u64>,
     out: Vec<u64>,
     cur: Vec<u64>,
+    /// [`block_order`]'s result and work lists (public so that other analyses over the
+    /// same function can reuse the order).
+    pub order: Vec<u32>,
+    mark: Vec<bool>,
+    stack: Vec<(u32, u8)>,
+}
+
+/// The blocks of `f` in reverse postorder from the entry, followed by the blocks the
+/// entry does not reach (in index order), into `sc.order` (M6.5).
+///
+/// Forward data-flow problems converge in few passes when blocks are visited in this
+/// order, backward ones when visited in its reverse; plain index order can take a pass per
+/// level of nesting, because lowering numbers a statement's join block before the blocks
+/// of its body. The order changes only how fast an iteration reaches its fixed point, never
+/// the fixed point itself.
+pub fn block_order(f: &Func, sc: &mut DaScratch) {
+    let nb = f.blocks.len();
+    let order = &mut sc.order;
+    order.clear();
+    reset(&mut sc.mark, nb, false);
+    sc.stack.clear();
+    if nb == 0 {
+        return;
+    }
+    sc.mark[0] = true;
+    sc.stack.push((0, 0));
+    while let Some(top) = sc.stack.last_mut() {
+        let (b, k) = *top;
+        let next = match (&f.blocks[b as usize].term, k) {
+            (&Term::Jump(t), 0) | (&Term::Br { then_: t, .. }, 0) | (&Term::Br { else_: t, .. }, 1) => Some(t),
+            _ => None,
+        };
+        match next {
+            Some(t) => {
+                top.1 += 1;
+                if !sc.mark[t.index()] {
+                    sc.mark[t.index()] = true;
+                    sc.stack.push((t.0, 0));
+                }
+            }
+            None => {
+                order.push(b);
+                sc.stack.pop();
+            }
+        }
+    }
+    order.reverse();
+    order.extend((0..nb as u32).filter(|&b| !sc.mark[b as usize]));
 }
 
 fn reuse_take<T: Clone>(v: &mut Vec<T>, n: usize, x: T) -> Vec<T> {
@@ -1001,10 +1076,13 @@ pub fn read_before_write(f: &Func, nparams: usize, read_first: &mut [bool], sc: 
             cur[p / 64] |= 1 << (p % 64);
         }
     };
+    block_order(f, sc);
+    let order = std::mem::take(&mut sc.order);
     let mut changed = true;
     while changed {
         changed = false;
-        for b in 0..nb {
+        for &b in &order {
+            let b = b as usize;
             if b == 0 {
                 entry_in(&mut cur);
             } else {
@@ -1045,6 +1123,7 @@ pub fn read_before_write(f: &Func, nparams: usize, read_first: &mut [bool], sc: 
             }
         }
     }
+    give_back(&mut sc.order, order);
     give_back(&mut sc.pstart, pstart);
     give_back(&mut sc.preds, preds);
     give_back(&mut sc.fill, fill);

@@ -350,3 +350,56 @@ fn a_local_read_before_written_on_some_path_is_kept() {
         assert_eq!(count(&om, 0, |k| matches!(k, InstKind::LocalSet(l, _) if l.0 == 1)), 1);
     }
 }
+
+#[test]
+fn address_folding_wraps_on_huge_constant_indices() {
+    // M6.5 regression test for the M6 audit's debug-build overflow: constant indices whose
+    // scaled offsets overflow i64 fold with wrapping arithmetic (no panic in debug builds)
+    // and the result matches the interpreter's wrapping pointer arithmetic.
+    let mut b = FuncBuilder::new("f".into(), sig(1), Linkage::Export);
+    let s = b.new_slot(16, 8);
+    let p = b.ins(InstKind::SlotAddr(s), Ty::Ptr);
+    let k = i64c(&mut b, 0x4000_0000_0000_0001);
+    let q = b.ins(InstKind::PtrAdd { ptr: p, idx: Some(k), scale: 8, off: 0 }, Ty::Ptr);
+    let k2 = i64c(&mut b, u64::MAX / 3);
+    let r = b.ins(InstKind::PtrAdd { ptr: q, idx: Some(k2), scale: 1 << 20, off: i32::MAX }, Ty::Ptr);
+    let pi = b.ins(InstKind::Cast { op: CastOp::PtrToInt, from: Ty::Ptr, to: Ty::I64, a: p }, Ty::I64);
+    let ri = b.ins(InstKind::Cast { op: CastOp::PtrToInt, from: Ty::Ptr, to: Ty::I64, a: r }, Ty::I64);
+    let d = b.ins(InstKind::Bin { op: BinOp::Sub, ty: Ty::I64, a: ri, b: pi }, Ty::I64);
+    b.terminate(Term::Ret(Some(d)));
+    let (r, _, _) = check(module(vec![b.finish()]), 0, &[0]);
+    let want = 0x4000_0000_0000_0001u64.wrapping_mul(8).wrapping_add((u64::MAX / 3).wrapping_mul(1 << 20)).wrapping_add(i32::MAX as u64);
+    assert_eq!(r, want);
+}
+
+#[test]
+fn umulhi_with_a_zero_on_the_left_folds() {
+    // M6.5 (M6 audit finding 9): `UMulHi` commutes, so `umulhi 0, x` is 0 as `umulhi x, 0`.
+    let mut b = FuncBuilder::new("f".into(), sig(1), Linkage::Export);
+    let x = b.ins(InstKind::LocalGet(LocalId(0)), Ty::I64);
+    let z = i64c(&mut b, 0);
+    let h = b.ins(InstKind::Bin { op: BinOp::UMulHi, ty: Ty::I64, a: z, b: x }, Ty::I64);
+    b.terminate(Term::Ret(Some(h)));
+    let (r, om, _) = check(module(vec![b.finish()]), 0, &[u64::MAX]);
+    assert_eq!(r, 0);
+    assert_eq!(count(&om, 0, |k| matches!(k, InstKind::Bin { op: BinOp::UMulHi, .. })), 0);
+}
+
+#[test]
+fn a_copy_onto_its_own_address_is_not_expanded() {
+    // M6.5 (M6 audit finding 4): two pointer values with the same known address are the
+    // same place, so a copy between them is not expanded into stores.
+    let mut b = FuncBuilder::new("f".into(), sig(1), Linkage::Export);
+    let s = b.new_slot(16, 8);
+    let x = b.ins(InstKind::LocalGet(LocalId(0)), Ty::I64);
+    let p = b.ins(InstKind::SlotAddr(s), Ty::Ptr);
+    b.ins_void(InstKind::Store { ty: Ty::I64, ptr: p, off: 0, val: x });
+    b.ins_void(InstKind::Store { ty: Ty::I64, ptr: p, off: 8, val: x });
+    let p2 = b.ins(InstKind::SlotAddr(s), Ty::Ptr);
+    b.ins_void(InstKind::MemCopy { dst: p2, src: p, size: 16 });
+    let a = b.ins(InstKind::Load { ty: Ty::I64, ptr: p2, off: 8 }, Ty::I64);
+    b.terminate(Term::Ret(Some(a)));
+    let (r, _, st) = check(module(vec![b.finish()]), 0, &[9]);
+    assert_eq!(r, 9);
+    assert_eq!(st.expanded_copies, 0);
+}

@@ -5,6 +5,15 @@ runs were made on 2026-12-19 **on battery, with the owner's approval** (the brie
 AC power or approval; section 9). Nothing is committed, pushed, tagged or released.
 Dates: 2026-12-17 (implementation, verification, audit), 2026-12-19 (wall clock).
 
+> **Correction (added in M6.5, 2026-12-19).** This report understates how much slower the
+> code-generation phase became. Section 5 gives 10.5 → 17.4 ms (+66%, battery) for
+> p03_containers, yet section 5, section 12 and the closing assessment call it "about 40% slower". Re-measured on AC
+> power (median of 9, `m6.5/results/codegen-time/`), M6's code generation took 10.9 → 21.7 ms
+> (**+99%**) and 139.5M → 247.9M instructions (**+78%**) on p03_containers. It took 105M → 188M
+> (+78%) on RS1 and 589M → 900M (+53%) on the 104k-line generated program. The end-to-end
+> figures (+4–11% instructions excluding the link) are unaffected. M6.5 reduced these costs:
+> see `m6.5/report/M6.5-report.md`. The text below is left as written.
+
 **Summary.**
 - Vili's default native backend now runs a block-local OIR cleanup (`oir::opt`) before code
   generation.

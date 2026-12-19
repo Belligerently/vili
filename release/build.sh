@@ -76,7 +76,7 @@ LICENSE (zlib) and the licence files inside base/ and core/ (for example
 base/runtime/LICENSE-compiler-rt.txt, core/mem/tlsf/LICENSE). The vendor collection is
 not included; to use vendor: imports, set ODIN_ROOT to a full Odin dev-2026-12 tree.
 EOF
-for f in README.md CONTRIBUTING.md SECURITY.md; do cp "$ROOT/$f" "$STAGE/share/doc/vili/"; done
+for f in README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md; do cp "$ROOT/$f" "$STAGE/share/doc/vili/"; done
 # In the repository these link to `../../SECURITY.md` and `../../CONTRIBUTING.md`; staged,
 # they sit next to those files.
 for f in RELEASE-NOTES.md COMPATIBILITY.md KNOWN-LIMITATIONS.md INSTALL.md; do

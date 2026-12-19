@@ -318,3 +318,186 @@ fn a_returning_call_before_a_diverging_one_is_not_cold() {
         assert_eq!(out.status.code(), Some(21), "{mode:?}: f(7) must call exit(21)");
     }
 }
+
+/// M6.5: home sharing between locals must follow the code generator's live ranges, not
+/// only the reads and writes. More locals than home registers turn sharing on; the locals
+/// created first take registers first and later ones may share them. Two patterns would be
+/// miscompiled by plain liveness (both act on register homes; the second is pinned down by
+/// `shared_homes_respect_coalescing`):
+/// * alias: `v = get a` names `a`'s home until `v`'s last use, after `set b`; `a` is dead
+///   after the get, but `b` must not share its home;
+/// * coalescing: `w` (only used by `set c, w`) is computed straight into `c`'s home before
+///   `get a2` reads `a2`; `a2` and `c` must not share a home.
+///
+/// `b` and `c` are read only in a later block, so the block-local cleanup keeps them.
+#[test]
+fn shared_homes_respect_aliases() {
+    let mut b = FuncBuilder::new("f".into(), sig(), Linkage::Export);
+    let (a, bl, a2, c) = (b.new_local(Ty::I64), b.new_local(Ty::I64), b.new_local(Ty::I64), b.new_local(Ty::I64));
+    let long: Vec<LocalId> = (0..10).map(|_| b.new_local(Ty::I64)).collect();
+    let res = b.new_local(Ty::I64);
+    let x = b.ins(InstKind::LocalGet(LocalId(0)), Ty::I64);
+    let one = b.ins(InstKind::Iconst { ty: Ty::I64, imm: 1 }, Ty::I64);
+    let x1 = b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: x, b: one }, Ty::I64);
+    b.ins_void(InstKind::LocalSet(a, x1));
+    let x2 = b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: x, b: x }, Ty::I64);
+    b.ins_void(InstKind::LocalSet(a2, x2));
+    for (i, &l) in long.iter().enumerate() {
+        let k = b.ins(InstKind::Iconst { ty: Ty::I64, imm: i as u64 + 3 }, Ty::I64);
+        let v = b.ins(InstKind::Bin { op: BinOp::Mul, ty: Ty::I64, a: x, b: k }, Ty::I64);
+        b.ins_void(InstKind::LocalSet(l, v));
+    }
+    let b1 = b.new_block();
+    b.terminate(Term::Jump(b1));
+    b.switch_to(b1);
+    // Alias: v (a's home) is used after `set b`.
+    let v = b.ins(InstKind::LocalGet(a), Ty::I64);
+    let x = b.ins(InstKind::LocalGet(LocalId(0)), Ty::I64);
+    let k = b.ins(InstKind::Iconst { ty: Ty::I64, imm: 100 }, Ty::I64);
+    let w = b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: x, b: k }, Ty::I64);
+    b.ins_void(InstKind::LocalSet(bl, w));
+    let k3 = b.ins(InstKind::Iconst { ty: Ty::I64, imm: 3 }, Ty::I64);
+    let r = b.ins(InstKind::Bin { op: BinOp::Mul, ty: Ty::I64, a: v, b: k3 }, Ty::I64);
+    // Coalescing: w2 goes to c's home before a2 is read.
+    let k7 = b.ins(InstKind::Iconst { ty: Ty::I64, imm: 7 }, Ty::I64);
+    let w2 = b.ins(InstKind::Bin { op: BinOp::Mul, ty: Ty::I64, a: x, b: k7 }, Ty::I64);
+    let y = b.ins(InstKind::LocalGet(a2), Ty::I64);
+    let z = b.ins(InstKind::Bin { op: BinOp::Xor, ty: Ty::I64, a: y, b: r }, Ty::I64);
+    b.ins_void(InstKind::LocalSet(c, w2));
+    b.ins_void(InstKind::LocalSet(res, z));
+    let b2 = b.new_block();
+    b.terminate(Term::Jump(b2));
+    b.switch_to(b2);
+    let z = b.ins(InstKind::LocalGet(res), Ty::I64);
+    let bv = b.ins(InstKind::LocalGet(bl), Ty::I64);
+    let mut s = b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: z, b: bv }, Ty::I64);
+    let cv = b.ins(InstKind::LocalGet(c), Ty::I64);
+    s = b.ins(InstKind::Bin { op: BinOp::Sub, ty: Ty::I64, a: s, b: cv }, Ty::I64);
+    for &l in &long {
+        let v = b.ins(InstKind::LocalGet(l), Ty::I64);
+        s = b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: s, b: v }, Ty::I64);
+    }
+    b.terminate(Term::Ret(Some(s)));
+    let m = module(b.finish());
+    for arg in [5i64, -9] {
+        let want = interp::Interpreter::new(&m, NoHost).call(FuncId(0), &[arg as u64]).unwrap().unwrap() as i64;
+        for mode in [Mode::Fast, Mode::Baseline] {
+            let obj = compile(&m, mode).unwrap();
+            assert_eq!(run_c(&obj, arg, &format!("share{mode:?}{arg}")).trim(), want.to_string(), "{mode:?} f({arg})");
+        }
+    }
+}
+
+/// M6.5: the coalescing pattern of `shared_homes_respect_aliases`, alone (there the greedy
+/// assignment pairs `c` with another local, so only the alias is tested). The
+/// parameter stays live to the end, so `a2`'s register is the only home `c` could share;
+/// `w` is computed into `c`'s home before `a2` is read, so they must not share it.
+#[test]
+fn shared_homes_respect_coalescing() {
+    let mut b = FuncBuilder::new("f".into(), sig(), Linkage::Export);
+    let (a2, c) = (b.new_local(Ty::I64), b.new_local(Ty::I64));
+    let long: Vec<LocalId> = (0..10).map(|_| b.new_local(Ty::I64)).collect();
+    let res = b.new_local(Ty::I64);
+    let x = b.ins(InstKind::LocalGet(LocalId(0)), Ty::I64);
+    let x2 = b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: x, b: x }, Ty::I64);
+    b.ins_void(InstKind::LocalSet(a2, x2));
+    for (i, &l) in long.iter().enumerate() {
+        let k = b.ins(InstKind::Iconst { ty: Ty::I64, imm: i as u64 + 3 }, Ty::I64);
+        let v = b.ins(InstKind::Bin { op: BinOp::Mul, ty: Ty::I64, a: x, b: k }, Ty::I64);
+        b.ins_void(InstKind::LocalSet(l, v));
+    }
+    let b1 = b.new_block();
+    b.terminate(Term::Jump(b1));
+    b.switch_to(b1);
+    let x = b.ins(InstKind::LocalGet(LocalId(0)), Ty::I64);
+    let k7 = b.ins(InstKind::Iconst { ty: Ty::I64, imm: 7 }, Ty::I64);
+    let w = b.ins(InstKind::Bin { op: BinOp::Mul, ty: Ty::I64, a: x, b: k7 }, Ty::I64);
+    let y = b.ins(InstKind::LocalGet(a2), Ty::I64);
+    let k5 = b.ins(InstKind::Iconst { ty: Ty::I64, imm: 5 }, Ty::I64);
+    let z = b.ins(InstKind::Bin { op: BinOp::Xor, ty: Ty::I64, a: y, b: k5 }, Ty::I64);
+    b.ins_void(InstKind::LocalSet(c, w));
+    b.ins_void(InstKind::LocalSet(res, z));
+    let b2 = b.new_block();
+    b.terminate(Term::Jump(b2));
+    b.switch_to(b2);
+    let z = b.ins(InstKind::LocalGet(res), Ty::I64);
+    let cv = b.ins(InstKind::LocalGet(c), Ty::I64);
+    let mut s = b.ins(InstKind::Bin { op: BinOp::Sub, ty: Ty::I64, a: z, b: cv }, Ty::I64);
+    let x = b.ins(InstKind::LocalGet(LocalId(0)), Ty::I64);
+    s = b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: s, b: x }, Ty::I64);
+    for &l in &long {
+        let v = b.ins(InstKind::LocalGet(l), Ty::I64);
+        s = b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: s, b: v }, Ty::I64);
+    }
+    b.terminate(Term::Ret(Some(s)));
+    let m = module(b.finish());
+    for arg in [5i64, -9] {
+        let want = interp::Interpreter::new(&m, NoHost).call(FuncId(0), &[arg as u64]).unwrap().unwrap() as i64;
+        for mode in [Mode::Fast, Mode::Baseline] {
+            let obj = compile(&m, mode).unwrap();
+            assert_eq!(run_c(&obj, arg, &format!("coal{mode:?}{arg}")).trim(), want.to_string(), "{mode:?} f({arg})");
+        }
+    }
+}
+
+/// M6.5 final-audit regression: a coalescing candidate `v` for `LocalSet(l, v)` defined
+/// before a read of `l`'s old value. Codegen does not coalesce then (the old value is
+/// still needed), so `l` stays live above `v`'s definition; the interference walk first
+/// treated it as dead there, which let `p` (written and dead before `v`) share `l`'s home
+/// and overwrite the parameter. The call keeps Fast mode's cleanup from forwarding `p`;
+/// twelve long-lived locals create register pressure, so homes are shared.
+#[test]
+fn shared_homes_keep_a_local_read_after_its_coalescing_candidate() {
+    let mut m = Module { name: "s".into(), ..Default::default() };
+    let mut b = FuncBuilder::new("id".into(), sig(), Linkage::Local);
+    let y = b.ins(InstKind::LocalGet(LocalId(0)), Ty::I64);
+    b.terminate(Term::Ret(Some(y)));
+    m.funcs.push(b.finish());
+    let mut b = FuncBuilder::new("f".into(), sig(), Linkage::Export);
+    let l = LocalId(0);
+    let (p, res, out) = (b.new_local(Ty::I64), b.new_local(Ty::I64), b.new_local(Ty::I64));
+    let long: Vec<LocalId> = (0..12).map(|_| b.new_local(Ty::I64)).collect();
+    let x = b.ins(InstKind::LocalGet(l), Ty::I64);
+    for (i, &lg) in long.iter().enumerate() {
+        let k = b.ins(InstKind::Iconst { ty: Ty::I64, imm: i as u64 + 3 }, Ty::I64);
+        let v = b.ins(InstKind::Bin { op: BinOp::Mul, ty: Ty::I64, a: x, b: k }, Ty::I64);
+        b.ins_void(InstKind::LocalSet(lg, v));
+    }
+    let b1 = b.new_block();
+    b.terminate(Term::Jump(b1));
+    b.switch_to(b1);
+    let g0 = b.ins(InstKind::LocalGet(long[0]), Ty::I64);
+    let k5 = b.ins(InstKind::Iconst { ty: Ty::I64, imm: 5 }, Ty::I64);
+    let k = b.ins(InstKind::Bin { op: BinOp::Mul, ty: Ty::I64, a: g0, b: k5 }, Ty::I64);
+    b.ins_void(InstKind::LocalSet(p, k));
+    let c = b.call_func(FuncId(0), &[g0], Some(Ty::I64)).unwrap();
+    let yp = b.ins(InstKind::LocalGet(p), Ty::I64);
+    let z = b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: yp, b: c }, Ty::I64);
+    b.ins_void(InstKind::LocalSet(res, z));
+    let g1 = b.ins(InstKind::LocalGet(long[1]), Ty::I64);
+    let k7 = b.ins(InstKind::Iconst { ty: Ty::I64, imm: 7 }, Ty::I64);
+    let v = b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: g1, b: k7 }, Ty::I64);
+    let old = b.ins(InstKind::LocalGet(l), Ty::I64);
+    b.ins_void(InstKind::LocalSet(l, v));
+    let k1 = b.ins(InstKind::Iconst { ty: Ty::I64, imm: 1000 }, Ty::I64);
+    let t = b.ins(InstKind::Bin { op: BinOp::Mul, ty: Ty::I64, a: old, b: k1 }, Ty::I64);
+    b.ins_void(InstKind::LocalSet(out, t));
+    let b2 = b.new_block();
+    b.terminate(Term::Jump(b2));
+    b.switch_to(b2);
+    let mut s = b.ins(InstKind::LocalGet(out), Ty::I64);
+    for lg in [res, l].into_iter().chain(long.iter().copied()) {
+        let v = b.ins(InstKind::LocalGet(lg), Ty::I64);
+        s = b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: s, b: v }, Ty::I64);
+    }
+    b.terminate(Term::Ret(Some(s)));
+    m.funcs.push(b.finish());
+    let m = verify::verify(m).expect("valid");
+    for arg in [5i64, -9] {
+        let want = interp::Interpreter::new(&m, NoHost).call(FuncId(1), &[arg as u64]).unwrap().unwrap() as i64;
+        for mode in [Mode::Fast, Mode::Baseline] {
+            let obj = compile(&m, mode).unwrap();
+            assert_eq!(run_c(&obj, arg, &format!("rd{mode:?}{arg}")).trim(), want.to_string(), "{mode:?} f({arg})");
+        }
+    }
+}

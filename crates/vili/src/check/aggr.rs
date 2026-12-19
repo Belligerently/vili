@@ -296,7 +296,8 @@ impl<'a> Checker<'a> {
     /// enumerated array, `index` is its enum type and smallest value).
     fn literal_index(&mut self, i: &Expr, index: Option<(TypeId, i128)>) -> PResult<i128> {
         let Some((et, min)) = index else {
-            return match self.index_operand(i)? {
+            // Literal indices are not bounds checks: never skipped.
+            return match self.index_operand_in(i, true)? {
                 Some(v) => Ok(v),
                 None => err(at(i.span), Category::TypeMismatch, "Array literal indices must be constant integers"),
             };
@@ -310,7 +311,14 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The index's constant value, if it is one that is range-checked: upstream
+    /// (`check_index_value`) skips the constant checks under `#no_bounds_check` unless the
+    /// indexed operand is itself constant (`const_indexable`), and so does this (M6.5).
     fn index_operand(&mut self, i: &Expr) -> PResult<Option<i128>> {
+        self.index_operand_in(i, false)
+    }
+
+    fn index_operand_in(&mut self, i: &Expr, const_indexable: bool) -> PResult<Option<i128>> {
         let o = self.expr(i, Some(TypeId::int(IntTy::Int)))?;
         self.expect_value(i, &o)?;
         let t = if o.ty.is_untyped() { TypeId::int(IntTy::Int) } else { o.ty };
@@ -321,7 +329,7 @@ impl<'a> Checker<'a> {
         }
         self.convert(i, &o, t, "index")?;
         let v = match self.out.const_of(i.id) {
-            Some(ConstVal::Int(v)) => v.to_i128(),
+            Some(ConstVal::Int(v)) if !self.no_bc || const_indexable => v.to_i128(),
             _ => None,
         };
         if let Some(v) = v
@@ -348,7 +356,7 @@ impl<'a> Checker<'a> {
             return Ok(Operand::value(TypeId::int(IntTy::U16), None));
         }
         if o.ty == TypeId::UNTYPED_STRING || t.core() == Core::String {
-            let iv = self.index_operand(i)?;
+            let iv = self.index_operand_in(i, o.val.is_some())?;
             if let (Some(ConstVal::Str(s)), Some(iv)) = (&o.val, iv) {
                 if iv as usize >= s.len() {
                     return err(at(i.span), Category::InvalidOp, format!("Index {iv} is out of bounds range 0..<{}", s.len()));
@@ -366,7 +374,7 @@ impl<'a> Checker<'a> {
         }
         match self.base_kind(t) {
             Some(TypeKind::Array { len, elem }) => {
-                let iv = self.index_operand(i)?;
+                let iv = self.index_operand_in(i, o.val.is_some())?;
                 if let Some(iv) = iv
                     && iv as u128 >= len as u128
                 {
@@ -384,6 +392,7 @@ impl<'a> Checker<'a> {
                 }
                 self.convert(i, &io, index, "index")?;
                 if let Some(ConstVal::Int(v)) = self.out.const_of(i.id).cloned()
+                    && (!self.no_bc || o.val.is_some())
                     && let Some(v) = v.to_i128()
                     && (v < min || v - min >= len as i128)
                 {
@@ -421,7 +430,7 @@ impl<'a> Checker<'a> {
         let mut bounds = [None, None];
         for (k, b) in [lo, hi].into_iter().enumerate() {
             if let Some(b) = b {
-                bounds[k] = self.index_operand(b)?;
+                bounds[k] = self.index_operand_in(b, o.val.is_some())?;
             }
         }
         if let (Some(l), Some(h)) = (bounds[0], bounds[1])

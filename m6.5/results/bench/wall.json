@@ -1,0 +1,1191 @@
+{
+ "env": {
+  "vili": {
+   "vili": "<repo>/work/m65/cand1/vili",
+   "vili-m6": "<repo>/work/m65/m6-bin/vili",
+   "vili-alpha1": "<repo>/work/m6-base-bin/vili"
+  },
+  "vili_version": {
+   "vili": "vili 0.1.0-alpha.2 (unknown revision; arm64 macOS; backends: cranelift, native, native-baseline; Odin language and libraries: dev-2026-12)",
+   "vili-m6": "vili 0.1.0-alpha.1 (unknown revision; arm64 macOS; backends: cranelift, native, native-baseline; Odin language and libraries: dev-2026-12)",
+   "vili-alpha1": "vili 0.1.0-alpha.1 (unknown revision; arm64 macOS; backends: cranelift, native, native-baseline; Odin language and libraries: dev-2026-12)"
+  },
+  "official": "<repo>/third_party/odin-release/odin-macos-arm64-nightly+2026-12-01/odin version dev-2026-12-nightly:709b1cf",
+  "clang": "Apple clang version 21.0.0 (clang-2100.5.3.3)",
+  "clang_flags": [
+   "-arch",
+   "arm64",
+   "-g0",
+   "-fno-lto",
+   "-ffp-contract=off"
+  ],
+  "machine": "arm64",
+  "macos": "27.2.1",
+  "power": "Now drawing from 'AC Power'",
+  "low_power_mode": false,
+  "time": "2026-12-19 17:02:28"
+ },
+ "on_battery_waiver": false,
+ "workloads": {
+  "aggregates": {
+   "vili native": {
+    "median_s": 0.039164521,
+    "mean_s": 0.0392536376,
+    "cv": 0.007974749007364423,
+    "attempts": 1
+   },
+   "vili-m6 native": {
+    "median_s": 0.039158312,
+    "mean_s": 0.039207799800000005,
+    "cv": 0.006765491020462761,
+    "attempts": 1
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.095182729,
+    "mean_s": 0.09532223740000001,
+    "cv": 0.00357227051042754,
+    "attempts": 1
+   },
+   "vili native-baseline": {
+    "median_s": 0.45383929200000006,
+    "mean_s": 0.4550255916,
+    "cv": 0.004821353469246575,
+    "attempts": 1
+   },
+   "vili cranelift": {
+    "median_s": 0.06492006250000001,
+    "mean_s": 0.0649170292,
+    "cv": 0.0023585522225218927,
+    "attempts": 1
+   },
+   "official -o:none": {
+    "median_s": 0.167754146,
+    "mean_s": 0.1677738376,
+    "cv": 0.002628474420677881,
+    "attempts": 1
+   },
+   "official -o:minimal": {
+    "median_s": 0.0462384585,
+    "mean_s": 0.046268275000000005,
+    "cv": 0.0026716829083910393,
+    "attempts": 1
+   },
+   "clang -O0": {
+    "median_s": 0.0667135625,
+    "mean_s": 0.0669000042,
+    "cv": 0.007107626293471708,
+    "attempts": 1
+   },
+   "clang -O1": {
+    "median_s": 0.0121046875,
+    "mean_s": 0.01209285,
+    "cv": 0.004487647690193619,
+    "attempts": 1
+   },
+   "clang -O2": {
+    "median_s": 0.012943229,
+    "mean_s": 0.012966350100000001,
+    "cv": 0.004578789732264475,
+    "attempts": 1
+   }
+  },
+  "calls": {
+   "vili native": {
+    "median_s": 0.0223703745,
+    "mean_s": 0.0223926706,
+    "cv": 0.0031722544726576467,
+    "attempts": 1
+   },
+   "vili-m6 native": {
+    "median_s": 0.022790396,
+    "mean_s": 0.022807495900000002,
+    "cv": 0.0029798186533476745,
+    "attempts": 1
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.0237009585,
+    "mean_s": 0.023737600100000002,
+    "cv": 0.004613383835299544,
+    "attempts": 1
+   },
+   "vili native-baseline": {
+    "median_s": 0.1410336245,
+    "mean_s": 0.1411465791,
+    "cv": 0.002102976865995421,
+    "attempts": 1
+   },
+   "vili cranelift": {
+    "median_s": 0.027945104000000002,
+    "mean_s": 0.027937775,
+    "cv": 0.002862446334925053,
+    "attempts": 1
+   },
+   "official -o:none": {
+    "median_s": 0.0496870415,
+    "mean_s": 0.0497287334,
+    "cv": 0.0027455868181182268,
+    "attempts": 1
+   },
+   "official -o:minimal": {
+    "median_s": 0.0356880415,
+    "mean_s": 0.0358932291,
+    "cv": 0.01231953487196498,
+    "attempts": 1
+   },
+   "clang -O0": {
+    "median_s": 0.050625688,
+    "mean_s": 0.0506234084,
+    "cv": 0.002096152943827805,
+    "attempts": 1
+   },
+   "clang -O1": {
+    "median_s": 0.016883646000000002,
+    "mean_s": 0.0168855917,
+    "cv": 0.003340567852529572,
+    "attempts": 1
+   },
+   "clang -O2": {
+    "median_s": 0.0171012915,
+    "mean_s": 0.0171307792,
+    "cv": 0.006237439087300159,
+    "attempts": 1
+   }
+  },
+  "float_arith": {
+   "vili native": {
+    "median_s": 0.026236729,
+    "mean_s": 0.0262502457,
+    "cv": 0.0037223294788254167,
+    "attempts": 1
+   },
+   "vili-m6 native": {
+    "median_s": 0.026199291500000003,
+    "mean_s": 0.0261966375,
+    "cv": 0.0016543012880378845,
+    "attempts": 1
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.026362104000000004,
+    "mean_s": 0.026391783300000003,
+    "cv": 0.007752485977251532,
+    "attempts": 1
+   },
+   "vili native-baseline": {
+    "median_s": 0.5458374795000001,
+    "mean_s": 0.5463390209000001,
+    "cv": 0.0023961779165248293,
+    "attempts": 1
+   },
+   "vili cranelift": {
+    "median_s": 0.025029604500000004,
+    "mean_s": 0.025058904200000003,
+    "cv": 0.0036682597567732613,
+    "attempts": 1
+   },
+   "official -o:none": {
+    "median_s": 0.0704914165,
+    "mean_s": 0.0705287792,
+    "cv": 0.0028644342865000415,
+    "attempts": 1
+   },
+   "official -o:minimal": {
+    "median_s": 0.04588697900000001,
+    "mean_s": 0.0463598499,
+    "cv": 0.0330787567522221,
+    "attempts": 1
+   },
+   "clang -O0": {
+    "median_s": 0.06714918750000001,
+    "mean_s": 0.0672080084,
+    "cv": 0.00293705492055786,
+    "attempts": 1
+   },
+   "clang -O1": {
+    "median_s": 0.0220901875,
+    "mean_s": 0.0221322291,
+    "cv": 0.005720008399723632,
+    "attempts": 1
+   },
+   "clang -O2": {
+    "median_s": 0.012705771000000001,
+    "mean_s": 0.0127140415,
+    "cv": 0.005435129353685011,
+    "attempts": 1
+   }
+  },
+  "int_arith": {
+   "vili native": {
+    "median_s": 0.082635229,
+    "mean_s": 0.0826140251,
+    "cv": 0.001569365246121458,
+    "attempts": 1
+   },
+   "vili-m6 native": {
+    "median_s": 0.0837279795,
+    "mean_s": 0.0837886916,
+    "cv": 0.001810158488692456,
+    "attempts": 1
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.08310679200000001,
+    "mean_s": 0.0831597668,
+    "cv": 0.0023123013437723926,
+    "attempts": 1
+   },
+   "vili native-baseline": {
+    "median_s": 0.751678021,
+    "mean_s": 0.75247445,
+    "cv": 0.0028077519496096767,
+    "attempts": 1
+   },
+   "vili cranelift": {
+    "median_s": 0.11974533300000001,
+    "mean_s": 0.119767779,
+    "cv": 0.002346198236466154,
+    "attempts": 1
+   },
+   "official -o:none": {
+    "median_s": 0.28009189600000006,
+    "mean_s": 0.2808241503,
+    "cv": 0.005962984227943689,
+    "attempts": 1
+   },
+   "official -o:minimal": {
+    "median_s": 0.14183562500000002,
+    "mean_s": 0.1420912541,
+    "cv": 0.0126109542146551,
+    "attempts": 1
+   },
+   "clang -O0": {
+    "median_s": 0.294690604,
+    "mean_s": 0.29475929990000005,
+    "cv": 0.0008072307653893881,
+    "attempts": 1
+   },
+   "clang -O1": {
+    "median_s": 0.087806625,
+    "mean_s": 0.0880441041,
+    "cv": 0.008918929078189542,
+    "attempts": 1
+   },
+   "clang -O2": {
+    "median_s": 0.08773252050000001,
+    "mean_s": 0.0877441875,
+    "cv": 0.0005513541370529324,
+    "attempts": 1
+   }
+  },
+  "loops": {
+   "vili native": {
+    "median_s": 0.3755764375,
+    "mean_s": 0.3760397709,
+    "cv": 0.004030519664968806,
+    "attempts": 1
+   },
+   "vili-m6 native": {
+    "median_s": 0.37528997900000005,
+    "mean_s": 0.375892871,
+    "cv": 0.0047105573335215565,
+    "attempts": 1
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.37822810400000006,
+    "mean_s": 0.37838564160000004,
+    "cv": 0.002288240485755331,
+    "attempts": 1
+   },
+   "vili native-baseline": {
+    "median_s": 1.0975847504999998,
+    "mean_s": 1.1055072376,
+    "cv": 0.02037603685606107,
+    "attempts": 1
+   },
+   "vili cranelift": {
+    "median_s": 0.3276849375,
+    "mean_s": 0.32792507940000004,
+    "cv": 0.0026151220034511895,
+    "attempts": 1
+   },
+   "official -o:none": {
+    "median_s": 0.4645113125,
+    "mean_s": 0.46450014580000004,
+    "cv": 0.0010004133186342931,
+    "attempts": 1
+   },
+   "official -o:minimal": {
+    "median_s": 0.6698661459999999,
+    "mean_s": 0.6708620251,
+    "cv": 0.002684252307417343,
+    "attempts": 1
+   },
+   "clang -O0": {
+    "median_s": 0.39632483350000003,
+    "mean_s": 0.3965124957,
+    "cv": 0.0018498038964880035,
+    "attempts": 1
+   },
+   "clang -O1": {
+    "median_s": 0.20938904200000003,
+    "mean_s": 0.2101516626,
+    "cv": 0.011711947842174678,
+    "attempts": 1
+   },
+   "clang -O2": {
+    "median_s": 0.20950141700000002,
+    "mean_s": 0.20973011260000002,
+    "cv": 0.0038036427919408734,
+    "attempts": 1
+   }
+  },
+  "matmul": {
+   "vili native": {
+    "median_s": 0.05692752100000001,
+    "mean_s": 0.056924550000000004,
+    "cv": 0.0024237906182958675,
+    "attempts": 1
+   },
+   "vili-m6 native": {
+    "median_s": 0.12002116700000001,
+    "mean_s": 0.1182143583,
+    "cv": 0.04368392234421485,
+    "attempts": 2
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.14597366650000002,
+    "mean_s": 0.1459031916,
+    "cv": 0.0058325829163066115,
+    "attempts": 1
+   },
+   "vili native-baseline": {
+    "median_s": 0.9654689585,
+    "mean_s": 0.9663594541,
+    "cv": 0.0023166045422272088,
+    "attempts": 1
+   },
+   "vili cranelift": {
+    "median_s": 0.0616408125,
+    "mean_s": 0.061648112600000006,
+    "cv": 0.00208518832562803,
+    "attempts": 1
+   },
+   "official -o:none": {
+    "median_s": 0.061142916500000005,
+    "mean_s": 0.0612240292,
+    "cv": 0.006289489696222019,
+    "attempts": 1
+   },
+   "official -o:minimal": {
+    "median_s": 0.09714650050000001,
+    "mean_s": 0.0970940874,
+    "cv": 0.0021775814231516527,
+    "attempts": 1
+   },
+   "clang -O0": {
+    "median_s": 0.054749833000000005,
+    "mean_s": 0.0548586832,
+    "cv": 0.005121310722398807,
+    "attempts": 1
+   },
+   "clang -O1": {
+    "median_s": 0.0160302085,
+    "mean_s": 0.0160235084,
+    "cv": 0.005046665689541476,
+    "attempts": 1
+   },
+   "clang -O2": {
+    "median_s": 0.010254312500000001,
+    "mean_s": 0.010280625,
+    "cv": 0.006864191993575679,
+    "attempts": 1
+   }
+  },
+  "pointers": {
+   "vili native": {
+    "median_s": 0.051608458,
+    "mean_s": 0.0515223791,
+    "cv": 0.005683832391716266,
+    "attempts": 1
+   },
+   "vili-m6 native": {
+    "median_s": 0.051914875,
+    "mean_s": 0.0519634126,
+    "cv": 0.009319450271458522,
+    "attempts": 1
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.0515279795,
+    "mean_s": 0.051544841800000005,
+    "cv": 0.006844439363215926,
+    "attempts": 1
+   },
+   "vili native-baseline": {
+    "median_s": 0.0802221665,
+    "mean_s": 0.0802609875,
+    "cv": 0.00553530278317752,
+    "attempts": 1
+   },
+   "vili cranelift": {
+    "median_s": 0.0516991255,
+    "mean_s": 0.051702862700000005,
+    "cv": 0.010145727816324604,
+    "attempts": 1
+   },
+   "official -o:none": {
+    "median_s": 0.0567989995,
+    "mean_s": 0.056967554000000004,
+    "cv": 0.012597718737127029,
+    "attempts": 1
+   },
+   "official -o:minimal": {
+    "median_s": 0.0699719795,
+    "mean_s": 0.0697166958,
+    "cv": 0.020154627901936062,
+    "attempts": 1
+   },
+   "clang -O0": {
+    "median_s": 0.05210031300000001,
+    "mean_s": 0.052127650000000005,
+    "cv": 0.0053066156017994096,
+    "attempts": 1
+   },
+   "clang -O1": {
+    "median_s": 0.064043,
+    "mean_s": 0.0640483791,
+    "cv": 0.006858004224525615,
+    "attempts": 1
+   },
+   "clang -O2": {
+    "median_s": 0.0640919375,
+    "mean_s": 0.0640343459,
+    "cv": 0.00904367530779678,
+    "attempts": 1
+   }
+  },
+  "sort": {
+   "vili native": {
+    "median_s": 0.101245479,
+    "mean_s": 0.1012110625,
+    "cv": 0.0024183558976742714,
+    "attempts": 1
+   },
+   "vili-m6 native": {
+    "median_s": 0.1147372915,
+    "mean_s": 0.11476460000000001,
+    "cv": 0.0018602623258326212,
+    "attempts": 1
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.13709902100000002,
+    "mean_s": 0.1372332041,
+    "cv": 0.003196339907920857,
+    "attempts": 1
+   },
+   "vili native-baseline": {
+    "median_s": 0.5918821875,
+    "mean_s": 0.5923440667000001,
+    "cv": 0.002484563083554487,
+    "attempts": 1
+   },
+   "vili cranelift": {
+    "median_s": 0.090566271,
+    "mean_s": 0.090589296,
+    "cv": 0.002290686795044215,
+    "attempts": 1
+   },
+   "official -o:none": {
+    "median_s": 0.19398333350000002,
+    "mean_s": 0.19412930430000003,
+    "cv": 0.003210117922602502,
+    "attempts": 1
+   },
+   "official -o:minimal": {
+    "median_s": 0.1689805,
+    "mean_s": 0.16898281250000002,
+    "cv": 0.002283869817364342,
+    "attempts": 1
+   },
+   "clang -O0": {
+    "median_s": 0.096993354,
+    "mean_s": 0.0970802624,
+    "cv": 0.002667081419935547,
+    "attempts": 1
+   },
+   "clang -O1": {
+    "median_s": 0.057476937500000005,
+    "mean_s": 0.0575463666,
+    "cv": 0.002913928459397018,
+    "attempts": 1
+   },
+   "clang -O2": {
+    "median_s": 0.0540405835,
+    "mean_s": 0.054083175000000004,
+    "cv": 0.0026608185829547055,
+    "attempts": 1
+   }
+  },
+  "structs_arrays": {
+   "vili native": {
+    "median_s": 0.006945167,
+    "mean_s": 0.0069499332,
+    "cv": 0.00859472694601017,
+    "attempts": 1
+   },
+   "vili-m6 native": {
+    "median_s": 0.006947729,
+    "mean_s": 0.0069460164,
+    "cv": 0.010397510461700217,
+    "attempts": 1
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.008098854,
+    "mean_s": 0.0081360792,
+    "cv": 0.009348817777001767,
+    "attempts": 1
+   },
+   "vili native-baseline": {
+    "median_s": 0.07921929150000001,
+    "mean_s": 0.0792253416,
+    "cv": 0.0018520559638986389,
+    "attempts": 1
+   },
+   "vili cranelift": {
+    "median_s": 0.006754354000000001,
+    "mean_s": 0.0067385875000000005,
+    "cv": 0.007557285946540382,
+    "attempts": 1
+   },
+   "official -o:none": {
+    "median_s": 0.016386771,
+    "mean_s": 0.016383508300000002,
+    "cv": 0.004254214959651967,
+    "attempts": 1
+   },
+   "official -o:minimal": {
+    "median_s": 0.011109229,
+    "mean_s": 0.0110969751,
+    "cv": 0.004777313332600208,
+    "attempts": 1
+   },
+   "clang -O0": {
+    "median_s": 0.015734416,
+    "mean_s": 0.0157978125,
+    "cv": 0.007909939553603295,
+    "attempts": 1
+   },
+   "clang -O1": {
+    "median_s": 0.0048214375,
+    "mean_s": 0.0048201751,
+    "cv": 0.013085862231338062,
+    "attempts": 1
+   },
+   "clang -O2": {
+    "median_s": 0.004270875,
+    "mean_s": 0.0042708624,
+    "cv": 0.015619902401268593,
+    "attempts": 1
+   }
+  },
+  "RS1": {
+   "vili native": {
+    "median_s": 0.04236445850000001,
+    "mean_s": 0.0423689041,
+    "cv": 0.0043487018870134895,
+    "attempts": 1
+   },
+   "vili-m6 native": {
+    "median_s": 0.0469730625,
+    "mean_s": 0.0472035376,
+    "cv": 0.011202918250497414,
+    "attempts": 1
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.08398037550000001,
+    "mean_s": 0.0839762629,
+    "cv": 0.0018364412096809812,
+    "attempts": 1
+   },
+   "vili native-baseline": {
+    "median_s": 0.34958987500000005,
+    "mean_s": 0.3500312833,
+    "cv": 0.005312200029608523,
+    "attempts": 1
+   },
+   "vili cranelift": {
+    "median_s": 0.049288625,
+    "mean_s": 0.0492899793,
+    "cv": 0.003923417065716109,
+    "attempts": 1
+   },
+   "official -o:none": {
+    "median_s": 0.051224333500000004,
+    "mean_s": 0.051254470700000006,
+    "cv": 0.004313850646403115,
+    "attempts": 2
+   },
+   "official -o:minimal": {
+    "median_s": 0.035541375,
+    "mean_s": 0.035524870900000005,
+    "cv": 0.00291198540880576,
+    "attempts": 1
+   }
+  },
+  "RS2": {
+   "vili native": {
+    "median_s": 0.038366500000000005,
+    "mean_s": 0.0389475665,
+    "cv": 0.027832037369093787,
+    "attempts": 1
+   },
+   "vili-m6 native": {
+    "median_s": 0.049595520500000004,
+    "mean_s": 0.049622237400000005,
+    "cv": 0.005474768889038339,
+    "attempts": 1
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.088557146,
+    "mean_s": 0.0886817584,
+    "cv": 0.002872360916486503,
+    "attempts": 1
+   },
+   "vili native-baseline": {
+    "median_s": 0.29069112500000005,
+    "mean_s": 0.29079302920000005,
+    "cv": 0.0021080477932779547,
+    "attempts": 1
+   },
+   "vili cranelift": {
+    "median_s": 0.047683208000000005,
+    "mean_s": 0.047737570800000004,
+    "cv": 0.0038255106701542588,
+    "attempts": 1
+   },
+   "official -o:none": {
+    "median_s": 0.084435063,
+    "mean_s": 0.08436438760000001,
+    "cv": 0.0035414342228487447,
+    "attempts": 1
+   },
+   "official -o:minimal": {
+    "median_s": 0.0554646665,
+    "mean_s": 0.055435962400000004,
+    "cv": 0.003725150270285511,
+    "attempts": 1
+   }
+  },
+  "RS3": {
+   "vili native": {
+    "median_s": 0.029333625000000002,
+    "mean_s": 0.029342083400000003,
+    "cv": 0.0035271513533770642,
+    "attempts": 1
+   },
+   "vili-m6 native": {
+    "median_s": 0.0451431875,
+    "mean_s": 0.045111404300000005,
+    "cv": 0.002298834302227439,
+    "attempts": 1
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.09072856200000001,
+    "mean_s": 0.0906943999,
+    "cv": 0.002369971097092928,
+    "attempts": 1
+   },
+   "vili native-baseline": {
+    "median_s": 0.30782179200000004,
+    "mean_s": 0.30775453760000004,
+    "cv": 0.0023820331510078668,
+    "attempts": 1
+   },
+   "vili cranelift": {
+    "median_s": 0.042018375,
+    "mean_s": 0.042108,
+    "cv": 0.005331724238279268,
+    "attempts": 1
+   },
+   "official -o:none": {
+    "median_s": 0.0859645,
+    "mean_s": 0.0859155166,
+    "cv": 0.0020454421176998483,
+    "attempts": 1
+   },
+   "official -o:minimal": {
+    "median_s": 0.053691312500000005,
+    "mean_s": 0.053722770700000005,
+    "cv": 0.0020088559835932957,
+    "attempts": 1
+   }
+  }
+ },
+ "compile": {
+  "aggregates": {
+   "vili native": {
+    "median_s": 0.041279562000000006,
+    "cv": 0.01716205069442475
+   },
+   "vili-m6 native": {
+    "median_s": 0.041736438,
+    "cv": 0.005426049280291342
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.04076845850000001,
+    "cv": 0.010492031775503237
+   },
+   "vili native-baseline": {
+    "median_s": 0.045536021,
+    "cv": 0.13356448481061597
+   },
+   "vili cranelift": {
+    "median_s": 0.047135854500000005,
+    "cv": 0.007135318602043583
+   },
+   "official -o:none": {
+    "median_s": 0.0913412915,
+    "cv": 0.011101743488885374
+   },
+   "official -o:minimal": {
+    "median_s": 0.09075841650000001,
+    "cv": 0.008926370171737414
+   },
+   "clang -O0": {
+    "median_s": 0.044406270500000004,
+    "cv": 0.009845086057376502
+   },
+   "clang -O1": {
+    "median_s": 0.049752875,
+    "cv": 0.008544831243829952
+   },
+   "clang -O2": {
+    "median_s": 0.050673750000000004,
+    "cv": 0.008163018293587612
+   }
+  },
+  "calls": {
+   "vili native": {
+    "median_s": 0.0412947915,
+    "cv": 0.011996491666455528
+   },
+   "vili-m6 native": {
+    "median_s": 0.042080646,
+    "cv": 0.0067788788530650365
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.0418261045,
+    "cv": 0.061091216812657556
+   },
+   "vili native-baseline": {
+    "median_s": 0.04114733300000001,
+    "cv": 0.00964244841402263
+   },
+   "vili cranelift": {
+    "median_s": 0.047185271,
+    "cv": 0.006814384728420469
+   },
+   "official -o:none": {
+    "median_s": 0.0909865625,
+    "cv": 0.007901677824233278
+   },
+   "official -o:minimal": {
+    "median_s": 0.09048022900000001,
+    "cv": 0.006580594160689553
+   },
+   "clang -O0": {
+    "median_s": 0.04348072950000001,
+    "cv": 0.007594766091794625
+   },
+   "clang -O1": {
+    "median_s": 0.0465845835,
+    "cv": 0.008350653907197959
+   },
+   "clang -O2": {
+    "median_s": 0.047309353500000005,
+    "cv": 0.011580935796072911
+   }
+  },
+  "float_arith": {
+   "vili native": {
+    "median_s": 0.0414575205,
+    "cv": 0.017803278159165187
+   },
+   "vili-m6 native": {
+    "median_s": 0.041964917000000004,
+    "cv": 0.008626957683727352
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.041309917,
+    "cv": 0.005530499342635407
+   },
+   "vili native-baseline": {
+    "median_s": 0.04101120800000001,
+    "cv": 0.009225262085960056
+   },
+   "vili cranelift": {
+    "median_s": 0.047004208500000005,
+    "cv": 0.008269546340932757
+   },
+   "official -o:none": {
+    "median_s": 0.0907753955,
+    "cv": 0.010577593162347
+   },
+   "official -o:minimal": {
+    "median_s": 0.091108458,
+    "cv": 0.06565505004871759
+   },
+   "clang -O0": {
+    "median_s": 0.043461375000000003,
+    "cv": 0.009380258694280769
+   },
+   "clang -O1": {
+    "median_s": 0.0470412085,
+    "cv": 0.02944483280477902
+   },
+   "clang -O2": {
+    "median_s": 0.048065395999999996,
+    "cv": 0.007383441790480441
+   }
+  },
+  "int_arith": {
+   "vili native": {
+    "median_s": 0.041538521,
+    "cv": 0.005800595428090251
+   },
+   "vili-m6 native": {
+    "median_s": 0.042144229500000005,
+    "cv": 0.004342516121646939
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.04144368750000001,
+    "cv": 0.010287149527742394
+   },
+   "vili native-baseline": {
+    "median_s": 0.041025125,
+    "cv": 0.006766833999519376
+   },
+   "vili cranelift": {
+    "median_s": 0.047157500000000005,
+    "cv": 0.02329400867759714
+   },
+   "official -o:none": {
+    "median_s": 0.091485125,
+    "cv": 0.01050118334861366
+   },
+   "official -o:minimal": {
+    "median_s": 0.090928479,
+    "cv": 0.009051758271440556
+   },
+   "clang -O0": {
+    "median_s": 0.043441083000000005,
+    "cv": 0.009924056900408195
+   },
+   "clang -O1": {
+    "median_s": 0.045217291500000006,
+    "cv": 0.0049112744692122534
+   },
+   "clang -O2": {
+    "median_s": 0.045850562500000004,
+    "cv": 0.005728565432152656
+   }
+  },
+  "loops": {
+   "vili native": {
+    "median_s": 0.04133993800000001,
+    "cv": 0.011104872524144488
+   },
+   "vili-m6 native": {
+    "median_s": 0.042139062500000005,
+    "cv": 0.010792983776889442
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.041090375,
+    "cv": 0.006902796645962536
+   },
+   "vili native-baseline": {
+    "median_s": 0.041028,
+    "cv": 0.011839889392263095
+   },
+   "vili cranelift": {
+    "median_s": 0.0467404785,
+    "cv": 0.011131387914109449
+   },
+   "official -o:none": {
+    "median_s": 0.091255375,
+    "cv": 0.014699102489428321
+   },
+   "official -o:minimal": {
+    "median_s": 0.090502125,
+    "cv": 0.009842841494476203
+   },
+   "clang -O0": {
+    "median_s": 0.0435711045,
+    "cv": 0.009956937262657853
+   },
+   "clang -O1": {
+    "median_s": 0.045919917000000005,
+    "cv": 0.013237658322999356
+   },
+   "clang -O2": {
+    "median_s": 0.04632064550000001,
+    "cv": 0.006430178596960308
+   }
+  },
+  "matmul": {
+   "vili native": {
+    "median_s": 0.042046667,
+    "cv": 0.014769195226304817
+   },
+   "vili-m6 native": {
+    "median_s": 0.042764562500000006,
+    "cv": 0.015091725555815415
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.0421293955,
+    "cv": 0.016290956744328764
+   },
+   "vili native-baseline": {
+    "median_s": 0.041704000000000005,
+    "cv": 0.016413992153814422
+   },
+   "vili cranelift": {
+    "median_s": 0.047945396,
+    "cv": 0.013606471633900186
+   },
+   "official -o:none": {
+    "median_s": 0.0910733755,
+    "cv": 0.015432114461955568
+   },
+   "official -o:minimal": {
+    "median_s": 0.09189852100000001,
+    "cv": 0.006765761059201299
+   },
+   "clang -O0": {
+    "median_s": 0.0438581465,
+    "cv": 0.3691811260855888
+   },
+   "clang -O1": {
+    "median_s": 0.0498020005,
+    "cv": 0.006114237382851795
+   },
+   "clang -O2": {
+    "median_s": 0.0550599375,
+    "cv": 0.006060704477311473
+   }
+  },
+  "pointers": {
+   "vili native": {
+    "median_s": 0.045390417,
+    "cv": 0.013035023946086953
+   },
+   "vili-m6 native": {
+    "median_s": 0.04565920800000001,
+    "cv": 0.004658675989089113
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.0455447085,
+    "cv": 0.030332021186447827
+   },
+   "vili native-baseline": {
+    "median_s": 0.0447552705,
+    "cv": 0.005390271164095784
+   },
+   "vili cranelift": {
+    "median_s": 0.050910791500000004,
+    "cv": 0.009480637284637123
+   },
+   "official -o:none": {
+    "median_s": 0.09469633350000001,
+    "cv": 0.01045878856221637
+   },
+   "official -o:minimal": {
+    "median_s": 0.0961580835,
+    "cv": 0.01070248143575991
+   },
+   "clang -O0": {
+    "median_s": 0.043679437,
+    "cv": 0.006961411024699065
+   },
+   "clang -O1": {
+    "median_s": 0.046515688,
+    "cv": 0.009043994784847647
+   },
+   "clang -O2": {
+    "median_s": 0.050160646,
+    "cv": 0.006092919840982964
+   }
+  },
+  "sort": {
+   "vili native": {
+    "median_s": 0.047819020500000003,
+    "cv": 0.009067501804546798
+   },
+   "vili-m6 native": {
+    "median_s": 0.04854779150000001,
+    "cv": 0.008643399439073635
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.04826652050000001,
+    "cv": 0.02622731787178434
+   },
+   "vili native-baseline": {
+    "median_s": 0.047914541500000005,
+    "cv": 0.005252360868901493
+   },
+   "vili cranelift": {
+    "median_s": 0.05414427100000001,
+    "cv": 0.02243136227180229
+   },
+   "official -o:none": {
+    "median_s": 0.1007259375,
+    "cv": 0.023037153705759622
+   },
+   "official -o:minimal": {
+    "median_s": 0.101237104,
+    "cv": 0.008498050763212986
+   },
+   "clang -O0": {
+    "median_s": 0.044041396000000003,
+    "cv": 0.009025481548347303
+   },
+   "clang -O1": {
+    "median_s": 0.04850729200000001,
+    "cv": 0.009725258116877298
+   },
+   "clang -O2": {
+    "median_s": 0.052041375,
+    "cv": 0.04576545063653238
+   }
+  },
+  "structs_arrays": {
+   "vili native": {
+    "median_s": 0.041398604000000006,
+    "cv": 0.01651598096440399
+   },
+   "vili-m6 native": {
+    "median_s": 0.0440199585,
+    "cv": 0.02631415332969985
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.0416924375,
+    "cv": 0.01513857298842529
+   },
+   "vili native-baseline": {
+    "median_s": 0.04118525,
+    "cv": 0.009455778677522784
+   },
+   "vili cranelift": {
+    "median_s": 0.047616583500000004,
+    "cv": 0.0055581534861383905
+   },
+   "official -o:none": {
+    "median_s": 0.09162339550000001,
+    "cv": 0.01720258114308962
+   },
+   "official -o:minimal": {
+    "median_s": 0.090803625,
+    "cv": 0.011059823588070838
+   },
+   "clang -O0": {
+    "median_s": 0.043794062,
+    "cv": 0.008516104545267515
+   },
+   "clang -O1": {
+    "median_s": 0.049202853500000004,
+    "cv": 0.010007499201505754
+   },
+   "clang -O2": {
+    "median_s": 0.052954021000000004,
+    "cv": 0.00637471851882608
+   }
+  },
+  "RS1": {
+   "vili native": {
+    "median_s": 0.0977670625,
+    "cv": 0.029680578009967085
+   },
+   "vili-m6 native": {
+    "median_s": 0.10582781250000001,
+    "cv": 0.003929517161663481
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.09761620800000001,
+    "cv": 0.005131704059693798
+   },
+   "vili native-baseline": {
+    "median_s": 0.0924880415,
+    "cv": 0.00855811364087736
+   },
+   "vili cranelift": {
+    "median_s": 0.15964672950000003,
+    "cv": 0.016175378725800108
+   },
+   "official -o:none": {
+    "median_s": 0.24502535450000001,
+    "cv": 0.01698354128791813
+   },
+   "official -o:minimal": {
+    "median_s": 0.2197339995,
+    "cv": 0.015631017859941147
+   }
+  },
+  "RS2": {
+   "vili native": {
+    "median_s": 0.0909106875,
+    "cv": 0.006234164076881878
+   },
+   "vili-m6 native": {
+    "median_s": 0.09582806300000002,
+    "cv": 0.004032072035709436
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.08988525,
+    "cv": 0.040431433308022534
+   },
+   "vili native-baseline": {
+    "median_s": 0.08777541650000001,
+    "cv": 0.014041046101704095
+   },
+   "vili cranelift": {
+    "median_s": 0.14336387500000003,
+    "cv": 0.03434853717368779
+   },
+   "official -o:none": {
+    "median_s": 0.24297931250000002,
+    "cv": 0.03091699736496574
+   },
+   "official -o:minimal": {
+    "median_s": 0.208367729,
+    "cv": 0.019172531268637206
+   }
+  },
+  "RS3": {
+   "vili native": {
+    "median_s": 0.0917550835,
+    "cv": 0.004656001760185767
+   },
+   "vili-m6 native": {
+    "median_s": 0.0966445835,
+    "cv": 0.005146276087157925
+   },
+   "vili-alpha1 native": {
+    "median_s": 0.09050277100000001,
+    "cv": 0.006042930005305768
+   },
+   "vili native-baseline": {
+    "median_s": 0.08741993750000002,
+    "cv": 0.00500019751222646
+   },
+   "vili cranelift": {
+    "median_s": 0.14473712500000002,
+    "cv": 0.007226841519722827
+   },
+   "official -o:none": {
+    "median_s": 0.23400543750000002,
+    "cv": 0.022857037003530603
+   },
+   "official -o:minimal": {
+    "median_s": 0.2076157295,
+    "cv": 0.019519320619160774
+   }
+  }
+ }
+}

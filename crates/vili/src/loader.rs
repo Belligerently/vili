@@ -58,6 +58,9 @@ pub struct LoadOptions {
     pub no_entry_point: bool,
     /// `-disable-assert` (M5.5): `ODIN_DISABLE_ASSERT` is true.
     pub disable_assert: bool,
+    /// `-no-bounds-check` (M6.5): `ODIN_NO_BOUNDS_CHECK` is true and no index or slice
+    /// is checked.
+    pub no_bounds_check: bool,
 }
 
 impl LoadOptions {
@@ -72,6 +75,7 @@ impl LoadOptions {
             check_all: false,
             no_entry_point: false,
             disable_assert: false,
+            no_bounds_check: false,
         }
     }
 }

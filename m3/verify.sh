@@ -35,6 +35,7 @@ step build_release      cargo build --release
 
 # 3. Differential and randomized testing (all backends compiled into vili/difftest).
 step corpus             ./target/release/difftest corpus
+step corpus_share_homes env VILI_NATIVE_SHARE_HOMES=1 ./target/release/difftest corpus   # M6.5: home sharing in every function
 step gen                ./target/release/difftest gen 2100 2026
 step abi                ./target/release/difftest abi 400 77
 step oir                ./target/release/difftest oir 500 99

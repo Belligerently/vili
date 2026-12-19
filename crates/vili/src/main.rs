@@ -49,11 +49,12 @@ fn help() {
     println!("  -file               accepted for compatibility (a .odin path is always one file)");
     println!("  -no-entry-point     (check) a package without 'main' is not an error");
     println!("  -disable-assert     ODIN_DISABLE_ASSERT is true: assert() is not called");
-    println!("  -o:MODE             accepted for compatibility; Vili has no optimizer (warns unless none/minimal)");
+    println!("  -no-bounds-check    ODIN_NO_BOUNDS_CHECK is true: no index or slice is checked");
+    println!("  -o:MODE             accepted for compatibility; there is one code quality level (warns unless none/minimal)");
     println!("  -debug              accepted with a warning; Vili does not generate debug information");
     println!("  -build-mode:exe     the only build mode; -target:darwin_arm64 is the only target");
     println!("  -extra-linker-flags:\"FLAGS\"  pass FLAGS to the linker (clang)");
-    println!("  -no-bounds-check, -microarch:X, -use-separate-modules, -thread-count:N, -vet*,");
+    println!("  -microarch:X, -use-separate-modules, -thread-count:N, -vet*,");
     println!("  -strict-style, -ignore-unused-defineables: accepted; they do not change what Vili");
     println!("                      does (some warn)\n");
     println!("Vili options:");
@@ -104,6 +105,8 @@ struct Opts {
     no_entry_point: bool,
     /// `-disable-assert`: `ODIN_DISABLE_ASSERT` is true.
     disable_assert: bool,
+    /// `-no-bounds-check` (M6.5).
+    no_bounds_check: bool,
     /// `run`: the program's arguments (after `--`).
     program_args: Vec<String>,
     /// `-extra-linker-flags:"..."`, split at white space (passed to clang).
@@ -119,6 +122,7 @@ impl Opts {
         l.check_all = self.check_all;
         l.no_entry_point = self.no_entry_point;
         l.disable_assert = self.disable_assert;
+        l.no_bounds_check = self.no_bounds_check;
         l
     }
 }
@@ -161,6 +165,7 @@ fn parse_args() -> Result<Opts, String> {
         check_all: false,
         no_entry_point: false,
         disable_assert: false,
+        no_bounds_check: false,
         program_args: Vec::new(),
         linker_flags: Vec::new(),
     };
@@ -179,7 +184,7 @@ fn parse_args() -> Result<Opts, String> {
             ("-out", Some(v)) => o.output = Some(v.into()),
             ("-o", Some(mode)) => match mode.as_str() {
                 "none" | "minimal" => {}
-                "size" | "speed" | "aggressive" => eprintln!("vili: warning: -o:{mode} has no effect; Vili has no optimizer"),
+                "size" | "speed" | "aggressive" => eprintln!("vili: warning: -o:{mode} has no effect; Vili has no optimizing mode"),
                 _ => return Err(format!("vili: unknown optimization mode '-o:{mode}'")),
             },
             ("-define", Some(v)) => {
@@ -211,7 +216,7 @@ fn parse_args() -> Result<Opts, String> {
             ("-extra-linker-flags", Some(v)) => o.linker_flags.extend(v.split_whitespace().map(str::to_string)),
             // Accepted for compatibility: options about optimization, code generation and
             // reporting that do not change what a Vili program does.
-            ("-no-bounds-check", None) => eprintln!("vili: warning: -no-bounds-check has no effect; Vili keeps bounds checks"),
+            ("-no-bounds-check", None) => o.no_bounds_check = true,
             ("-microarch", Some(_)) | ("-use-separate-modules", None) | ("-thread-count", Some(_)) | ("-no-threaded-checker", None) => {}
             // Vili does not report unused `-define`s, so there is nothing to ignore.
             ("-ignore-unused-defineables", None) => {}
@@ -461,6 +466,7 @@ impl Opts {
             check_all: false,
             no_entry_point: false,
             disable_assert: self.disable_assert,
+            no_bounds_check: self.no_bounds_check,
             program_args: Vec::new(),
             linker_flags: self.linker_flags.clone(),
         }

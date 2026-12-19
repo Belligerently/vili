@@ -70,7 +70,7 @@ impl TypeTable {
     }
 
     /// Byte offsets of a struct's fields (struct literal or a named struct type).
-    pub fn field_offsets(&mut self, t: TypeId) -> Result<Box<[u64]>, LayoutError> {
+    pub fn field_offsets(&mut self, t: TypeId) -> Result<std::rc::Rc<[u64]>, LayoutError> {
         let b = self.base(t).ok_or(LayoutError::NoLayout(t))?;
         if let Some(o) = self.offsets.get(&b) {
             return Ok(o.clone());
@@ -198,7 +198,7 @@ impl TypeTable {
                 } else {
                     align_up(offsets[fl.len() - 1] + fl[fl.len() - 1].size, align)
                 };
-                self.offsets.insert(t, offsets.into_boxed_slice());
+                self.offsets.insert(t, offsets.into());
                 Layout { size, align }
             }
             TypeKind::Union(u) => {

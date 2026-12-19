@@ -609,6 +609,19 @@ impl Module {
 }
 
 /// Incremental function builder used by the frontend's lowering pass.
+/// The growth buffers of a [`FuncBuilder`], kept between functions (M6.5).
+#[derive(Default)]
+pub struct BuilderStore {
+    locals: Vec<Ty>,
+    value_types: Vec<Ty>,
+    blocks: Vec<Block>,
+    insts: Vec<Inst>,
+    operands: Vec<ValueId>,
+    slots: Vec<Slot>,
+    pending: Vec<Option<Vec<Inst>>>,
+    spare: Vec<Vec<Inst>>,
+}
+
 pub struct FuncBuilder {
     pub func: Func,
     current: Option<BlockId>,
@@ -626,13 +639,33 @@ pub struct FuncBuilder {
 
 impl FuncBuilder {
     pub fn new(name: String, sig: Sig, linkage: Linkage) -> Self {
-        let locals = sig.params.iter().map(|p| p.ty).collect();
+        Self::new_with(name, sig, linkage, BuilderStore::default())
+    }
+
+    /// [`FuncBuilder::new`] building in the buffers of `store` (M6.5): a frontend that
+    /// lowers many functions passes the store [`FuncBuilder::finish_with`] gave back, so
+    /// the buffers grow once instead of once per function.
+    pub fn new_with(name: String, sig: Sig, linkage: Linkage, mut store: BuilderStore) -> Self {
+        fn take<T>(v: &mut Vec<T>) -> Vec<T> {
+            let mut w = std::mem::take(v);
+            w.clear();
+            w
+        }
+        let mut locals = std::mem::take(&mut store.locals);
+        locals.clear();
+        locals.extend(sig.params.iter().map(|p| p.ty));
+        let value_types = take(&mut store.value_types);
+        let blocks = take(&mut store.blocks);
+        let insts = take(&mut store.insts);
+        let operands = take(&mut store.operands);
+        let slots = take(&mut store.slots);
+        store.pending.clear();
         let mut b = FuncBuilder {
-            func: Func { name, sig, linkage, locals, value_types: Vec::new(), blocks: Vec::new(), insts: Vec::new(), operands: Vec::new(), slots: Vec::new() },
+            func: Func { name, sig, linkage, locals, value_types, blocks, insts, operands, slots },
             current: None,
-            pending: Vec::new(),
+            pending: store.pending,
             tail: None,
-            spare: Vec::new(),
+            spare: store.spare,
         };
         let entry = b.new_block();
         b.switch_to(entry);
@@ -773,12 +806,46 @@ impl FuncBuilder {
     }
 
     pub fn finish(mut self) -> Func {
+        self.seal_all();
+        self.func
+    }
+
+    /// Finish the function as a copy with exactly sized vectors, and give back the
+    /// builder's buffers for the next [`FuncBuilder::new_with`] (M6.5).
+    pub fn finish_with(mut self) -> (Func, BuilderStore) {
+        self.seal_all();
+        let (name, sig) = (std::mem::take(&mut self.func.name), std::mem::take(&mut self.func.sig));
+        let f = &self.func;
+        let func = Func {
+            name,
+            sig,
+            linkage: f.linkage,
+            locals: f.locals.clone(),
+            value_types: f.value_types.clone(),
+            blocks: f.blocks.clone(),
+            insts: f.insts.clone(),
+            operands: f.operands.clone(),
+            slots: f.slots.clone(),
+        };
+        let store = BuilderStore {
+            locals: self.func.locals,
+            value_types: self.func.value_types,
+            blocks: self.func.blocks,
+            insts: self.func.insts,
+            operands: self.func.operands,
+            slots: self.func.slots,
+            pending: self.pending,
+            spare: self.spare,
+        };
+        (func, store)
+    }
+
+    fn seal_all(&mut self) {
         for i in 0..self.pending.len() {
             if self.pending[i].is_some() {
                 // Blocks never terminated by the frontend are unreachable.
                 self.seal(i, Term::Unreachable);
             }
         }
-        self.func
     }
 }

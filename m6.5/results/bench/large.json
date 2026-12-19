@@ -1,0 +1,1035 @@
+{
+ "env": {
+  "vili": {
+   "vili": "<repo>/work/m65/cand1/vili",
+   "vili-m6": "<repo>/work/m65/m6-bin/vili",
+   "vili-alpha1": "<repo>/work/m6-base-bin/vili"
+  },
+  "vili_version": {
+   "vili": "vili 0.1.0-alpha.2 (unknown revision; arm64 macOS; backends: cranelift, native, native-baseline; Odin language and libraries: dev-2026-12)",
+   "vili-m6": "vili 0.1.0-alpha.1 (unknown revision; arm64 macOS; backends: cranelift, native, native-baseline; Odin language and libraries: dev-2026-12)",
+   "vili-alpha1": "vili 0.1.0-alpha.1 (unknown revision; arm64 macOS; backends: cranelift, native, native-baseline; Odin language and libraries: dev-2026-12)"
+  },
+  "official": "<repo>/third_party/odin-release/odin-macos-arm64-nightly+2026-12-01/odin version dev-2026-12-nightly:709b1cf",
+  "clang": "Apple clang version 21.0.0 (clang-2100.5.3.3)",
+  "clang_flags": [
+   "-arch",
+   "arm64",
+   "-g0",
+   "-fno-lto",
+   "-ffp-contract=off"
+  ],
+  "machine": "arm64",
+  "macos": "27.2.1",
+  "power": "Now drawing from 'AC Power'",
+  "low_power_mode": false,
+  "time": "2026-12-19 17:14:44"
+ },
+ "on_battery_waiver": false,
+ "sizes": {
+  "500": {
+   "odin_lines": 6517,
+   "c_lines": 4512,
+   "output": "17520626143060414829\n",
+   "configs": {
+    "vili native": {
+     "build_wall": {
+      "median_s": 0.05221427100000001,
+      "mean_s": 0.052246117,
+      "cv": 0.007309698069855698,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.020779208999999996,
+     "instructions": 268666863,
+     "peak_rss": 42663936,
+     "phases_ms": {
+      "startup": 2.507791,
+      "parse": 5.980916,
+      "check": 4.417125,
+      "lower": 2.967334,
+      "verify": 0.3325,
+      "codegen": 4.412708,
+      "write_object": 0.1135,
+      "link": 31.5325
+     },
+     "exe_bytes": 219184,
+     "text_bytes": 157416,
+     "run_wall": {
+      "median_s": 0.0015845625,
+      "mean_s": 0.0015881251000000002,
+      "cv": 0.03294428551351831,
+      "runs": 10
+     }
+    },
+    "vili-m6 native": {
+     "build_wall": {
+      "median_s": 0.054690417000000005,
+      "mean_s": 0.0546449083,
+      "cv": 0.014645160637589931,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.022791375000000003,
+     "instructions": 306915926,
+     "peak_rss": 42532864,
+     "phases_ms": {
+      "startup": 2.46075,
+      "parse": 6.174,
+      "check": 5.300125,
+      "lower": 3.630666,
+      "verify": 0.33325,
+      "codegen": 4.604208,
+      "write_object": 0.115667,
+      "link": 30.562167
+     },
+     "exe_bytes": 219216,
+     "text_bytes": 159972,
+     "run_wall": {
+      "median_s": 0.001612417,
+      "mean_s": 0.001612221,
+      "cv": 0.03211165564811509,
+      "runs": 10
+     }
+    },
+    "vili-alpha1 native": {
+     "build_wall": {
+      "median_s": 0.052390375,
+      "mean_s": 0.0524142833,
+      "cv": 0.008433667988536344,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.021297458,
+     "instructions": 284123336,
+     "peak_rss": 42713088,
+     "phases_ms": {
+      "startup": 2.439291,
+      "parse": 6.281958,
+      "check": 5.374834,
+      "lower": 3.571541,
+      "verify": 0.33825,
+      "codegen": 2.927875,
+      "write_object": 0.107792,
+      "link": 31.074208
+     },
+     "exe_bytes": 285288,
+     "text_bytes": 212088,
+     "run_wall": {
+      "median_s": 0.0016015,
+      "mean_s": 0.0016074666,
+      "cv": 0.027447408144995602,
+      "runs": 10
+     }
+    },
+    "vili native-baseline": {
+     "build_wall": {
+      "median_s": 0.051978354000000004,
+      "mean_s": 0.052014658400000004,
+      "cv": 0.0061507608118406,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.02049675,
+     "instructions": 270464878,
+     "peak_rss": 43204608,
+     "phases_ms": {
+      "startup": 2.4485,
+      "parse": 5.807958,
+      "check": 4.504959,
+      "lower": 2.895208,
+      "verify": 0.329583,
+      "codegen": 4.128292,
+      "write_object": 0.148959,
+      "link": 31.360959
+     },
+     "exe_bytes": 747608,
+     "text_bytes": 676460,
+     "run_wall": {
+      "median_s": 0.0016870210000000001,
+      "mean_s": 0.0016805291,
+      "cv": 0.021871010224697163,
+      "runs": 10
+     }
+    },
+    "vili cranelift": {
+     "build_wall": {
+      "median_s": 0.0808497915,
+      "mean_s": 0.0809574167,
+      "cv": 0.008058903683397851,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.049411583,
+     "instructions": 707407517,
+     "peak_rss": 42729472,
+     "phases_ms": {
+      "startup": 2.4545,
+      "parse": 5.803584,
+      "check": 4.478708,
+      "lower": 2.928792,
+      "verify": 0.325708,
+      "codegen": 33.19525,
+      "write_object": 0.119708,
+      "link": 31.459833
+     },
+     "exe_bytes": 252176,
+     "text_bytes": 178872,
+     "run_wall": {
+      "median_s": 0.0016107290000000002,
+      "mean_s": 0.0016142791000000002,
+      "cv": 0.035663950741804465,
+      "runs": 10
+     }
+    },
+    "official -o:none": {
+     "build_wall": {
+      "median_s": 0.2951700205,
+      "mean_s": 0.29660788330000004,
+      "cv": 0.01462948722517311,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.23056900000000002,
+     "instructions": 3457023466,
+     "peak_rss": 184451072,
+     "phases_ms": {
+      "Total Time": 277.838,
+      "initialization": 1.429,
+      "parse files": 3.824,
+      "type check": 7.424,
+      "LLVM API Code Gen (   35 modules )": 217.767,
+      "ld-link": 47.341
+     },
+     "exe_bytes": 310520,
+     "text_bytes": 214632,
+     "run_wall": {
+      "median_s": 0.001624646,
+      "mean_s": 0.0016415583,
+      "cv": 0.037133283545130104,
+      "runs": 10
+     }
+    },
+    "official -o:minimal": {
+     "build_wall": {
+      "median_s": 0.18929070850000002,
+      "mean_s": 0.18933279200000003,
+      "cv": 0.007278027574855308,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.12446299999999999,
+     "instructions": 2203383022,
+     "peak_rss": 184893440,
+     "phases_ms": {
+      "Total Time": 172.686,
+      "initialization": 1.437,
+      "parse files": 3.722,
+      "type check": 7.443,
+      "LLVM API Code Gen (   35 modules )": 111.71,
+      "ld-link": 48.364
+     },
+     "exe_bytes": 277432,
+     "text_bytes": 174632,
+     "run_wall": {
+      "median_s": 0.001655938,
+      "mean_s": 0.0016683876000000001,
+      "cv": 0.03145422406445153,
+      "runs": 10
+     }
+    },
+    "clang -O0": {
+     "build_wall": {
+      "median_s": 0.131365437,
+      "mean_s": 0.13147354560000002,
+      "cv": 0.0036909172302599714,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.1,
+     "instructions": 1308614736,
+     "peak_rss": 64094208,
+     "phases_ms": {},
+     "exe_bytes": 215536,
+     "text_bytes": 152312,
+     "run_wall": {
+      "median_s": 0.0015843750000000003,
+      "mean_s": 0.0015732290000000002,
+      "cv": 0.03487969440799681,
+      "runs": 10
+     }
+    },
+    "clang -O1": {
+     "build_wall": {
+      "median_s": 0.877305708,
+      "mean_s": 0.8833977626,
+      "cv": 0.01323395642769125,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.85,
+     "instructions": 11435738293,
+     "peak_rss": 123043840,
+     "phases_ms": {},
+     "exe_bytes": 215408,
+     "text_bytes": 152544,
+     "run_wall": {
+      "median_s": 0.0015792705,
+      "mean_s": 0.0015801583,
+      "cv": 0.05051902638667561,
+      "runs": 10
+     }
+    },
+    "clang -O2": {
+     "build_wall": {
+      "median_s": 1.350968062,
+      "mean_s": 1.3542813331999999,
+      "cv": 0.010346727315264388,
+      "runs": 10
+     },
+     "compile_excl_link_s": 1.32,
+     "instructions": 17979008958,
+     "peak_rss": 134692864,
+     "phases_ms": {},
+     "exe_bytes": 215408,
+     "text_bytes": 152540,
+     "run_wall": {
+      "median_s": 0.0015815835,
+      "mean_s": 0.0015986875,
+      "cv": 0.04989783414705617,
+      "runs": 10
+     }
+    }
+   }
+  },
+  "2000": {
+   "odin_lines": 26017,
+   "c_lines": 18012,
+   "output": "10979425776541701980\n",
+   "configs": {
+    "vili native": {
+     "build_wall": {
+      "median_s": 0.0880415835,
+      "mean_s": 0.08817525000000001,
+      "cv": 0.006107480213598783,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.055327417000000004,
+     "instructions": 796777090,
+     "peak_rss": 49725440,
+     "phases_ms": {
+      "startup": 2.482875,
+      "parse": 11.4405,
+      "check": 14.669792,
+      "lower": 11.297167,
+      "verify": 1.137333,
+      "codegen": 13.687791,
+      "write_object": 0.213583,
+      "link": 32.113667
+     },
+     "exe_bytes": 676816,
+     "text_bytes": 556764,
+     "run_wall": {
+      "median_s": 0.001685,
+      "mean_s": 0.0016895833,
+      "cv": 0.037372829608072436,
+      "runs": 10
+     }
+    },
+    "vili-m6 native": {
+     "build_wall": {
+      "median_s": 0.096537458,
+      "mean_s": 0.0965559623,
+      "cv": 0.0063194094604116765,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.06316929099999999,
+     "instructions": 928802701,
+     "peak_rss": 50446336,
+     "phases_ms": {
+      "startup": 2.524333,
+      "parse": 12.379167,
+      "check": 18.042875,
+      "lower": 14.067167,
+      "verify": 1.132958,
+      "codegen": 14.413083,
+      "write_object": 0.22675,
+      "link": 32.670167
+     },
+     "exe_bytes": 676856,
+     "text_bytes": 559320,
+     "run_wall": {
+      "median_s": 0.0016773335000000002,
+      "mean_s": 0.0016832459000000002,
+      "cv": 0.02989686463726806,
+      "runs": 10
+     }
+    },
+    "vili-alpha1 native": {
+     "build_wall": {
+      "median_s": 0.09499422900000001,
+      "mean_s": 0.09516371230000001,
+      "cv": 0.011424697154213246,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.060725583,
+     "instructions": 850048210,
+     "peak_rss": 49070080,
+     "phases_ms": {
+      "startup": 2.718583,
+      "parse": 12.989667,
+      "check": 19.056375,
+      "lower": 14.685208,
+      "verify": 1.214167,
+      "codegen": 9.642875,
+      "write_object": 0.235334,
+      "link": 34.689792
+     },
+     "exe_bytes": 841992,
+     "text_bytes": 731436,
+     "run_wall": {
+      "median_s": 0.0018754165000000001,
+      "mean_s": 0.0020144332,
+      "cv": 0.18312323351112733,
+      "runs": 10
+     }
+    },
+    "vili native-baseline": {
+     "build_wall": {
+      "median_s": 0.095326521,
+      "mean_s": 0.0953877998,
+      "cv": 0.0065037634736256275,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.058982083000000005,
+     "instructions": 807619993,
+     "peak_rss": 49840128,
+     "phases_ms": {
+      "startup": 2.65825,
+      "parse": 12.071459,
+      "check": 15.525334,
+      "lower": 12.13925,
+      "verify": 1.15225,
+      "codegen": 14.693166,
+      "write_object": 0.438833,
+      "link": 35.423833
+     },
+     "exe_bytes": 2575736,
+     "text_bytes": 2446460,
+     "run_wall": {
+      "median_s": 0.002303208,
+      "mean_s": 0.0023041459000000004,
+      "cv": 0.04473689216670065,
+      "runs": 10
+     }
+    },
+    "vili cranelift": {
+     "build_wall": {
+      "median_s": 0.2060375835,
+      "mean_s": 0.20639774160000002,
+      "cv": 0.0077311286800475785,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.169625,
+     "instructions": 2396483669,
+     "peak_rss": 55558144,
+     "phases_ms": {
+      "startup": 2.69675,
+      "parse": 12.223541,
+      "check": 15.885583,
+      "lower": 12.252375,
+      "verify": 1.157542,
+      "codegen": 124.118292,
+      "write_object": 0.272583,
+      "link": 35.533583
+     },
+     "exe_bytes": 742840,
+     "text_bytes": 632220,
+     "run_wall": {
+      "median_s": 0.0018694785000000001,
+      "mean_s": 0.0019129871000000001,
+      "cv": 0.09222544314711531,
+      "runs": 10
+     }
+    },
+    "official -o:none": {
+     "build_wall": {
+      "median_s": 1.0736532705,
+      "mean_s": 1.0824557749000001,
+      "cv": 0.05219266439598707,
+      "runs": 10
+     },
+     "compile_excl_link_s": 1.006189,
+     "instructions": 11464604857,
+     "peak_rss": 267534336,
+     "phases_ms": {
+      "Total Time": 1063.229,
+      "initialization": 1.533,
+      "parse files": 15.064,
+      "type check": 18.082,
+      "LLVM API Code Gen (   31 modules )": 971.416,
+      "ld-link": 55.069
+     },
+     "exe_bytes": 1016472,
+     "text_bytes": 781800,
+     "run_wall": {
+      "median_s": 0.0019254375,
+      "mean_s": 0.0019412957000000002,
+      "cv": 0.022289931607099807,
+      "runs": 10
+     }
+    },
+    "official -o:minimal": {
+     "build_wall": {
+      "median_s": 0.665084354,
+      "mean_s": 0.6698197877000001,
+      "cv": 0.04003616391159696,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.595647,
+     "instructions": 6859446338,
+     "peak_rss": 267993088,
+     "phases_ms": {
+      "Total Time": 653.008,
+      "initialization": 1.627,
+      "parse files": 16.009,
+      "type check": 18.45,
+      "LLVM API Code Gen (   31 modules )": 559.517,
+      "ld-link": 57.002
+     },
+     "exe_bytes": 884328,
+     "text_bytes": 652712,
+     "run_wall": {
+      "median_s": 0.002122459,
+      "mean_s": 0.0021420293000000003,
+      "cv": 0.03163524767977035,
+      "runs": 10
+     }
+    },
+    "clang -O0": {
+     "build_wall": {
+      "median_s": 0.579064646,
+      "mean_s": 0.5802297123,
+      "cv": 0.008213095282769272,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.54,
+     "instructions": 5247809519,
+     "peak_rss": 138903552,
+     "phases_ms": {},
+     "exe_bytes": 747168,
+     "text_bytes": 623640,
+     "run_wall": {
+      "median_s": 0.0019448960000000002,
+      "mean_s": 0.0019924251,
+      "cv": 0.0435645401854955,
+      "runs": 10
+     }
+    },
+    "clang -O1": {
+     "build_wall": {
+      "median_s": 6.374269625,
+      "mean_s": 6.4052538666,
+      "cv": 0.012652201651203768,
+      "runs": 5
+     },
+     "compile_excl_link_s": 6.13,
+     "instructions": 60748816255,
+     "peak_rss": 364888064,
+     "phases_ms": {},
+     "exe_bytes": 780016,
+     "text_bytes": 656104,
+     "run_wall": {
+      "median_s": 0.0017423540000000002,
+      "mean_s": 0.0017759416,
+      "cv": 0.06272720216355297,
+      "runs": 10
+     }
+    },
+    "clang -O2": {
+     "build_wall": {
+      "median_s": 8.106476375,
+      "mean_s": 8.0958598668,
+      "cv": 0.006446523841549566,
+      "runs": 5
+     },
+     "compile_excl_link_s": 8.01,
+     "instructions": 88867215177,
+     "peak_rss": 387629056,
+     "phases_ms": {},
+     "exe_bytes": 780016,
+     "text_bytes": 656088,
+     "run_wall": {
+      "median_s": 0.0016356875,
+      "mean_s": 0.0016434458000000002,
+      "cv": 0.05523900194566544,
+      "runs": 10
+     }
+    }
+   }
+  },
+  "8000": {
+   "odin_lines": 104017,
+   "c_lines": 72012,
+   "output": "1294223602931759318\n",
+   "configs": {
+    "vili native": {
+     "build_wall": {
+      "median_s": 0.25384595800000004,
+      "mean_s": 0.25285507090000003,
+      "cv": 0.00936878087173611,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.213256458,
+     "instructions": 2919484120,
+     "peak_rss": 152518656,
+     "phases_ms": {
+      "startup": 2.759916,
+      "parse": 37.282416,
+      "check": 62.349375,
+      "lower": 50.591084,
+      "verify": 4.853084,
+      "codegen": 54.712292,
+      "write_object": 0.52,
+      "link": 37.656208
+     },
+     "exe_bytes": 2459888,
+     "text_bytes": 2153780,
+     "run_wall": {
+      "median_s": 0.0020846040000000003,
+      "mean_s": 0.0020695166,
+      "cv": 0.03273075307916329,
+      "runs": 10
+     }
+    },
+    "vili-m6 native": {
+     "build_wall": {
+      "median_s": 0.28470018750000003,
+      "mean_s": 0.2838704917,
+      "cv": 0.008540929042286113,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.245357957,
+     "instructions": 3426421852,
+     "peak_rss": 155500544,
+     "phases_ms": {
+      "startup": 2.737083,
+      "parse": 40.304166,
+      "check": 76.696167,
+      "lower": 62.018375,
+      "verify": 5.026333,
+      "codegen": 58.093833,
+      "write_object": 0.5125,
+      "link": 37.356375
+     },
+     "exe_bytes": 2459928,
+     "text_bytes": 2156336,
+     "run_wall": {
+      "median_s": 0.0020921665,
+      "mean_s": 0.0020985626,
+      "cv": 0.04048191187912433,
+      "runs": 10
+     }
+    },
+    "vili-alpha1 native": {
+     "build_wall": {
+      "median_s": 0.26312656300000004,
+      "mean_s": 0.26098879610000003,
+      "cv": 0.015696520053047988,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.222291416,
+     "instructions": 3103815087,
+     "peak_rss": 155795456,
+     "phases_ms": {
+      "startup": 2.647833,
+      "parse": 40.534875,
+      "check": 76.13625,
+      "lower": 60.414875,
+      "verify": 5.045583,
+      "codegen": 37.132125,
+      "write_object": 0.545708,
+      "link": 38.10275
+     },
+     "exe_bytes": 3120424,
+     "text_bytes": 2808452,
+     "run_wall": {
+      "median_s": 0.002195979,
+      "mean_s": 0.0022292915,
+      "cv": 0.04638610716345514,
+      "runs": 10
+     }
+    },
+    "vili native-baseline": {
+     "build_wall": {
+      "median_s": 0.2606827085,
+      "mean_s": 0.2671716207,
+      "cv": 0.0847736645102494,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.21923533199999998,
+     "instructions": 2965226435,
+     "peak_rss": 163299328,
+     "phases_ms": {
+      "startup": 2.740416,
+      "parse": 37.390208,
+      "check": 63.263416,
+      "lower": 50.472125,
+      "verify": 4.786792,
+      "codegen": 58.592208,
+      "write_object": 1.654041,
+      "link": 40.765958
+     },
+     "exe_bytes": 9890328,
+     "text_bytes": 9526460,
+     "run_wall": {
+      "median_s": 0.004466854,
+      "mean_s": 0.0045415165,
+      "cv": 0.051246809454236895,
+      "runs": 10
+     }
+    },
+    "vili cranelift": {
+     "build_wall": {
+      "median_s": 0.693555812,
+      "mean_s": 0.6946196001,
+      "cv": 0.0065185380236855404,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.668013834,
+     "instructions": 9209251758,
+     "peak_rss": 181092352,
+     "phases_ms": {
+      "startup": 2.822,
+      "parse": 37.911958,
+      "check": 63.675083,
+      "lower": 50.322542,
+      "verify": 4.909041,
+      "codegen": 501.451625,
+      "write_object": 0.503708,
+      "link": 36.950167
+     },
+     "exe_bytes": 2757080,
+     "text_bytes": 2445240,
+     "run_wall": {
+      "median_s": 0.0022338130000000003,
+      "mean_s": 0.0022551794,
+      "cv": 0.04304857519040403,
+      "runs": 10
+     }
+    },
+    "official -o:none": {
+     "build_wall": {
+      "median_s": 4.105104958,
+      "mean_s": 4.1103301584,
+      "cv": 0.0033264368380447793,
+      "runs": 5
+     },
+     "compile_excl_link_s": 4.024192,
+     "instructions": 44767143129,
+     "peak_rss": 622215168,
+     "phases_ms": {
+      "Total Time": 4086.194,
+      "initialization": 1.492,
+      "parse files": 56.16,
+      "type check": 57.866,
+      "LLVM API Code Gen (   31 modules )": 3908.347,
+      "ld-link": 60.895
+     },
+     "exe_bytes": 4244264,
+     "text_bytes": 3428556,
+     "run_wall": {
+      "median_s": 0.0025244585,
+      "mean_s": 0.0025397917000000002,
+      "cv": 0.04666146406629867,
+      "runs": 10
+     }
+    },
+    "official -o:minimal": {
+     "build_wall": {
+      "median_s": 3.074499334,
+      "mean_s": 3.0766622,
+      "cv": 0.0048592742505637505,
+      "runs": 5
+     },
+     "compile_excl_link_s": 2.9988900000000003,
+     "instructions": 33428660731,
+     "peak_rss": 610385920,
+     "phases_ms": {
+      "Total Time": 3056.443,
+      "initialization": 1.489,
+      "parse files": 56.022,
+      "type check": 58.099,
+      "LLVM API Code Gen (   31 modules )": 2881.642,
+      "ld-link": 57.903
+     },
+     "exe_bytes": 3549576,
+     "text_bytes": 2747748,
+     "run_wall": {
+      "median_s": 0.0024332495,
+      "mean_s": 0.0024525415,
+      "cv": 0.032866964964942624,
+      "runs": 10
+     }
+    },
+    "clang -O0": {
+     "build_wall": {
+      "median_s": 3.005700334,
+      "mean_s": 3.0032599084,
+      "cv": 0.006761635111244052,
+      "runs": 5
+     },
+     "compile_excl_link_s": 2.97,
+     "instructions": 26173785656,
+     "peak_rss": 446234624,
+     "phases_ms": {},
+     "exe_bytes": 2913520,
+     "text_bytes": 2566432,
+     "run_wall": {
+      "median_s": 0.0022231665,
+      "mean_s": 0.0022481875,
+      "cv": 0.037447332754839635,
+      "runs": 10
+     }
+    },
+    "clang -O1": {
+     "build_wall": {
+      "median_s": 113.126460917,
+      "mean_s": 112.84901941700001,
+      "cv": 0.006156424110490764,
+      "runs": 3
+     },
+     "compile_excl_link_s": 112.19,
+     "instructions": 416433614274,
+     "peak_rss": 1300430848,
+     "phases_ms": {},
+     "exe_bytes": 3012176,
+     "text_bytes": 2667988,
+     "run_wall": {
+      "median_s": 0.0017259165,
+      "mean_s": 0.0017493749,
+      "cv": 0.04192578284582445,
+      "runs": 10
+     }
+    }
+   }
+  },
+  "16000": {
+   "odin_lines": 208017,
+   "c_lines": 144012,
+   "output": "11254254522718415873\n",
+   "configs": {
+    "vili native": {
+     "build_wall": {
+      "median_s": 0.5080568750000001,
+      "mean_s": 0.5093974542,
+      "cv": 0.008887693529393219,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.455713583,
+     "instructions": 5792288365,
+     "peak_rss": 285753344,
+     "phases_ms": {
+      "startup": 2.96,
+      "parse": 75.4595,
+      "check": 136.308292,
+      "lower": 109.119625,
+      "verify": 10.160625,
+      "codegen": 120.611542,
+      "write_object": 0.840792,
+      "link": 43.087667
+     },
+     "exe_bytes": 4854384,
+     "text_bytes": 4282464,
+     "run_wall": {
+      "median_s": 0.0027979165,
+      "mean_s": 0.0028339456000000002,
+      "cv": 0.054873754040959816,
+      "runs": 10
+     }
+    },
+    "vili-m6 native": {
+     "build_wall": {
+      "median_s": 0.5609243960000001,
+      "mean_s": 0.5624312751,
+      "cv": 0.004479827345902851,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.510006875,
+     "instructions": 6751763003,
+     "peak_rss": 305594368,
+     "phases_ms": {
+      "startup": 2.768625,
+      "parse": 80.165417,
+      "check": 162.235917,
+      "lower": 130.60625,
+      "verify": 10.350208,
+      "codegen": 122.473,
+      "write_object": 0.839959,
+      "link": 43.544958
+     },
+     "exe_bytes": 4854424,
+     "text_bytes": 4285020,
+     "run_wall": {
+      "median_s": 0.0026502290000000005,
+      "mean_s": 0.0026557707000000002,
+      "cv": 0.03994225436157937,
+      "runs": 10
+     }
+    },
+    "vili-alpha1 native": {
+     "build_wall": {
+      "median_s": 0.5170199375,
+      "mean_s": 0.5193086583000001,
+      "cv": 0.011037684106106711,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.463548542,
+     "instructions": 6165071939,
+     "peak_rss": 296435712,
+     "phases_ms": {
+      "startup": 2.830416,
+      "parse": 80.486083,
+      "check": 162.973167,
+      "lower": 129.5755,
+      "verify": 10.324583,
+      "codegen": 76.43875,
+      "write_object": 0.944292,
+      "link": 44.839833
+     },
+     "exe_bytes": 6158888,
+     "text_bytes": 5577136,
+     "run_wall": {
+      "median_s": 0.002933125,
+      "mean_s": 0.0029973207,
+      "cv": 0.0539627109530149,
+      "runs": 10
+     }
+    },
+    "vili native-baseline": {
+     "build_wall": {
+      "median_s": 0.515383542,
+      "mean_s": 0.5154548251000001,
+      "cv": 0.0036534673895186618,
+      "runs": 10
+     },
+     "compile_excl_link_s": 0.456988667,
+     "instructions": 5886569097,
+     "peak_rss": 285605888,
+     "phases_ms": {
+      "startup": 2.855625,
+      "parse": 74.382458,
+      "check": 132.410334,
+      "lower": 107.144,
+      "verify": 10.188,
+      "codegen": 126.143209,
+      "write_object": 3.917375,
+      "link": 52.412208
+     },
+     "exe_bytes": 19649176,
+     "text_bytes": 18966460,
+     "run_wall": {
+      "median_s": 0.008492333500000001,
+      "mean_s": 0.008501945700000001,
+      "cv": 0.01790517226942687,
+      "runs": 10
+     }
+    },
+    "vili cranelift": {
+     "build_wall": {
+      "median_s": 1.3728978125,
+      "mean_s": 1.3766154375,
+      "cv": 0.006169653675784654,
+      "runs": 10
+     },
+     "compile_excl_link_s": 1.3286642909999997,
+     "instructions": 18279739466,
+     "peak_rss": 285786112,
+     "phases_ms": {
+      "startup": 2.803416,
+      "parse": 71.977167,
+      "check": 132.425,
+      "lower": 105.488334,
+      "verify": 9.892458,
+      "codegen": 1003.586917,
+      "write_object": 0.870209,
+      "link": 39.670667
+     },
+     "exe_bytes": 5432280,
+     "text_bytes": 4861920,
+     "run_wall": {
+      "median_s": 0.0028763540000000002,
+      "mean_s": 0.002907329,
+      "cv": 0.04516351148101773,
+      "runs": 10
+     }
+    },
+    "official -o:none": {
+     "build_wall": {
+      "median_s": 8.422286042,
+      "mean_s": 8.4221313832,
+      "cv": 0.002842347752046546,
+      "runs": 5
+     },
+     "compile_excl_link_s": 8.330605,
+     "instructions": 91272222825,
+     "peak_rss": 1089175552,
+     "phases_ms": {
+      "Total Time": 8403.0,
+      "initialization": 1.478,
+      "parse files": 109.723,
+      "type check": 115.607,
+      "LLVM API Code Gen (   31 modules )": 8104.901,
+      "ld-link": 70.925
+     },
+     "exe_bytes": 8477432,
+     "text_bytes": 6900144,
+     "run_wall": {
+      "median_s": 0.003366875,
+      "mean_s": 0.0033854460000000003,
+      "cv": 0.05346863215156952,
+      "runs": 10
+     }
+    },
+    "official -o:minimal": {
+     "build_wall": {
+      "median_s": 9.055255959,
+      "mean_s": 9.0616066582,
+      "cv": 0.0024088837032532257,
+      "runs": 5
+     },
+     "compile_excl_link_s": 9.059115,
+     "instructions": 87801519006,
+     "peak_rss": 1059930112,
+     "phases_ms": {
+      "Total Time": 9128.346,
+      "initialization": 1.494,
+      "parse files": 116.833,
+      "type check": 114.343,
+      "LLVM API Code Gen (   31 modules )": 8826.439,
+      "ld-link": 70.187
+     },
+     "exe_bytes": 7105752,
+     "text_bytes": 5547864,
+     "run_wall": {
+      "median_s": 0.0034002085000000002,
+      "mean_s": 0.0034339876,
+      "cv": 0.03655167887709775,
+      "runs": 10
+     }
+    },
+    "clang -O0": {
+     "build_wall": {
+      "median_s": 10.360111834,
+      "mean_s": 10.4073289584,
+      "cv": 0.010731313059418851,
+      "runs": 5
+     },
+     "compile_excl_link_s": 10.36,
+     "instructions": 66825986673,
+     "peak_rss": 859881472,
+     "phases_ms": {},
+     "exe_bytes": 5876464,
+     "text_bytes": 5206748,
+     "run_wall": {
+      "median_s": 0.003102021,
+      "mean_s": 0.0031531002000000003,
+      "cv": 0.05717909465594897,
+      "runs": 10
+     }
+    }
+   }
+  }
+ }
+}

@@ -2,6 +2,8 @@
 
 This is the original AArch64 code generator built in M2.
 
+> **Status (M6.5).** M6.5 lets locals that are never live at the same time share a home (register or stack slot) when there are more locals than home registers, emits blocks that end in `unreachable` after the rest of the function, and made liveness and the other per-function analyses cheaper. Section 12 describes these changes. Measurements are in `m6.5/report/M6.5-report.md`.
+
 > **Status (M6).** M6 added a block-local OIR cleanup that runs before Fast-mode code generation (`oir::opt`, §11), cold handling of calls that never return, frame space only for slots that are used, a definite-assignment analysis for zero-initialization, branch relaxation, stack probes and stack-argument areas of any size. Baseline mode is unchanged and remains the unoptimized reference. Section 11 describes the M6 changes; sections 9 and 10 are kept as written, with notes where M6 changed them. Measurements are in `m6/report/M6-report.md`.
 
 > **Status (M5.5).** Gate B chose this backend; it has been Vili's default since the M3 review and is the only backend in the release binary. Since M2 it has grown to handle aggregates, the full Odin and C calling conventions, thread-local storage and the unmodified `base:runtime` (M3–M5). The text below is the M2 design record; its scope notes describe M2 and are kept as written.
@@ -342,3 +344,75 @@ both for every random module (the `oir-opt` row). Unit tests are in `crates/oir/
   (more than ~4,000 eight-byte stack arguments) failed with an encoding error. Test:
   `large_stack_argument_areas` (600 and 5,000 arguments, against the interpreter).
 
+## 12. M6.5: home sharing, cold layout, compile time
+
+### Home sharing (`func.rs`, Fast mode)
+
+Before M6.5 each local had a home of its own, so a function with more frequently used
+locals than home registers put the rest in stack slots, even when two of them were never
+live at the same time. That was the cause of most of the matmul gap in M6 (the nested-loop
+kernel's indices and accumulators competed for ten registers).
+
+- **When.** Only under register pressure: when more integer (or float) locals want a
+  register than the function has home registers for that class. Other functions keep the
+  M6 assignment exactly, so the analysis costs nothing there. `VILI_NATIVE_SHARE_HOMES=1`
+  forces sharing in every function; it is a testing hook, and the corpus is run with it.
+- **Liveness.** The per-block live-in sets of locals (the analysis M6 added for the
+  call-crossing rule, now in reverse postorder) give an interference row per local, built
+  by one backward walk over each block (`local_interference`). Two locals interfere when
+  one is written while the other is live. Three backend-specific rules are part of it,
+  because plain liveness of reads and writes would allow sharings that the code generator
+  then breaks:
+  - *Aliases.* A `LocalGet` result may name its local's home until the value's last use,
+    so every use of such a value counts as a read of the local.
+  - *Coalescing.* A value used only by a following `LocalSet(l)` is computed straight
+    into `l`'s home, so the write of `l` is placed at the value's definition, not at the
+    set. Codegen does not coalesce when `l`'s old value is read between the definition
+    and the set (directly or through an alias); then `l` stays live up to that read. The
+    first version of the walk missed this exception, which let a local written and dead
+    in that span share `l`'s home; the M6.5 final audit found it before release.
+  - *Prologue writes.* Parameters, and the locals the prologue zeroes, are all written at
+    entry, so they interfere with each other and with everything live there.
+- **Assignment.** Locals are taken in the M6 weight order. Each local joins the first
+  existing register group it interferes with no member of (a caller-saved group only if
+  the local crosses no call), or else takes a new register as before. Locals left without
+  a register then share stack slots the same way, searching the 32 most recent slot groups
+  to bound the cost. Bounds: the analysis runs only while blocks × locals and locals ×
+  locals stay under 2^24 bits; above that the M6 assignment stands.
+- **Tests.** `shared_homes_respect_aliases` and `shared_homes_respect_coalescing`
+  (`tests/limits.rs`) each fail when the corresponding rule is removed from the
+  interference walk, and `shared_homes_keep_a_local_read_after_its_coalescing_candidate`
+  fails without the exception above; all run Fast and Baseline mode against the
+  interpreter. The whole
+  corpus, the generated-program suites and the forced-pressure benchmark programs pass
+  with `VILI_NATIVE_SHARE_HOMES=1`.
+- **Not done.** Memory slots (`f.slots`: aggregates and locals whose address is taken)
+  still get frame space of their own; only the 8-byte homes of locals are shared. There
+  is no live-range splitting: a local has one home for the whole function.
+
+### Cold-block layout
+
+In Fast mode, blocks that end in `unreachable` (failed bounds and slice checks, calls to
+procedures that never return) are emitted after all other blocks. The hot path then falls
+through instead of jumping over the failure code. Branch relaxation is unaffected: it
+already handled branches in either direction.
+
+### Compile time
+
+The M6 analyses visited blocks in index order and some ran in every function. M6.5 runs
+the definite-assignment and liveness analyses in reverse postorder, skips the exact
+definite-assignment analysis when a cheap rule shows that no non-parameter local is read
+before it is written, and finds the locals that cross calls with bit-set operations.
+Together with the frontend changes (lexer tables, shared type payloads, reused OIR builder
+buffers) this brought the whole compile back below alpha.1's instruction count; the M6.5
+report has the measurements.
+
+### Audit follow-ups
+
+- Branch relaxation now returns its scratch buffers before retrying, instead of dropping
+  them (M6 audit finding 6).
+- `oir::opt` treats `UMulHi` as commutative for constant folding (finding 9), and never
+  expands a copy whose source and destination are the same address (finding 4).
+- The address-folding overflow fixed in M6 (finding 2) now has its regression test,
+  `address_folding_wraps_on_huge_constant_indices`, which panics in a debug build when the
+  folding uses unchecked `*` or `+`.

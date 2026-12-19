@@ -1,0 +1,12 @@
+== m5/bench/runtime/RS1_sort_map.odin
+binary                        startup    parse    check    lower   verify  codegen  write_o  compile    rss
+work/m6-base-bin/vili            19.1    351.2    160.7     98.5     10.1    105.3      0.8    745.6   42.7
+work/m65/m6-bin/vili             18.8    353.9    160.8     98.3     10.1    187.3      0.7    829.8   43.6
+work/m65/nobc-off/vili           18.8    322.7    138.2     83.8     10.1    169.8      0.7    744.1   47.7
+work/m65/cand1/vili              18.7    323.6    138.0     74.8      8.5    137.1      0.6    701.2   45.5
+== work/m65bench/gen/g8000.odin
+binary                        startup    parse    check    lower   verify  codegen  write_o  compile    rss
+work/m6-base-bin/vili            18.8    560.7   1005.1    824.9     71.2    589.0      2.1   3071.8  149.5
+work/m65/m6-bin/vili             18.7    561.3   1005.6    824.1     70.8    898.5      1.8   3380.8  152.2
+work/m65/nobc-off/vili           18.7    504.6    772.1    666.3     70.3    853.8      1.8   2887.5  147.0
+work/m65/cand1/vili              18.9    504.4    772.5    666.2     70.7    853.2      1.7   2887.5  152.1

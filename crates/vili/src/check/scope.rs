@@ -187,7 +187,7 @@ impl<'a> Checker<'a> {
             ("ODIN_DEBUG", b(false)),
             ("ODIN_DISABLE_ASSERT", b(self.prog.disable_assert)),
             ("ODIN_DEFAULT_TO_NIL_ALLOCATOR", b(false)),
-            ("ODIN_NO_BOUNDS_CHECK", b(false)),
+            ("ODIN_NO_BOUNDS_CHECK", b(self.prog.no_bounds_check)),
             ("ODIN_NO_TYPE_ASSERT", b(false)),
             ("ODIN_DEFAULT_TO_PANIC_ALLOCATOR", b(false)),
             ("ODIN_NO_CRT", b(false)),

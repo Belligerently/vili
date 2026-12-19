@@ -8,7 +8,7 @@ Vili's performance claims are limited to what has been measured, with the worklo
 - **Vili:** the release configuration, native backend only. Cranelift appears only in separate backend-to-backend tables of the milestone reports.
 - **Hardware:** one MacBook Air (M2, 8 GB, fanless), macOS 27.2.
 
-**The two compilers do unequal work.** Vili implements a subset of Odin, checks library code only as far as a program reaches it, emits no debug information and does not optimize. The official compiler checks and generates code for everything it reaches, with debug-capable output. A faster Vili build of the same program therefore does **not** show that Vili is generally faster than the official compiler.
+**The two compilers do unequal work.** Vili implements a subset of Odin, checks library code only as far as a program reaches it and emits no debug information. Its native backend has one code quality level: a block-local cleanup and register allocation, always on, but no inlining, no global optimization and no optimizing mode. The official compiler checks and generates code for everything it reaches, through LLVM, with debug-capable output. A faster Vili build of the same program therefore does **not** show that Vili is generally faster than the official compiler.
 
 ## Method
 
@@ -26,38 +26,68 @@ Vili's performance claims are limited to what has been measured, with the worklo
 
 Most of the compile time of these programs is spent on library code, not on the user's few lines.
 
-## M6 results
+## Current results (M6.5, v0.1.0-alpha.2)
 
-M6 compared Vili with official Odin, Cranelift and Apple Clang on paired C/Odin workloads,
-the standard-library programs and generated programs (`m6/bench/m6_bench.py`). Wall-clock
-times were measured on battery with the owner's approval (2026-12-19); ratios are reliable,
-absolute times may differ on AC power.
+Measured on 2026-12-19 **on AC power** (`m6.5/bench/m65_bench.py`, results in
+`m6.5/results/bench/`, tables in `m6.5/results/bench/tables.md`). Vili's three versions are
+compared with each other, with official Odin, and (on paired C programs) with Apple Clang
+21 at `-O0`, `-O1` and `-O2`. Instruction counts of the compiler are of the compiler
+process alone (`/usr/bin/time -l` does not count the `clang`/`ld` child that links), so
+they exclude the link; wall times of whole builds include it.
 
-| | Official `-o:none` | Official `-o:minimal` | Vili (M6) | Vili (v0.1.0-alpha.1) |
-|---|---:|---:|---:|---:|
-| Run time, RS1 / RS2 / RS3 | 50.7 / 84.2 / 86.2 ms | 35.0 / 55.0 / 53.2 ms | 46.5 / 49.4 / 44.6 ms | 86.2 / 88.3 / 90.5 ms |
-| Whole build incl. link, RS1 / RS2 / RS3 | 256 / 250 / 246 ms | 233 / 224 / 225 ms | 106 / 97 / 100 ms | 97 / 90 / 91 ms |
+| | Official `-o:none` | Official `-o:minimal` | Vili alpha.2 (M6.5) | Vili M6 | Vili alpha.1 |
+|---|---:|---:|---:|---:|---:|
+| Run time, RS1 / RS2 / RS3 (ms) | 51.2 / 84.4 / 86.0 | 35.5 / 55.5 / 53.7 | 42.4 / 38.4 / 29.3 | 47.0 / 49.6 / 45.1 | 84.0 / 88.6 / 90.7 |
+| Whole build incl. link, RS1 / RS2 / RS3 (ms) | 245 / 243 / 234 | 220 / 208 / 208 | 98 / 91 / 92 | 106 / 96 / 97 | 98 / 90 / 91 |
+| Compiler instructions excl. link, RS1 (millions) | 5,835 | 4,990 | 704 | 833 | 754 |
+| Compiler peak memory, RS1 (MiB) | 309 | 307 | 42 | 43 | 42 |
 
-- **Generated code, wall clock.** Relative to official `-o:none`: 0.23–0.92 on 11 of 12
-  workloads, 1.83 on matmul. clang `-O1`/`-O2` are faster than Vili on 7 of the 9 paired
-  kernels (up to 11×).
-- **Generated code, instructions retired.** Relative to official `-o:none`:
-  - 0.43–0.89 on 10 of 12 workloads;
-  - 1.37 on matmul and 1.47 on RS1 (map-heavy).
+- **Generated code, wall clock.** Relative to official `-o:none`, 0.23–0.93 on all 12
+  workloads (matmul 0.93; it was 1.96 at M6). Official `-o:minimal` is faster than Vili on
+  RS1 (35.5 against 42.4 ms). clang `-O1`/`-O2` are faster than Vili on 7 of the 9 paired
+  kernels, by up to 5.5× (matmul).
+- **Generated code, instructions retired.** Relative to official `-o:none`, 0.41–1.00 on
+  11 of 12 workloads, and 1.32 on RS1 (map-heavy: Vili calls the runtime's generic map
+  procedures where official specialises them). clang `-O1`/`-O2` retire up to 15× fewer.
+- **Part of the standard-library gain is not code generation.** The `base` and `core`
+  libraries use `#no_bounds_check` in 167 files; alpha.1 and M6 ignored it, alpha.2 honours
+  it, as official Odin always has. Measured separately
+  (`m6.5/results/attribution/attribution.txt`), it accounts for about half of the M6 → M6.5
+  instruction reduction on RS1 and RS2 and a third on RS3, and for most of RS1's smaller
+  `__text`. The paired C/Odin kernels do not use the directive; their gains are code
+  generation only.
+- **Compiler.** 3.7–6.6% fewer instructions than alpha.1 and 7–16% fewer than M6 (link
+  excluded); whole-build wall time back to alpha.1's (within 1.4%); peak memory unchanged.
+  The code-generation phase on its own still costs more than at alpha.1 (on a 104k-line
+  program 853M against 589M instructions); the frontend became cheaper by more than that.
+- **Large generated programs** (`m6/workloads/gen_program.py`: N small procedures with
+  arithmetic, a loop, a branch, a struct and calls, in Odin and equivalent C):
 
-  Against the v0.1.0-alpha.1 baseline:
-  - 0–42% fewer instructions;
-  - `__text` 28–29% smaller.
+  | Lines (procedures) | Vili alpha.2 | Official `-o:none` | Official `-o:minimal` | clang `-O0` | clang `-O1` |
+  |---|---:|---:|---:|---:|---:|
+  | 26k (2,000): whole build, ms | 88 | 1,074 | 665 | 579 | 6,374 |
+  | 104k (8,000): whole build, ms | 254 | 4,105 | 3,074 | 3,006 | 113,126 |
+  | 104k: peak memory, MiB | 145 | 593 | 582 | 426 | 1,240 |
+  | 208k (16,000): whole build, ms | 508 | 8,422 | 9,055 | 10,360 | — |
+  | 208k: peak memory, MiB | 273 | 1,039 | 1,011 | 820 | — |
 
-  clang `-O1` and `-O2` retire up to 20× fewer instructions than Vili.
-- **Compiler.** 4–11% more instructions than v0.1.0-alpha.1 (excluding the link). Peak
-  memory is unchanged. On a 104k-line generated program, Vili retires 3.4G instructions:
-  - official `-o:none`: 44.8G;
-  - clang `-O0`: 26.2G.
+  Clang compiles each program as one translation unit, on which its `-O1` (and, to a
+  lesser degree, `-O0`) scale worse than linearly; that does not describe clang on normal
+  multi-file C programs. Official Odin generates code for all of `base:runtime` and with
+  debug-capable LLVM; Vili does less work. These programs run for 2–3 ms, mostly process
+  start-up, so their run times say little about code quality.
 
-Details: [m6/report/M6-report.md](../m6/report/M6-report.md).
+Details: [m6.5/report/M6.5-report.md](../m6.5/report/M6.5-report.md).
 
-## M5.5 results (release candidate)
+## M6 results (historical)
+
+M6 measured the same workloads (`m6/bench/m6_bench.py`), with wall-clock times on battery
+(approved). Generated code ran 0.23–0.92× as long as official `-o:none` on 11 of 12
+workloads and 1.83× on matmul; the compiler retired 4–11% more instructions than alpha.1,
+and its code-generation phase took 53–78% more instructions (see the correction at the top
+of [m6/report/M6-report.md](../m6/report/M6-report.md)).
+
+## M5.5 results (historical, alpha.1 release candidate)
 
 Measured in M5.5 on the release candidate. The instruction counts are from the final, hardened release candidate.
 
@@ -85,13 +115,17 @@ Full tables: [m5.5/report/M5.5-COMPLETE-REPORT.md](../m5.5/report/M5.5-COMPLETE-
 ## Reproducing
 
 ```sh
-# Build a release candidate and use its installed binary (see docs/release/INSTALL.md).
-python3 -I m5.5/bench/m55_bench.py official <installed vili> counts           # instruction counts and memory
-python3 -I m5.5/bench/m55_bench.py official <installed vili> e2e runtime      # wall times, on AC power
-python3 -I m5.5/bench/m55_bench.py backends target/release/vili counts e2e    # native vs Cranelift
+# M6.5 comparison (alpha.2, M6 and alpha.1 compilers; official Odin; Apple Clang). The M6 and
+# alpha.1 compilers are release builds of commits 2d66810 and v0.1.0-alpha.1, passed with
+# M65_VILI_M6 and M65_VILI_ALPHA1. Wall-clock sections refuse to run on battery.
+python3 -I m6.5/bench/m65_bench.py target/release/vili runtime    # instructions, sizes
+python3 -I m6.5/bench/m65_bench.py target/release/vili compile    # compiler instructions, memory
+python3 -I m6.5/bench/m65_bench.py target/release/vili wall       # wall times (hyperfine)
+python3 -I m6.5/bench/m65_bench.py target/release/vili large      # generated programs, $M65_SIZES
+python3 -I m6.5/scripts/tables.py > tables.md                      # the report's tables
 ```
 
-The harness needs the official release binary in `third_party/odin-release/` (see [m0/README.md](../m0/README.md)) and `hyperfine`. `M55_BENCH_OUT` writes results to another directory, so recorded results are not replaced.
+The harness needs the official release binary in `third_party/odin-release/` (see [m0/README.md](../m0/README.md)) and `hyperfine`. `M65_BENCH_OUT` writes results to another directory, so recorded results are not replaced. The M5.5 harness (`m5.5/bench/m55_bench.py`) still runs the M5.5 measurements.
 
 ## Earlier measurements
 

@@ -326,6 +326,9 @@ pub struct Checked {
     /// check of each index expression (keyed by the index operand) and slice expression
     /// (keyed by the slice, at its `[`) (M4, upstream `lb_set_file_line_col`).
     pub check_locs: FxHashMap<u64, (Rc<str>, i32, i32)>,
+    /// `-no-bounds-check` (M6.5): no index or slice checks anywhere, `#bounds_check`
+    /// included (upstream `lb_bounds_check_disabled`).
+    pub no_bounds_check: bool,
     /// Package-level globals in initialization order (upstream
     /// `calculate_global_init_order`): dependencies first, then source order (M4).
     pub global_init_order: Vec<usize>,
@@ -620,6 +623,8 @@ pub struct ProgramInfo {
     pub no_entry_point: bool,
     /// `-disable-assert` (M5.5).
     pub disable_assert: bool,
+    /// `-no-bounds-check` (M6.5).
+    pub no_bounds_check: bool,
     /// File-scope `when`s whose branch is decided by a cycle search (M5.5 hardening):
     /// (declaration index, branch taken).
     pub forced_whens: Vec<(usize, bool)>,
@@ -661,6 +666,7 @@ impl ProgramInfo {
             check_all: p.options.check_all,
             no_entry_point: p.options.no_entry_point,
             disable_assert: p.options.disable_assert,
+            no_bounds_check: p.options.no_bounds_check,
             forced_whens: Vec::new(),
             when_trial: None,
         }
@@ -682,6 +688,7 @@ fn new_checker<'a>(file: &'a File, prog: &ProgramInfo) -> Checker<'a> {
     let n = file.expr_count();
     let npkg = file.packages.len().max(1);
     Checker {
+        callee_views: FxHashMap::default(),
         file,
         prog: prog.clone(),
         pkg_scopes: vec![Scope::default(); npkg],
@@ -737,6 +744,7 @@ fn new_checker<'a>(file: &'a File, prog: &ProgramInfo) -> Checker<'a> {
             context_ty: None,
             global_init_order: Vec::new(),
             check_locs: FxHashMap::default(),
+            no_bounds_check: prog.no_bounds_check,
             optional_calls: FxHashSet::default(),
             uses_entry_point: false,
             proc_lits: FxHashMap::default(),
@@ -771,6 +779,7 @@ fn new_checker<'a>(file: &'a File, prog: &ProgramInfo) -> Checker<'a> {
         scopes: Vec::new(),
         breakables: Vec::new(),
         cur_proc: None,
+        no_bc: false,
         scope_lo: Vec::new(),
         or_breaks: Vec::new(),
         poly_pointee: 0,
@@ -785,6 +794,9 @@ fn new_checker<'a>(file: &'a File, prog: &ProgramInfo) -> Checker<'a> {
 }
 
 struct Checker<'a> {
+    /// Argument-checking views of procedures, built once per procedure (M6.5: building one
+    /// per call cloned the parameter lists and names every time).
+    callee_views: FxHashMap<usize, std::rc::Rc<args::CalleeView>>,
     file: &'a File,
     prog: ProgramInfo,
     /// Package-level names of each package.
@@ -803,6 +815,10 @@ struct Checker<'a> {
     breakables: Vec<Breakable>,
     /// The procedure whose body is being checked.
     cur_proc: Option<usize>,
+    /// Bounds checks are off in the code being checked (`#no_bounds_check` on the
+    /// procedure or an enclosing statement; M6.5, upstream `StateFlag_no_bounds_check`):
+    /// constant indices into non-constant operands are then not range-checked.
+    no_bc: bool,
     /// Source offsets of the open blocks of that body (canonical names of local types).
     scope_lo: Vec<u32>,
     /// Offsets of the `or_break` expressions of the procedure body being checked: a
@@ -995,7 +1011,6 @@ pub fn expr_text(f: &File, e: &Expr) -> String {
         ExprKind::MaybeUnwrap(x) => format!("{}.?", t(x)),
         ExprKind::Imag(s) => f.lit_str(s).to_string(),
         ExprKind::MatrixIndex { x, row, col } => format!("{}[{}, {}]", t(x), t(row), t(col)),
-        ExprKind::BoundsCheckExpr { x, .. } => t(x),
         ExprKind::RangeKey { lo, hi, inclusive } => format!("{}{}{}", t(lo), if inclusive { "..=" } else { "..<" }, t(hi)),
         ExprKind::GroupWhere { x, cond } => format!("{} where {}", t(x), t(cond)),
         ExprKind::ArrowSel { x, name } => format!("{}->{}", t(x), f.name(&name)),

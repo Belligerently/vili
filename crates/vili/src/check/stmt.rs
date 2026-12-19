@@ -86,7 +86,13 @@ impl<'a> Checker<'a> {
         self.dep_stack.push(Vec::new());
         let outer_blocks = std::mem::take(&mut self.scope_lo);
         let outer_or_breaks = std::mem::take(&mut self.or_breaks);
+        // A procedure starts with bounds checks on unless its own tag turns them off
+        // (upstream resets the state flags per procedure body; `-no-bounds-check` does not
+        // change the checker).
+        let tagged = lit.tags.iter().any(|t| self.nm(t) == "no_bounds_check");
+        let outer_no_bc = std::mem::replace(&mut self.no_bc, tagged);
         let r = self.block_of(*body);
+        self.no_bc = outer_no_bc;
         self.scope_lo = outer_blocks;
         let or_breaks = std::mem::replace(&mut self.or_breaks, outer_or_breaks);
         let deps = self.dep_stack.pop().unwrap_or_default();
@@ -565,9 +571,14 @@ impl<'a> Checker<'a> {
                 Ok(())
             }
             StmtKind::Using(_) => err(at(s.span), Category::Unsupported, "'using' is not supported by Vili yet"),
-            // `#bounds_check`/`#no_bounds_check`: Vili keeps every bounds check (a documented
-            // deviation: only programs that index out of bounds behave differently).
-            StmtKind::BoundsCheck { stmt, .. } => self.stmt(self.st(stmt)),
+            // `#bounds_check`/`#no_bounds_check` (M6.5): lowering omits the checks; the
+            // checker skips constant range errors (upstream `StateFlag_no_bounds_check`).
+            StmtKind::BoundsCheck { on, stmt } => {
+                let prev = std::mem::replace(&mut self.no_bc, !on);
+                let r = self.stmt(self.st(stmt));
+                self.no_bc = prev;
+                r
+            }
             // `#unroll for` (M5): upstream unrolls the loop, but its variables are ordinary
             // (immutable) variables, so running it as a loop is observably the same. The
             // iterated range or value must be known at compile time, as upstream requires.

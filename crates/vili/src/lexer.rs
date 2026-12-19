@@ -256,6 +256,25 @@ fn inserts_semicolon(k: Tok) -> bool {
     )
 }
 
+/// Bytes that continue an identifier: ASCII letters, digits, `_`, and every byte of a
+/// multi-byte UTF-8 sequence (M6.5: a table lookup per byte instead of three tests).
+static IDENT_CONT: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut i = 0;
+    while i < 256 {
+        let c = i as u8;
+        t[i] = c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80;
+        i += 1;
+    }
+    t
+};
+
+/// Length of the run of bytes at the start of `s` that satisfy `f`.
+#[inline]
+fn run_len(s: &[u8], f: impl Fn(u8) -> bool) -> usize {
+    s.iter().position(|&c| !f(c)).unwrap_or(s.len())
+}
+
 pub struct Lexer<'s> {
     src: &'s [u8],
     pos: usize,
@@ -296,7 +315,7 @@ impl Lexer<'_> {
         loop {
             let c = self.peek(0);
             match c {
-                b' ' | b'\t' | b'\r' => self.pos += 1,
+                b' ' | b'\t' | b'\r' => self.pos += 1 + run_len(&self.src[self.pos + 1..], |d| matches!(d, b' ' | b'\t' | b'\r')),
                 b'\n' => {
                     if self.insert_semi {
                         let at = self.pos;
@@ -320,11 +339,7 @@ impl Lexer<'_> {
                     self.insert_semi = false;
                     self.pos = i;
                 }
-                b'/' if self.peek(1) == b'/' => {
-                    while self.pos < self.src.len() && self.peek(0) != b'\n' {
-                        self.pos += 1;
-                    }
-                }
+                b'/' if self.peek(1) == b'/' => self.pos += run_len(&self.src[self.pos..], |d| d != b'\n'),
                 b'/' if self.peek(1) == b'*' => {
                     let start = self.pos;
                     self.pos += 2;
@@ -360,15 +375,8 @@ impl Lexer<'_> {
             return Ok(Token { kind: Tok::Eof, span: Span::new(start, start), newline: false });
         }
         let c = self.peek(0);
-        let kind = if c.is_ascii_alphabetic() || c == b'_' || c >= 0x80 {
-            while self.pos < self.src.len() {
-                let d = self.peek(0);
-                if d.is_ascii_alphanumeric() || d == b'_' || d >= 0x80 {
-                    self.pos += 1;
-                } else {
-                    break;
-                }
-            }
+        let kind = if IDENT_CONT[c as usize] && !c.is_ascii_digit() {
+            self.pos += 1 + run_len(&self.src[self.pos + 1..], |d| IDENT_CONT[d as usize]);
             // The source is valid UTF-8 and an identifier ends at an ASCII byte, so it needs
             // no validation (M5.5: `from_utf8` was 3% of loading `core:fmt`).
             keyword(&self.src[start..self.pos]).unwrap_or(Tok::Ident)

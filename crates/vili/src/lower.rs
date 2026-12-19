@@ -292,6 +292,8 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
     }
     let mut helpers = Helpers::default();
     typeinfo::alloc_records(ck, tt, &mut m, &mut helpers, &globals);
+    // One set of builder buffers for every procedure (M6.5).
+    let mut store = oir::BuilderStore::default();
     for (pid, p) in ck.procs.iter().enumerate() {
         if p.foreign && is_runtime_synth(&p.link_name) {
             // Declared by the runtime, defined by the compiler (upstream
@@ -320,6 +322,7 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
                 ctx_owned: None,
                 pid,
                 lowered,
+                no_bc: false,
             };
             l.prologue();
             if p.link_name == "__$startup_runtime" {
@@ -340,7 +343,7 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
         ck.inst.set(p.inst);
         let linkage = if p.export { Linkage::Export } else { Linkage::Local };
         let lowered = p.abi.clone().expect("lowered signature");
-        let b = FuncBuilder::new(p.link_name.clone(), lowered.sig.clone(), linkage);
+        let b = FuncBuilder::new_with(p.link_name.clone(), lowered.sig.clone(), linkage, std::mem::take(&mut store));
         let mut l = Lower {
             f: file,
             ck,
@@ -360,7 +363,9 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
             ctx_owned: None,
             pid,
             lowered,
+            no_bc: false,
         };
+        l.no_bc = ck.no_bounds_check || lit.tags.iter().any(|t| file.name(t) == "no_bounds_check");
         l.prologue();
         l.scoped(lit.body.as_ref().unwrap().stmts);
         if l.b.is_open() {
@@ -374,7 +379,8 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
                 l.b.terminate(Term::Unreachable);
             }
         }
-        let f = l.b.finish();
+        let (f, st) = l.b.finish_with();
+        store = st;
         debug_assert_eq!(
             m.funcs.len(),
             match callees[pid] {
@@ -406,6 +412,7 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
             ctx_owned: None,
             pid: ck.main_proc,
             lowered,
+            no_bc: false,
         };
         l.fill_records();
     }
@@ -442,6 +449,7 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
             ctx_owned: None,
             pid: ck.main_proc,
             lowered,
+            no_bc: false,
         };
         l.global_inits();
         l.call_all(&ck.init_procs);
@@ -486,6 +494,7 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
                     ctx_owned: None,
                     pid: ck.main_proc,
                     lowered,
+                    no_bc: false,
                 };
                 l.key_helper(h);
                 l.b.finish()
@@ -674,6 +683,10 @@ struct Lower<'a> {
     ctx_owned: Option<usize>,
     pid: usize,
     lowered: abi::Lowered,
+    /// Inside `#no_bounds_check` (M6.5): index and slice checks are not emitted. Set by the
+    /// procedure's tag and by the statement directive, which `#bounds_check` undoes
+    /// (upstream `lb_bounds_check_disabled`: lexical, a nested procedure starts afresh).
+    no_bc: bool,
 }
 
 fn strip<'f>(f: &'f File, e: &'f Expr) -> &'f Expr {
@@ -1519,7 +1532,7 @@ impl<'a> Lower<'a> {
     }
 
     fn elem_addr(&mut self, base: ValueId, len: Option<ValueId>, elem: TypeId, iv: ValueId, at: Option<u32>) -> ValueId {
-        if let Some(n) = len {
+        if let Some(n) = len.filter(|_| !self.no_bc) {
             match at.and_then(|id| self.ck.check_locs.get(&self.ck.key(id)).cloned()) {
                 // With the runtime: `runtime.bounds_check_error_*` reports and traps.
                 Some(loc) => {
@@ -1604,11 +1617,25 @@ impl<'a> Lower<'a> {
     /// conversions such as union construction). A value that must survive the evaluation
     /// of a later operand that creates blocks is kept in a local or a slot.
     fn vals_list(&mut self, es: &[&'a Expr], tys: Option<&[TypeId]>) -> Vec<V> {
+        // A value is kept (in memory) when a later element contains control flow. The last
+        // such element after the first, found once (M6.5: each element used to rescan the
+        // rest).
+        let last_cf = es.get(1..).and_then(|rest| rest.iter().rposition(|x| self.has_cf(x))).map(|k| k + 1);
+        if last_cf.is_none() {
+            return es
+                .iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    let t = tys.map_or_else(|| self.ty(e), |ts| ts[i]);
+                    self.val_as(e, t)
+                })
+                .collect();
+        }
         let mut out: Vec<Result<V, Kept>> = Vec::with_capacity(es.len());
         for (i, e) in es.iter().enumerate() {
             let t = tys.map_or_else(|| self.ty(e), |ts| ts[i]);
             let v = self.val_as(e, t);
-            if es[i + 1..].iter().any(|x| self.has_cf(x)) {
+            if last_cf.is_some_and(|k| i < k) {
                 out.push(Err(self.keep(&[(v, t)])[0]));
             } else {
                 out.push(Ok(v));
@@ -2456,6 +2483,7 @@ impl<'a> Lower<'a> {
             None => hiv,
         };
         match self.ck.check_locs.get(&self.ck.key(e.id.0)).cloned() {
+            _ if self.no_bc => {}
             Some(loc) => {
                 // With the runtime: `runtime.*slice_expr_error*` reports and traps.
                 let hl = self.local_of(hiv);
@@ -2522,10 +2550,11 @@ impl<'a> Lower<'a> {
     /// Runs `fail` (a runtime check that reports and traps) only when `ok` (an `I8` boolean)
     /// is false: `if !ok { fail }`, where `fail` calls a runtime check procedure only when its own
     /// test fails, so that call never returns: the failure block ends in `unreachable`
-    /// (M6; the native backend treats such a call as cold). This holds because Vili keeps
-    /// `ODIN_NO_BOUNDS_CHECK` false, so the `@(disabled=ODIN_NO_BOUNDS_CHECK)` procedures
-    /// are always enabled, and each reports and traps (or calls the context's
-    /// `assertion_failure_proc`, which is `-> !`).
+    /// (M6; the native backend treats such a call as cold). This holds because index and
+    /// slice checks are emitted only while `ODIN_NO_BOUNDS_CHECK` is false (M6.5: under
+    /// `-no-bounds-check` there are none), so the `@(disabled=ODIN_NO_BOUNDS_CHECK)`
+    /// procedures called here are enabled, and each reports and traps (or calls the
+    /// context's `assertion_failure_proc`, which is `-> !`).
     fn unless(&mut self, ok: ValueId, fail: impl FnOnce(&mut Self)) {
         let (fail_b, cont) = (self.b.new_block(), self.b.new_block());
         self.b.terminate(Term::Br { cond: ok, then_: cont, else_: fail_b });

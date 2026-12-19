@@ -442,3 +442,26 @@ fn disable_assert_skips_asserts() {
     assert!(!o.status.success());
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// `-no-bounds-check` (M6.5): `ODIN_NO_BOUNDS_CHECK` is true and no index is checked, even
+/// under `#bounds_check` (upstream `lb_bounds_check_disabled`). The unchecked read stays
+/// inside the array behind the slice, so its value is defined.
+#[test]
+#[cfg_attr(not(any(feature = "native", feature = "cranelift")), ignore = "builds executables: needs a code generator")]
+fn no_bounds_check_disables_checks() {
+    let d = scratch("no_bounds_check");
+    write(
+        &d.join("main.odin"),
+        "package main\n\nimport \"core:fmt\"\n\nb := [4]int{1, 2, 3, 4}\n\n\
+         main :: proc() {\n\ts := b[:2]\n\ti := 3\n\tfmt.println(ODIN_NO_BOUNDS_CHECK)\n\t#bounds_check { fmt.println(s[i]) }\n}\n",
+    );
+    let o = vili().arg("run").arg(d.join("main.odin")).arg("-no-bounds-check").output().unwrap();
+    assert_eq!(text(&o).0, "true\n4\n", "{}", text(&o).1);
+    assert!(o.status.success());
+    let o = vili().arg("run").arg(d.join("main.odin")).output().unwrap();
+    let (out, err) = text(&o);
+    assert_eq!(out, "false\n");
+    assert!(err.contains("Bounds check failed: 3 is out of range 0..<2"), "{err}");
+    assert!(!o.status.success());
+    let _ = std::fs::remove_dir_all(&d);
+}

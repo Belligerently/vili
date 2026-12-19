@@ -1,0 +1,25 @@
+   Compiling oir v0.1.0-alpha.2 (<repo>/crates/oir)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.95s
+     Running tests/opt.rs (target/debug/build/oir/a1b4959722b74414/out/opt-a1b4959722b74414)
+
+running 17 tests
+test address_folding_wraps_on_huge_constant_indices ... ok
+test a_copy_of_zeroed_bytes_becomes_zeroing ... ok
+test a_partially_known_source_is_still_copied ... ok
+test a_copy_from_a_known_temporary_becomes_stores ... ok
+test a_copy_onto_its_own_address_is_not_expanded ... ok
+test a_pointer_stored_and_loaded_as_an_integer_becomes_a_cast ... ok
+test a_local_read_before_written_on_some_path_is_kept ... ok
+test a_local_always_set_to_one_constant_is_rematerialized ... ok
+test constant_folding_keeps_trapping_division ... ok
+test an_escaped_slot_is_not_forwarded ... ok
+test an_overlapping_copy_expands_with_memmove_semantics ... ok
+test locals_forward_within_a_block_but_not_across_calls ... ok
+test same_operand_identities ... ok
+test store_to_load_forwarding_on_a_private_slot ... ok
+test umulhi_folds_and_evaluates ... ok
+test umulhi_with_a_zero_on_the_left_folds ... ok
+test writes_to_a_never_read_local_are_removed ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

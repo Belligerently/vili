@@ -48,6 +48,7 @@ pub struct Location {
 }
 
 /// What argument checking needs to know about a callee.
+#[derive(Debug, PartialEq)]
 pub(super) struct CalleeView {
     pub name: String,
     pub params: Vec<TypeId>,
@@ -76,7 +77,20 @@ impl<'a> Checker<'a> {
         }
     }
 
-    pub(super) fn callee_view(&self, pid: usize) -> CalleeView {
+    /// The view of procedure `pid` for checking a call's arguments, built on first use.
+    /// A view depends only on the procedure's checked signature and declaration, which do
+    /// not change once the procedure can be called.
+    pub(super) fn callee_view(&mut self, pid: usize) -> std::rc::Rc<CalleeView> {
+        if let Some(v) = self.callee_views.get(&pid) {
+            debug_assert_eq!(**v, self.build_callee_view(pid), "callee view of procedure {pid} changed");
+            return v.clone();
+        }
+        let v = std::rc::Rc::new(self.build_callee_view(pid));
+        self.callee_views.insert(pid, v.clone());
+        v
+    }
+
+    fn build_callee_view(&self, pid: usize) -> CalleeView {
         let p = &self.out.procs[pid];
         let mut cv = CalleeView {
             name: p.name.clone(),

@@ -1,0 +1,103 @@
+821 samples
+== self
+  6.7%  _xzm_xzone_malloc_tiny
+  5.0%  _xzm_free_main
+  2.9%  _RNvNtCs15h1e6xFlCF_3oir3opt8optimize
+  2.7%  _platform_memmove
+  2.1%  <deduplicated_symbol>
+  2.1%  _free
+  1.7%  _RNvNtCs15h1e6xFlCF_3oir6verify11verify_func
+  1.6%  _RNvNtCs15h1e6xFlCF_3oir3opt3dce
+  1.3%  next
+  1.2%  write
+  1.1%  trailing_zeros
+  1.1%  {closure#0}
+  1.1%  branch<vili::check::Operand, vili::source::Diag>
+  1.1%  _RNvMs_NtCs6oZL1WDmbhn_14codegen_native4funcNtB4_2Cg4inst
+  1.0%  _malloc_zone_malloc
+  1.0%  _tlv_get_addr
+  1.0%  _RNvMNtCsiy844mTKy3u_4vili5lowerNtB2_5Lower10val_any_at
+  0.9%  mach_absolute_time
+  0.9%  xzm_malloc_zone_size
+  0.9%  _RNvMNtNtCsiy844mTKy3u_4vili5check4exprNtB4_7Checker15binary_operands
+  0.9%  _xzm_xzone_malloc_freelist_outlined
+  0.9%  prepass_with
+  0.9%  _platform_memset
+  0.7%  _RNvMNtCsiy844mTKy3u_4vili6parserNtB2_6Parser8new_expr
+  0.7%  find_or_find_insert_index_inner
+== inclusive
+ 99.6%  {closure#0}
+ 99.6%  catch_unwind<std::process::ExitCode, core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_
+ 99.6%  _pthread_start
+ 99.6%  _RNSNvYNCINvNtNtCslElat0oqjV8_3std6thread9lifecycle15spawn_uncheckedNCNvCsgmE8KU0MyRt_4vili4main0NtNtBd_7proce
+ 99.6%  _RNvNvMs0_NtNtNtCslElat0oqjV8_3std3sys6thread4unixNtB7_6Thread3new12thread_start
+ 99.6%  _RINvNtNtCslElat0oqjV8_3std3sys9backtrace28___rust_begin_short_backtraceNCNvCsgmE8KU0MyRt_4vili4main0NtNtB6_7p
+ 99.6%  do_call<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked::{closure#1}::{clos
+ 99.6%  _RNvCsgmE8KU0MyRt_4vili6driver
+ 99.6%  {closure#0}<vili::main::{closure_env#0}, std::process::ExitCode>
+ 99.6%  {closure#1}<vili::main::{closure_env#0}, std::process::ExitCode>
+ 99.6%  catch_unwind<core::panic::unwind_safe::AssertUnwindSafe<std::thread::lifecycle::spawn_unchecked::{closure#1}::
+ 99.6%  thread_start
+ 99.6%  call_once<std::process::ExitCode, std::thread::lifecycle::spawn_unchecked::{closure#1}::{closure_env#0}<vili::
+ 99.6%  _RNvXst_NtCsknDr5v74dwp_5alloc5boxedINtB5_3BoxDINtNtNtCsaHfKWZq67oM_4core3ops8function6FnOnceuEp6OutputuNtNtBP
+ 75.3%  _RNvCsiy844mTKy3u_4vili13frontend_with
+ 31.4%  _RNvNtCsiy844mTKy3u_4vili5check13check_program
+ 31.3%  _RNvMNtNtCsiy844mTKy3u_4vili5check4declNtB4_7Checker3run
+ 26.7%  check_body
+ 26.7%  _RNvMNtNtCsiy844mTKy3u_4vili5check4declNtB4_7Checker15check_proc_body
+ 26.4%  _RNvMNtNtCsiy844mTKy3u_4vili5check4stmtNtB4_7Checker14check_body_lit
+ 25.3%  block_of
+ 25.2%  _RNvNtCsiy844mTKy3u_4vili5lower10lower_with
+ 25.2%  _RNvNtCsiy844mTKy3u_4vili5lower5lower
+ 25.2%  call_once<oir::Module, vili::lower::lower::{closure_env#0}>
+ 25.2%  do_call<core::panic::unwind_safe::AssertUnwindSafe<vili::lower::lower::{closure_env#0}>, oir::Module>
+ 25.2%  catch_unwind<core::panic::unwind_safe::AssertUnwindSafe<vili::lower::lower::{closure_env#0}>, oir::Module>
+ 25.2%  catch_unwind<oir::Module, core::panic::unwind_safe::AssertUnwindSafe<vili::lower::lower::{closure_env#0}>>
+ 25.2%  _RINvNtNtCsiy844mTKy3u_4vili5lower5guard7guardedNtCs15h1e6xFlCF_3oir6ModuleNCNvB4_5lower0EB6_
+ 25.1%  _RNvMNtNtCsiy844mTKy3u_4vili5check4stmtNtB4_7Checker5block
+ 25.0%  block_stmts
+ 24.0%  stmt
+ 23.9%  _RNvMNtNtCsiy844mTKy3u_4vili5lower4stmtNtB4_5Lower7stmt_at
+ 23.8%  _RNvMNtNtCsiy844mTKy3u_4vili5lower4stmtNtB4_5Lower6scoped
+ 23.0%  _RNvCsgmE8KU0MyRt_4vili5build
+ 22.9%  _RNvCs6oZL1WDmbhn_14codegen_native18compile_with_stats
+ 22.9%  _RNvCs6oZL1WDmbhn_14codegen_native7compile
+ 22.9%  codegen
+ 21.8%  _RNvMNtNtCsiy844mTKy3u_4vili5check4exprNtB4_7Checker4expr
+ 21.6%  expr_inner
+ 21.1%  _RNvMNtNtCsiy844mTKy3u_4vili5check4stmtNtB4_7Checker4stmt
+ 17.7%  val_any
+ 17.3%  val
+ 17.2%  _RNvMNtCsiy844mTKy3u_4vili5lowerNtB2_5Lower10val_any_at
+ 16.8%  _RNvMNtCsiy844mTKy3u_4vili5lowerNtB2_5Lower9vals_list
+ 16.7%  _RNvMNtCsiy844mTKy3u_4vili5lowerNtB2_5Lower6val_as
+ 16.2%  _RNvMNtNtCsiy844mTKy3u_4vili5check4exprNtB4_7Checker15binary_operands
+ 15.3%  _RNvNtCsiy844mTKy3u_4vili6loader4load
+ 15.1%  _RNvMs_NtCsiy844mTKy3u_4vili6loaderNtB4_6Loader11add_package
+ 14.7%  _RNvNtCsiy844mTKy3u_4vili6parser10parse_into
+ 12.5%  _RNvMNtCsiy844mTKy3u_4vili5lowerNtB2_5Lower9eval_list
+ 10.7%  file
+ 10.6%  _RNvMNtNtCsiy844mTKy3u_4vili5check4stmtNtB4_7Checker6assign
+ 10.4%  _RNvNtCs6oZL1WDmbhn_14codegen_native4func7compile
+ 10.0%  _RNvMNtCsiy844mTKy3u_4vili6parserNtB2_6Parser8top_decl
+  9.9%  top_decl_inner
+  9.9%  _RNvMNtNtCsiy844mTKy3u_4vili5check4callNtB4_7Checker4call
+  9.7%  _RNvNtCs6oZL1WDmbhn_14codegen_native4func14compile_layout
+  9.6%  _RNvNtCs15h1e6xFlCF_3oir3opt8optimize
+  8.9%  return_stmt
+  8.6%  _RNvMNtCsiy844mTKy3u_4vili6parserNtB2_6Parser11const_value
+  8.4%  _RNvMNtCsiy844mTKy3u_4vili6parserNtB2_6Parser8proc_sig
+  8.4%  proc_lit
+  7.7%  stmt_inner
+  7.7%  _RNvMNtCsiy844mTKy3u_4vili6parserNtB2_6Parser4stmt
+  7.7%  _RNvMNtCsiy844mTKy3u_4vili6parserNtB2_6Parser5block
+  7.6%  _RNvMNtNtCsiy844mTKy3u_4vili5check4stmtNtB4_7Checker8block_of
+  6.7%  _xzm_xzone_malloc_tiny
+  6.6%  _RNvMNtCsiy844mTKy3u_4vili6parserNtB2_6Parser6binary
+  6.5%  _RNvMNtNtCsiy844mTKy3u_4vili5lower4callNtB4_5Lower9call_expr
+  6.3%  _RNvMNtCsiy844mTKy3u_4vili6parserNtB2_6Parser4expr
+  6.2%  _RNvMNtCsiy844mTKy3u_4vili6parserNtB2_6Parser5unary
+  6.0%  unary_inner
+  6.0%  alloc
+  5.7%  {closure#1}
+  5.6%  _RINvMNtCsiy844mTKy3u_4vili6parserNtB3_6Parser13operand_chainNCNvB2_11unary_inners_0EB5_

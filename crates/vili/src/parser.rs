@@ -1091,10 +1091,11 @@ impl<'s> Parser<'s> {
                 Ok(self.new_expr(span, ExprKind::InlineCall { inline, x }))
             }
             "bounds_check" | "no_bounds_check" => {
-                let on = self.f.name(&name) == "bounds_check";
-                let x = self.expr()?;
-                let span = span.to(self.espan(x));
-                Ok(self.new_expr(span, ExprKind::BoundsCheckExpr { on, x }))
+                // An expression is never one of the statements the directive applies to
+                // (upstream `parse_check_directive_for_statement`, M6.5).
+                let d = self.f.name(&name).to_string();
+                self.expr()?;
+                self.syntax(name.span, check_directive_msg(&d))
             }
             "partial" => {
                 let x = self.unary()?;
@@ -1693,8 +1694,34 @@ impl<'s> Parser<'s> {
                     "bounds_check" | "no_bounds_check" => {
                         let on = d == "bounds_check";
                         self.advance();
-                        self.advance();
+                        let tag = self.advance();
                         let stmt = self.stmt()?;
+                        // The statements the directive applies to (upstream
+                        // `parse_check_directive_for_statement`, M6.5).
+                        let mut k = &self.f.stmts[stmt.index()].kind;
+                        while let StmtKind::Labeled { stmt: inner, .. } | StmtKind::Attributed { stmt: inner, .. } = k {
+                            k = &self.f.stmts[inner.index()].kind;
+                        }
+                        match k {
+                            StmtKind::Block(_)
+                            | StmtKind::If { .. }
+                            | StmtKind::When { .. }
+                            | StmtKind::For { .. }
+                            | StmtKind::ForRange { .. }
+                            | StmtKind::ForIn { .. }
+                            | StmtKind::Unroll(_)
+                            | StmtKind::Switch { .. }
+                            | StmtKind::TypeSwitch { .. }
+                            | StmtKind::Return(_)
+                            | StmtKind::Defer(_)
+                            | StmtKind::Assign { .. }
+                            | StmtKind::Var { .. } => {}
+                            StmtKind::Const { .. } | StmtKind::LocalDecl(_) => {
+                                return self
+                                    .syntax(tag.span, format!("#{d} may only be applied to a variable declaration, and not a constant value declaration"));
+                            }
+                            _ => return self.syntax(tag.span, check_directive_msg(d)),
+                        }
                         let span = t.span.to(self.sspan(stmt));
                         Ok(self.new_stmt(span, StmtKind::BoundsCheck { on, stmt }))
                     }
@@ -2810,6 +2837,12 @@ impl<'s> Parser<'s> {
 /// The value of an IEEE binary16 bit pattern (exact in f64).
 pub fn f16_bits_to_f64(b: u16) -> f64 {
     crate::floatbits::f16_to_f64(b)
+}
+
+/// Upstream's message for `#bounds_check`/`#no_bounds_check` before anything but the
+/// statements it applies to (M6.5).
+fn check_directive_msg(d: &str) -> String {
+    format!("#{d} may only be applied to the following statements: '{{}}', 'if', 'when', 'for', 'switch', 'return', 'defer', assignment, variable declaration")
 }
 
 #[cfg(test)]

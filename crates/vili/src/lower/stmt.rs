@@ -432,7 +432,13 @@ impl<'a> Lower<'a> {
                     self.stmt(self.st(st));
                 }
             }
-            StmtKind::BoundsCheck { stmt, .. } => self.stmt(self.st(stmt)),
+            StmtKind::BoundsCheck { on, stmt } => {
+                // M6.5: `#no_bounds_check` / `#bounds_check` for the statement (and the
+                // deferred statements it runs, as upstream).
+                let prev = std::mem::replace(&mut self.no_bc, !on || self.ck.no_bounds_check);
+                self.stmt(self.st(stmt));
+                self.no_bc = prev;
+            }
             // Local foreign blocks declare procedures only.
             StmtKind::LocalDecl(_) => {}
             StmtKind::Attributed { stmt, .. } if matches!(self.st(stmt).kind, StmtKind::LocalDecl(_)) => {}

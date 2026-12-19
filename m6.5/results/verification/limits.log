@@ -1,0 +1,19 @@
+   Compiling codegen_native v0.1.0-alpha.2 (<repo>/crates/codegen_native)
+    Finished `release` profile [optimized + debuginfo] target(s) in 1.35s
+     Running tests/limits.rs (target/release/build/codegen_native/a4386ae0f880c9bc/out/limits-a4386ae0f880c9bc)
+
+running 11 tests
+test large_frames_compile ... ok
+test conditional_branch_range ... ok
+test caller_saved_homes_do_not_hold_values_across_calls ... ok
+test a_returning_call_before_a_diverging_one_is_not_cold ... ok
+test large_stack_argument_areas ... ok
+test frame_limit_is_an_error ... ok
+test shared_homes_respect_aliases ... ok
+test shared_homes_keep_a_local_read_after_its_coalescing_candidate ... ok
+test far_branch_runs ... ok
+test large_frames_are_probed ... ok
+test shared_homes_respect_coalescing ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.14s
+

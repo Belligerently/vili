@@ -13,11 +13,12 @@ These describe Vili as it is now, and are kept up to date.
 | [OIR-MEMORY.md](OIR-MEMORY.md) | The memory model of Vili's intermediate representation |
 | [BENCHMARKS.md](BENCHMARKS.md) | Benchmark methodology and current results |
 | [PROVENANCE.md](PROVENANCE.md) | Where every part of the repository comes from, its licence, and what programs built by Vili contain |
-| [release/RELEASE-NOTES.md](release/RELEASE-NOTES.md) | Release notes for 0.1.0-alpha.1 |
+| [release/RELEASE-NOTES.md](release/RELEASE-NOTES.md) | Release notes for 0.1.0-alpha.2 |
 | [release/INSTALL.md](release/INSTALL.md) | Installing a release archive |
 | [release/COMPATIBILITY.md](release/COMPATIBILITY.md) | Measured compatibility: standard library, upstream tests, real projects, command line |
 | [release/KNOWN-LIMITATIONS.md](release/KNOWN-LIMITATIONS.md) | Everything known not to work |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md), [../SECURITY.md](../SECURITY.md), [../ROADMAP.md](../ROADMAP.md) | Contributing, reporting security problems, milestones |
+| [../CHANGELOG.md](../CHANGELOG.md) | Changes per release |
 
 `release/notices.sh` generates the third-party notices from the release build's dependency graph. They are shipped in release archives as `share/doc/vili/THIRD-PARTY-NOTICES.txt`.
 
@@ -34,7 +35,9 @@ Vili was developed in milestones. Each milestone directory keeps its brief, repo
 | M4: the unmodified `base:runtime` | [m4/report/M4-report.md](../m4/report/M4-report.md), [M4-PROGRESS.md](M4-PROGRESS.md) |
 | M5: standard library | [m5/report/M5-report.md](../m5/report/M5-report.md), [m5/report/M5-AUDIT.md](../m5/report/M5-AUDIT.md) |
 | M5.5: stabilization, release preparation, final hardening | [m5.5/report/M5.5-COMPLETE-REPORT.md](../m5.5/report/M5.5-COMPLETE-REPORT.md) (complete), with the detailed reports beside it |
+| M6: native backend optimization, comparison with official Odin, Cranelift and Apple Clang | [m6/report/M6-report.md](../m6/report/M6-report.md) (with an M6.5 correction note at the top), [m6/report/M6-AUDIT.md](../m6/report/M6-AUDIT.md) |
+| M6.5: compile latency, code generation follow-up, alpha 2 | [m6.5/report/M6.5-report.md](../m6.5/report/M6.5-report.md), [m6.5/report/M6.5-AUDIT.md](../m6.5/report/M6.5-AUDIT.md) |
 
 [INCREMENTAL-READINESS.md](INCREMENTAL-READINESS.md) records design notes for the planned incremental compilation.
 
-The evidence files under each milestone's `results/` directory were sanitized for publication on 2026-12-16. Absolute paths of the development machine became `<repo>`, `<home>` and `<tmp>`, and a machine identifier became `<id>`. Nothing else was changed: `release/sanitize_evidence.py` checks every changed file to prove it. The unsanitized originals are kept privately.
+The evidence files under each milestone's `results/` directory were sanitized for publication on 2026-12-16 (M6 and M6.5 results were written sanitized, with the home directory shown as `~`). Absolute paths of the development machine became `<repo>`, `<home>` and `<tmp>`, and a machine identifier became `<id>`. Nothing else was changed: `release/sanitize_evidence.py` checks every changed file to prove it. The unsanitized originals are kept privately.

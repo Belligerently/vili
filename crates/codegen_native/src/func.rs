@@ -370,6 +370,9 @@ pub struct Scratch {
     /// Use the far-branch layout for every function (a testing hook: the
     /// `VILI_NATIVE_FAR_BRANCHES` environment variable sets it).
     pub force_far: bool,
+    /// Share local homes in every function, not only under register pressure (a testing
+    /// hook, M6.5: the `VILI_NATIVE_SHARE_HOMES` environment variable sets it).
+    pub force_share: bool,
     code: Vec<u32>,
     relocs: Vec<(u32, RelocKind, Sym)>,
     fixups: Vec<(usize, Label, BrKind)>,
@@ -407,7 +410,16 @@ pub struct Scratch {
     da_out: Vec<u64>,
     da_cur: Vec<u64>,
     lv_kill: Vec<u64>,
+    lv_across: Vec<u64>,
+    wstamp: Vec<u32>,
     crossing: Vec<bool>,
+    lv_rows: Vec<u64>,
+    lv_live: Vec<u64>,
+    src_local: Vec<u32>,
+    pend: Vec<(u32, u32, bool)>,
+    grp_home: Vec<Loc>,
+    grp_bits: Vec<u64>,
+    layout: Vec<u32>,
     words: Vec<u32>,
     out_relocs: Vec<(u32, RelocKind, Sym)>,
     pro: Vec<u32>,
@@ -2168,21 +2180,36 @@ const PROBE_MIN: u32 = 4096;
 /// function is then compiled again with the far-branch layout.
 const RELAX: &str = "\0relax";
 
-/// Which locals are live across a call (M6). Backward liveness of locals over the CFG
-/// (bit sets per block), then a backward walk through each block with a call point: the
-/// locals live just after a call are marked. Call points are the instructions after which
-/// caller-saved registers are clobbered: calls and thread-local address computations.
-/// Returns false (marking nothing) above [`DA_LIMIT_BITS`].
-fn locals_crossing_calls(m: &Module, f: &Func, crossing: &mut [bool], sc: &mut Scratch) -> bool {
-    let nb = f.blocks.len();
-    let nl = f.locals.len();
-    let words = nl.div_ceil(64);
-    if nb * words * 64 > DA_LIMIT_BITS {
-        return false;
+fn succs(t: &Term) -> [Option<usize>; 2] {
+    match *t {
+        Term::Jump(a) => [Some(a.index()), None],
+        Term::Br { then_, else_, .. } => [Some(then_.index()), Some(else_.index())],
+        _ => [None, None],
     }
-    let is_call = |k: &InstKind| matches!(k, InstKind::Call { .. } | InstKind::CallExtern { .. } | InstKind::CallIndirect { .. }) || is_tls_addr(m, k);
-    let bit = |set: &mut [u64], l: usize| set[l / 64] |= 1 << (l % 64);
-    let clear = |set: &mut [u64], l: usize| set[l / 64] &= !(1 << (l % 64));
+}
+
+fn set_bit(set: &mut [u64], l: usize) {
+    set[l / 64] |= 1 << (l % 64);
+}
+
+fn clear_bit(set: &mut [u64], l: usize) {
+    set[l / 64] &= !(1 << (l % 64));
+}
+
+/// The locals live just after block `b` (the union of its successors' live-in sets).
+fn live_out(f: &Func, b: usize, words: usize, live_in: &[u64], out: &mut [u64]) {
+    out.iter_mut().for_each(|w| *w = 0);
+    for s in succs(&f.blocks[b].term).into_iter().flatten() {
+        for w in 0..words {
+            out[w] |= live_in[s * words + w];
+        }
+    }
+}
+
+/// Backward liveness of locals over the CFG (M6): `live_in` gets a bit set of `words`
+/// words per block. The caller checks the size against [`DA_LIMIT_BITS`].
+fn local_live_in(f: &Func, words: usize, live_in: &mut Vec<u64>, sc: &mut Scratch) {
+    let nb = f.blocks.len();
     // gen: read before written in the block; kill: written in the block.
     let mut gen_ = reuse(&mut sc.da_gen, nb * words, 0u64);
     let mut kill = reuse(&mut sc.lv_kill, nb * words, 0u64);
@@ -2190,31 +2217,24 @@ fn locals_crossing_calls(m: &Module, f: &Func, crossing: &mut [bool], sc: &mut S
         let (g, k) = (&mut gen_[b * words..(b + 1) * words], &mut kill[b * words..(b + 1) * words]);
         for inst in f.insts_of(blk) {
             match inst.kind {
-                InstKind::LocalGet(l) if k[l.index() / 64] & (1 << (l.index() % 64)) == 0 => bit(g, l.index()),
-                InstKind::LocalSet(l, _) => bit(k, l.index()),
+                InstKind::LocalGet(l) if k[l.index() / 64] & (1 << (l.index() % 64)) == 0 => set_bit(g, l.index()),
+                InstKind::LocalSet(l, _) => set_bit(k, l.index()),
                 _ => {}
             }
         }
     }
-    let mut live_in = reuse(&mut sc.da_out, nb * words, 0u64);
+    live_in.clear();
+    live_in.resize(nb * words, 0);
     let mut out = reuse(&mut sc.da_cur, words, 0u64);
-    let succs = |t: &Term| -> [Option<usize>; 2] {
-        match *t {
-            Term::Jump(a) => [Some(a.index()), None],
-            Term::Br { then_, else_, .. } => [Some(then_.index()), Some(else_.index())],
-            _ => [None, None],
-        }
-    };
+    // Postorder (the reverse of `block_order`): a backward problem's fast order (M6.5).
+    oir::opt::block_order(f, &mut sc.da);
+    let order = std::mem::take(&mut sc.da.order);
     let mut changed = true;
     while changed {
         changed = false;
-        for b in (0..nb).rev() {
-            out.iter_mut().for_each(|w| *w = 0);
-            for s in succs(&f.blocks[b].term).into_iter().flatten() {
-                for w in 0..words {
-                    out[w] |= live_in[s * words + w];
-                }
-            }
+        for &b in order.iter().rev() {
+            let b = b as usize;
+            live_out(f, b, words, live_in, &mut out);
             for w in 0..words {
                 let v = gen_[b * words + w] | (out[w] & !kill[b * words + w]);
                 if v != live_in[b * words + w] {
@@ -2224,37 +2244,151 @@ fn locals_crossing_calls(m: &Module, f: &Func, crossing: &mut [bool], sc: &mut S
             }
         }
     }
-    for blk in &f.blocks {
+    give(&mut sc.da.order, order);
+    give(&mut sc.da_gen, gen_);
+    give(&mut sc.lv_kill, kill);
+    give(&mut sc.da_cur, out);
+}
+
+/// Which locals are live across a call (M6): a backward walk through each block with a
+/// call point, marking the locals live just after it. Call points are the instructions
+/// after which caller-saved registers are clobbered: calls and thread-local address
+/// computations.
+fn locals_crossing_calls(m: &Module, f: &Func, words: usize, live_in: &[u64], crossing: &mut [bool], sc: &mut Scratch) {
+    let is_call = |k: &InstKind| matches!(k, InstKind::Call { .. } | InstKind::CallExtern { .. } | InstKind::CallIndirect { .. }) || is_tls_addr(m, k);
+    let mut out = reuse(&mut sc.da_cur, words, 0u64);
+    // Locals live across some call, as a bit set (one OR per call, M6.5: was a loop over
+    // every local at every call).
+    let mut across = reuse(&mut sc.lv_across, words, 0u64);
+    for (b, blk) in f.blocks.iter().enumerate() {
         let insts = f.insts_of(blk);
         if !insts.iter().any(|i| is_call(&i.kind)) {
             continue;
         }
-        out.iter_mut().for_each(|w| *w = 0);
-        for s in succs(&blk.term).into_iter().flatten() {
-            for w in 0..words {
-                out[w] |= live_in[s * words + w];
-            }
-        }
+        live_out(f, b, words, live_in, &mut out);
         for inst in insts.iter().rev() {
             match inst.kind {
-                InstKind::LocalSet(l, _) => clear(&mut out, l.index()),
-                InstKind::LocalGet(l) => bit(&mut out, l.index()),
+                InstKind::LocalSet(l, _) => clear_bit(&mut out, l.index()),
+                InstKind::LocalGet(l) => set_bit(&mut out, l.index()),
                 ref k if is_call(k) => {
-                    for (l, c) in crossing.iter_mut().enumerate() {
-                        if out[l / 64] & (1 << (l % 64)) != 0 {
-                            *c = true;
-                        }
+                    for (a, o) in across.iter_mut().zip(&out) {
+                        *a |= o;
                     }
                 }
                 _ => {}
             }
         }
     }
-    give(&mut sc.da_gen, gen_);
-    give(&mut sc.lv_kill, kill);
-    give(&mut sc.da_out, live_in);
+    for (l, c) in crossing.iter_mut().enumerate() {
+        if across[l / 64] & (1 << (l % 64)) != 0 {
+            *c = true;
+        }
+    }
+    give(&mut sc.lv_across, across);
     give(&mut sc.da_cur, out);
-    true
+}
+
+/// Interference of locals (M6.5), for sharing homes: `rows[l]` gets the locals live where
+/// `l` is written. Two locals interfere if either is in the other's row.
+///
+/// The ranges are those of the code generator, not just of the reads and writes:
+/// * a `LocalGet` result may name the local's home until its last use in the block (an
+///   alias), so a use of the result counts as a read of the local;
+/// * the value of `LocalSet(l, v)` may be computed straight into `l`'s home (coalescing),
+///   so `l` is written where `v` is defined, and live from there to the set;
+/// * the prologue writes every parameter and every local it zeroes: these all interfere
+///   with each other and with the locals live on entry.
+fn local_interference(f: &Func, nparams: usize, zeroed: &[bool], words: usize, live_in: &[u64], rows: &mut [u64], sc: &mut Scratch) {
+    let nl = f.locals.len();
+    let mut src = reuse(&mut sc.src_local, f.value_types.len(), 0u32);
+    for inst in &f.insts {
+        if let (InstKind::LocalGet(l), Some(r)) = (inst.kind, inst.result) {
+            src[r.index()] = l.0 + 1;
+        }
+    }
+    let mut live = reuse(&mut sc.lv_live, words, 0u64);
+    // Pending coalescing candidates, walking backwards: (value, local, whether the local's
+    // old value is read between the value's definition and the set).
+    let mut pend = reuse(&mut sc.pend, 0, (0u32, 0u32, false));
+    let row_or = |rows: &mut [u64], l: usize, live: &[u64]| {
+        for w in 0..words {
+            rows[l * words + w] |= live[w];
+        }
+    };
+    for (b, blk) in f.blocks.iter().enumerate() {
+        live_out(f, b, words, live_in, &mut live);
+        // A read of local `l`: live, and any pending set of `l` cannot be coalesced (M6.5
+        // final audit: codegen then keeps the old value in the home until this read).
+        let read_local = |live: &mut [u64], pend: &mut [(u32, u32, bool)], l: usize| {
+            set_bit(live, l);
+            for e in pend.iter_mut().filter(|e| e.1 as usize == l) {
+                e.2 = true;
+            }
+        };
+        let read = |live: &mut [u64], pend: &mut [(u32, u32, bool)], v: ValueId| {
+            if src[v.index()] != 0 {
+                read_local(live, pend, (src[v.index()] - 1) as usize);
+            }
+        };
+        pend.clear();
+        match &blk.term {
+            Term::Br { cond: v, .. } | Term::Ret(Some(v)) => read(&mut live, &mut pend, *v),
+            Term::RetN(a) => f.args(*a).iter().for_each(|&v| read(&mut live, &mut pend, v)),
+            _ => {}
+        }
+        for inst in f.insts_of(blk).iter().rev() {
+            if let Some(r) = inst.result {
+                // Writes of locals whose value this instruction computes.
+                let mut k = 0;
+                while k < pend.len() {
+                    if pend[k].0 == r.0 {
+                        // The set may be coalesced into this definition: `l` is written
+                        // here. Its old value is dead above unless it is read in between
+                        // (then there is no coalescing and the write is at the set).
+                        let (_, l, was_read) = pend[k];
+                        row_or(rows, l as usize, &live);
+                        if !was_read {
+                            clear_bit(&mut live, l as usize);
+                        }
+                        pend.swap_remove(k);
+                    } else {
+                        k += 1;
+                    }
+                }
+            }
+            match inst.kind {
+                InstKind::LocalSet(l, v) => {
+                    row_or(rows, l.index(), &live);
+                    set_bit(&mut live, l.index());
+                    pend.push((v.0, l.0, false));
+                }
+                InstKind::LocalGet(l) => read_local(&mut live, &mut pend, l.index()),
+                _ => {}
+            }
+            operands(f, &inst.kind, |v| read(&mut live, &mut pend, v));
+        }
+        debug_assert!(pend.is_empty(), "a local set to a value defined in another block");
+        if b == 0 {
+            // The prologue's writes, at entry.
+            for (l, &z) in zeroed.iter().enumerate() {
+                if z || l < nparams {
+                    set_bit(&mut live, l);
+                }
+            }
+            for l in 0..nl {
+                if bit_of(&live, l) {
+                    row_or(rows, l, &live);
+                }
+            }
+        }
+    }
+    give(&mut sc.src_local, src);
+    give(&mut sc.lv_live, live);
+    give(&mut sc.pend, pend);
+}
+
+fn bit_of(set: &[u64], l: usize) -> bool {
+    set[l / 64] & (1 << (l % 64)) != 0
 }
 
 /// Compile one function. Conditional branches (`b.cond`, `cbz`) reach ±1 MiB; when one
@@ -2400,6 +2534,44 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
         }
     }
 
+    // ---- locals the prologue zeroes (before the homes, M6.5: they are written at entry).
+    let mut read_first = reuse(&mut sc.read_first, nl, false);
+    {
+        // The cheap rule: a local read in the entry block before it is written there, or
+        // read in any other block and never written in the entry block.
+        let mut written = reuse(&mut sc.written, nl, false);
+        for inst in f.block_insts(0) {
+            match inst.kind {
+                InstKind::LocalGet(l) if !written[l.index()] => read_first[l.index()] = true,
+                InstKind::LocalSet(l, _) => written[l.index()] = true,
+                _ => {}
+            }
+        }
+        // Reads in other blocks of locals never written in the entry block, unless the
+        // read's own block wrote the local before it (M6.5: a per-block stamp; such a read
+        // always sees that write, so it never needs the data-flow analysis below).
+        let mut stamp = reuse(&mut sc.wstamp, nl, 0u32);
+        for (bi, blk) in f.blocks.iter().enumerate().skip(1) {
+            for inst in f.insts_of(blk) {
+                match inst.kind {
+                    InstKind::LocalGet(l) if !written[l.index()] && stamp[l.index()] != bi as u32 => read_first[l.index()] = true,
+                    InstKind::LocalSet(l, _) => stamp[l.index()] = bi as u32,
+                    _ => {}
+                }
+            }
+        }
+        give(&mut sc.wstamp, stamp);
+        give(&mut sc.written, written);
+    }
+    // Fast mode (M6): when that rule would zero some non-parameter local, the
+    // definite-assignment analysis decides instead (it zeroes a subset).
+    if mode == Mode::Fast && read_first[nparams.min(nl)..].iter().any(|&r| r) {
+        let mut exact = reuse(&mut sc.read_first_da, nl, false);
+        if maybe_read_first(f, nparams, &mut exact, sc) {
+            std::mem::swap(&mut read_first, &mut exact);
+        }
+        give(&mut sc.read_first_da, exact);
+    }
     // ---- local homes.
     // Two pools per class: callee-saved registers keep their value across calls;
     // caller-saved ones cost nothing to use but are clobbered by calls. In a function with
@@ -2411,22 +2583,69 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
         // Leaf: caller-saved registers first (no save cost); keep some for values.
         (Mode::Fast, false) => (G_CALLEE, 0, 10, 0, G_CALLER & 0x0e00, F_CALLER & 0x01ff_0000, 3, 9),
     };
-    let mut crossing = reuse(&mut sc.crossing, nl, !has_calls);
-    if mode == Mode::Fast && has_calls && !locals_crossing_calls(m, f, &mut crossing, sc) {
-        // Too large for the analysis: every local may cross a call.
-        crossing.iter_mut().for_each(|c| *c = true);
-    }
-    if !has_calls {
-        crossing.iter_mut().for_each(|c| *c = false);
-    }
     let mut order = reuse(&mut sc.order, 0, 0usize);
     order.extend((0..nl).filter(|&l| weight[l] >= 2));
     order.sort_by(|&a, &b| weight[b].cmp(&weight[a]).then(a.cmp(&b)));
+    // Liveness of locals (bit sets per block): for the call-crossing rule (M6) and, when
+    // more locals want a register than there are home registers, for sharing homes between
+    // locals that are never live at the same time (M6.5).
+    let words = nl.div_ceil(64);
+    let leaf = !has_calls;
+    let (int_cap, float_cap) = if leaf { (cap_callee_g, cap_caller_f) } else { (cap_callee_g + cap_caller_g, cap_callee_f + cap_caller_f) };
+    let n_float = order.iter().filter(|&&l| f.locals[l].is_float()).count();
+    let pressure = order.len() - n_float > int_cap || n_float > float_cap || sc.force_share;
+    let fits = f.blocks.len() * words * 64 <= DA_LIMIT_BITS;
+    let mut live_in = std::mem::take(&mut sc.da_out);
+    let have_live = mode == Mode::Fast && (has_calls || pressure) && fits && {
+        local_live_in(f, words, &mut live_in, sc);
+        true
+    };
+    let mut crossing = reuse(&mut sc.crossing, nl, has_calls);
+    if have_live && has_calls {
+        crossing.iter_mut().for_each(|c| *c = false);
+        locals_crossing_calls(m, f, words, &live_in, &mut crossing, sc);
+    }
+    let share = have_live && pressure && nl * words * 64 <= DA_LIMIT_BITS;
+    let mut rows = reuse(&mut sc.lv_rows, if share { nl * words } else { 0 }, 0u64);
+    if share {
+        local_interference(f, nparams, &read_first, words, &live_in, &mut rows, sc);
+    }
+    give(&mut sc.da_out, live_in);
+    // Home groups (M6.5): the locals sharing one home, as two bit sets per group (the
+    // members, and the union of their interference rows).
+    let mut grp_home = reuse(&mut sc.grp_home, 0, Loc::Unset);
+    let mut grp_bits = reuse(&mut sc.grp_bits, 0, 0u64);
+    let bit = |set: &[u64], l: usize| set[l / 64] & (1 << (l % 64)) != 0;
+    // May local `l` join group `g`: no member interferes with it, either way round.
+    let joins = |grp_bits: &[u64], g: usize, l: usize| {
+        let (mem, conf) = (&grp_bits[2 * g * words..(2 * g + 1) * words], &grp_bits[(2 * g + 1) * words..(2 * g + 2) * words]);
+        !bit(conf, l) && rows[l * words..(l + 1) * words].iter().zip(mem).all(|(a, b)| a & b == 0)
+    };
+    let join = |grp_bits: &mut [u64], g: usize, l: usize| {
+        grp_bits[2 * g * words + l / 64] |= 1 << (l % 64);
+        for w in 0..words {
+            grp_bits[(2 * g + 1) * words + w] |= rows[l * words + w];
+        }
+    };
     let (mut ng, mut nf, mut ng_caller, mut nf_caller) = (0, 0, 0, 0);
     // Leaf functions: the caller-saved homes count against the one cap of 10 (as before M6).
-    let leaf = !has_calls;
     for &l in &order {
         let t = f.locals[l];
+        if share {
+            // An existing register home this local may share: a caller-saved one only if
+            // the local is live across no call.
+            let fl = t.is_float();
+            let ok = |h: Loc| match h {
+                Loc::G(r) if !fl => !crossing[l] || (1 << r) & (G_CALLER) == 0,
+                Loc::F(r) if fl => !crossing[l] || (1 << r) & (F_CALLER) == 0,
+                _ => false,
+            };
+            if let Some(g) = (0..grp_home.len()).find(|&g| ok(grp_home[g]) && joins(&grp_bits, g, l)) {
+                join(&mut grp_bits, g, l);
+                cg.home[l] = grp_home[g];
+                continue;
+            }
+        }
         let take = |avail: &mut u32| {
             let r = avail.trailing_zeros() as u8;
             *avail &= !(1 << r);
@@ -2451,15 +2670,39 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
             cg.used_callee_g |= 1 << r;
             ng += 1;
         }
+        if share && cg.home[l] != Loc::Unset {
+            grp_home.push(cg.home[l]);
+            grp_bits.resize(grp_bits.len() + 2 * words, 0);
+            join(&mut grp_bits, grp_home.len() - 1, l);
+        }
     }
     give(&mut sc.crossing, crossing);
+    let first_slot_grp = grp_home.len();
     for l in 0..nl {
         // Locals that are never accessed (e.g. an unused context parameter) get no home.
         if cg.home[l] == Loc::Unset && weight[l] > (l < nparams) as u64 {
+            // A stack home another local without a register already has, if they never
+            // interfere (M6.5; the most recent few, to bound the search).
+            if share {
+                let lo = grp_home.len().saturating_sub(32).max(first_slot_grp);
+                if let Some(g) = (lo..grp_home.len()).rev().find(|&g| joins(&grp_bits, g, l)) {
+                    join(&mut grp_bits, g, l);
+                    cg.home[l] = grp_home[g];
+                    continue;
+                }
+            }
             cg.home[l] = Loc::Slot(cg.slot_top);
             cg.slot_top += 8;
+            if share {
+                grp_home.push(cg.home[l]);
+                grp_bits.resize(grp_bits.len() + 2 * words, 0);
+                join(&mut grp_bits, grp_home.len() - 1, l);
+            }
         }
     }
+    give(&mut sc.grp_home, grp_home);
+    give(&mut sc.grp_bits, grp_bits);
+    give(&mut sc.lv_rows, rows);
     // Stack slots (memory objects) above the local homes, each at its alignment.
     let mut top = cg.slot_top as u64;
     for (k, sl) in f.slots.iter().enumerate() {
@@ -2492,39 +2735,6 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
     ptys.clear();
     ptys.extend(f.sig.params.iter().map(|p| p.ty));
     assign_args_into(&f.sig, &ptys, ptys.len(), &mut plocs);
-    let mut read_first = reuse(&mut sc.read_first, nl, false);
-    {
-        // The cheap rule: a local read in the entry block before it is written there, or
-        // read in any other block and never written in the entry block.
-        let mut written = reuse(&mut sc.written, nl, false);
-        for inst in f.block_insts(0) {
-            match inst.kind {
-                InstKind::LocalGet(l) if !written[l.index()] => read_first[l.index()] = true,
-                InstKind::LocalSet(l, _) => written[l.index()] = true,
-                _ => {}
-            }
-        }
-        // Reads in other blocks of locals never written in the entry block.
-        for blk in &f.blocks[1..] {
-            for inst in f.insts_of(blk) {
-                if let InstKind::LocalGet(l) = inst.kind
-                    && !written[l.index()]
-                {
-                    read_first[l.index()] = true;
-                }
-            }
-        }
-        give(&mut sc.written, written);
-    }
-    // Fast mode (M6): when that rule would zero some non-parameter local, the
-    // definite-assignment analysis decides instead (it zeroes a subset).
-    if mode == Mode::Fast && read_first[nparams.min(nl)..].iter().any(|&r| r) {
-        let mut exact = reuse(&mut sc.read_first_da, nl, false);
-        if maybe_read_first(f, nparams, &mut exact, sc) {
-            std::mem::swap(&mut read_first, &mut exact);
-        }
-        give(&mut sc.read_first_da, exact);
-    }
     for (k, pl) in plocs.iter().enumerate() {
         if weight[k] <= 1 {
             continue; // parameter never used
@@ -2578,7 +2788,17 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
 
     // ---- blocks.
     let nb = f.blocks.len() as u32;
-    for (bi, blk) in f.blocks.iter().enumerate() {
+    // Emission order (M6.5): in Fast mode, blocks that end in `unreachable` (a failed
+    // check's report, a call that never returns) go after all the others, so the hot path
+    // falls through its checks instead of branching around their reports. The entry block
+    // stays first.
+    let mut layout = reuse(&mut sc.layout, 0, 0u32);
+    let cold = |b: usize| b != 0 && mode == Mode::Fast && matches!(f.blocks[b].term, Term::Unreachable);
+    layout.extend((0..nb).filter(|&b| !cold(b as usize)));
+    layout.extend((0..nb).filter(|&b| cold(b as usize)));
+    for (pos, &bi) in layout.iter().enumerate() {
+        let bi = bi as usize;
+        let blk = &f.blocks[bi];
         cg.block_pos[bi] = cg.code.len() as u32;
         cg.free_g = cg.pool_g;
         cg.free_f = cg.pool_f;
@@ -2609,7 +2829,8 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
             }
             cg.inst(i, &inst.kind, inst.result);
         }
-        let next = bi as u32 + 1;
+        // The block emitted next (`nb`: none, the epilogue follows).
+        let next = layout.get(pos + 1).copied().unwrap_or(nb);
         match &blk.term {
             Term::Jump(t) => {
                 if t.0 != next {
@@ -2670,6 +2891,7 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
             Term::Unreachable => cg.e(enc::brk(1)),
         }
     }
+    give(&mut sc.layout, layout);
     // The frame limit is checked before reporting body errors: slots beyond it cannot be
     // addressed, so their (refused) encodings would otherwise surface as internal errors.
     // (Slots below the limit are always addressable; saves are added and checked below.)
@@ -2785,9 +3007,6 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
         }
     }
     debug_assert_eq!(epi_pos, base + body_len);
-    if relax {
-        return Err(RELAX.into());
-    }
     let mut relocs = reuse(&mut sc.out_relocs, 0, (0, RelocKind::Branch26, Sym::Func(0)));
     relocs.extend(cg.relocs.iter().map(|&(off, k, s)| (off + 4 * base as u32, k, s)));
     give(&mut sc.pro, pro);
@@ -2823,6 +3042,13 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
     give(&mut sc.weight, weight);
     give(&mut sc.order, order);
     give(&mut sc.read_first, read_first);
+    if relax {
+        // Retried in the far-branch layout, with every buffer handed back (M6.5: the early
+        // return skipped them, M6 audit finding 6).
+        give(&mut sc.words, words);
+        give(&mut sc.out_relocs, relocs);
+        return Err(RELAX.into());
+    }
     check_relocs(&words, &relocs).map_err(|e| format!("{}: {e}", f.name))?;
     Ok(FuncCode { words, relocs, unwind, evictions })
 }

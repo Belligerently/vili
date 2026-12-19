@@ -1,6 +1,6 @@
-# Compatibility of Vili 0.1.0-alpha.1
+# Compatibility of Vili 0.1.0-alpha.2
 
-This document reports what was measured on the release candidate, against one pinned reference: official Odin `dev-2026-12` (commit `709b1cf`), on arm64 macOS. It is a record of results on named code, not a promise about other code. What is missing is listed in [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md).
+This document reports what was measured on the 0.1.0-alpha.1 release candidate, and re-checked for 0.1.0-alpha.2 where noted, against one pinned reference: official Odin `dev-2026-12` (commit `709b1cf`), on arm64 macOS. It is a record of results on named code, not a promise about other code. What is missing is listed in [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md).
 
 **How to read it:**
 - **Same** means the same output (stdout, stderr and exit status), or for test packages the same numbers of passing and failing tests and the same exit status.
@@ -58,6 +58,8 @@ Per-package results: `m5.5/results/stdlib/survey-step6.tsv`; analysis: `m5.5/rep
 
 Run 6 of `m5.5/scripts/realworld.sh`, on the release candidate after the final hardening pass. Projects are pinned and unmodified: ols `d2d09b5`, karl2d `0f9f6a3`, odin-http `5e301be`, markdown-preview `8d17653`. Full results: `m5.5/results/realworld/realworld-run6-final.tsv`; analysis: `m5.5/report/REALWORLD.md`. Against run 4, the previous release candidate: 14 targets changed, all for the better (7 more upstream tests pass, 2 wrong rejections became explicit `[unsupported]` diagnostics, 5 missing diagnostics fixed); none got worse.
 
+**Re-run for 0.1.0-alpha.2** (M6.5 final verification, 2026-12-19): the same 375 targets give byte-identical results (`m6.5/results/verification/realworld.tsv`); no target changed category or diagnostic.
+
 | Project | Targets | same | compiles | checks | tests-same | vili-rejects | vili-accepts | vili-unsupported | vili-option | n/a |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | karl2d | 32 | 0 | 0 | 0 | 0 | 0 | 0 | 31 | 0 | 1 |
@@ -83,7 +85,7 @@ Categories: agreement is `same`, `compiles` (both build; interactive programs ar
 
 | Option | State |
 |---|---|
-| `build`, `run`, `check`, `test`, `version`, `-out:`, `-file`, `-collection:`, `-define:`, `-disable-assert`, `-no-entry-point`, `-extra-linker-flags:` | supported |
-| `-o:*`, `-debug`, `-no-bounds-check`, `-vet*`, `-strict-style`, `-microarch:`, `-thread-count:`, `-use-separate-modules`, `-ignore-unused-defineables` | accepted with no effect (some warn) |
+| `build`, `run`, `check`, `test`, `version`, `-out:`, `-file`, `-collection:`, `-define:`, `-disable-assert`, `-no-entry-point`, `-extra-linker-flags:`, `-no-bounds-check` (since alpha.2) | supported |
+| `-o:*`, `-debug`, `-vet*`, `-strict-style`, `-microarch:`, `-thread-count:`, `-use-separate-modules`, `-ignore-unused-defineables` | accepted with no effect (some warn) |
 | `-target:` other than `darwin_arm64`, `-build-mode:` other than `exe` | refused |
 | `-all-packages`, `-workspace`, `-overlay`, `-path-prefix-map:`, `-integer-division-by-zero:`, `-lifetime-markers`, `-ignore-warnings` and other options | refused as unknown |

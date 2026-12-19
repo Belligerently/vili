@@ -13,7 +13,9 @@ Vili is developed in milestones. Each milestone ends with a written report and r
 | M5 | Standard library compatibility and alpha feature completion | Complete (accepted 2026-12-16) |
 | M5.5 | Stabilization, release preparation and final audit | Complete (accepted 2026-12-16) |
 | v0.1.0-alpha.1 | First public alpha release | Released 2026-12-16 |
-| M6 | Native backend optimization and comparative performance | Implemented, awaiting review (2026-12-19) |
+| M6 | Native backend optimization and comparative performance | Complete (accepted 2026-12-19) |
+| M6.5 | Compile latency and code generation follow-up | Complete (2026-12-19) |
+| v0.1.0-alpha.2 | Second public alpha release | Released 2026-12-19 |
 | M7 | Incremental compilation | Planned |
 | M8 | Expanded language compatibility | Planned |
 | M9 | Optimized release builds | Planned |
@@ -111,9 +113,7 @@ Released on 2026-12-16 under the Apache License 2.0: a native-only build for App
 macOS with the Odin `base` and `core` libraries, built reproducibly by `release/build.sh` from
 the tagged commit. Release notes: [docs/release/RELEASE-NOTES.md](docs/release/RELEASE-NOTES.md).
 
-## Planned
-
-### M6 — Native backend optimization and comparative performance (implemented, awaiting review)
+### M6 — Native backend optimization and comparative performance
 Scope as briefed on 2026-12-17: machine-code quality of the native backend, robustness, and
 a comparison against official Odin, Cranelift and Apple Clang. Done:
 - a block-local OIR cleanup before native code generation (aggregate copy elimination,
@@ -129,8 +129,24 @@ programs 44–51%), beat official `-o:none` on 11 of 12 workloads, and their `__
 [m6/report/M6-report.md](m6/report/M6-report.md), audit
 [m6/report/M6-AUDIT.md](m6/report/M6-AUDIT.md).
 
-Not part of this M6, and still open: DWARF debug information, atomics, stack-slot reuse,
-specialised map lowering (R-39) and coalescing of register moves.
+M6 also made compiling slower: its code generation phase took 53–78% more instructions,
+and on one program twice the time (the report's "about 40%" understated it; see the
+correction at the top of the report). M6.5 recovered it.
+
+### M6.5 — Compile latency and code generation follow-up
+Recovered M6's compile-time overhead while keeping its runtime gains: cheaper liveness and
+definite-assignment analyses, frontend allocation and lexing improvements; home sharing
+between locals that are never live together (registers and stack slots), cold-block
+layout; `#no_bounds_check` and `-no-bounds-check`; the minor M6 audit findings. Report:
+[m6.5/report/M6.5-report.md](m6.5/report/M6.5-report.md).
+
+Still open after M6.5: DWARF debug information, atomics, reuse of memory slots
+(aggregates), specialised map lowering (R-39), live-range splitting.
+
+### v0.1.0-alpha.2 — Second public alpha release
+M6 and M6.5, released on 2026-12-19. Changes: [CHANGELOG.md](CHANGELOG.md).
+
+## Planned
 
 ### M7 — Incremental compilation
 - A per-package object cache, proven identical to clean builds.

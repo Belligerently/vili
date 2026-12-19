@@ -18,6 +18,7 @@
 use super::layout::Layout;
 use super::{Core, IntTy, NUM_PREDECLARED, TypeId};
 use crate::intern::{FxHashMap, Interner, Sym};
+use std::rc::Rc;
 
 /// Calling convention of a procedure type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -47,7 +48,7 @@ impl Field {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct StructType {
-    pub fields: Box<[Field]>,
+    pub fields: Rc<[Field]>,
     pub packed: bool,
     pub raw_union: bool,
     /// `#all_or_none` (M5): a literal sets every field or none.
@@ -61,7 +62,7 @@ pub struct StructType {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct UnionType {
-    pub variants: Box<[TypeId]>,
+    pub variants: Rc<[TypeId]>,
     pub no_nil: bool,
     pub shared_nil: bool,
     /// `#align(N)`: 0 when absent.
@@ -71,13 +72,13 @@ pub struct UnionType {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EnumType {
     pub base: TypeId,
-    pub fields: Box<[(Sym, i128)]>,
+    pub fields: Rc<[(Sym, i128)]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProcSig {
-    pub params: Box<[TypeId]>,
-    pub results: Box<[TypeId]>,
+    pub params: Rc<[TypeId]>,
+    pub results: Rc<[TypeId]>,
     pub cc: CallConv,
     /// `#c_vararg`.
     pub variadic: bool,
@@ -87,7 +88,7 @@ pub struct ProcSig {
     /// differ only in names are different types with different typeids, as upstream
     /// (`type_to_canonical_string` writes the names). Type identity ignores them: see
     /// `TypeTable::erased`.
-    pub names: Option<Box<super::canon::ProcNames>>,
+    pub names: Option<Rc<super::canon::ProcNames>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -96,7 +97,7 @@ pub enum TypeKind {
     Predeclared,
     /// A declared type with its own identity. `base` is `None` while it is being resolved.
     Named {
-        name: Box<str>,
+        name: Rc<str>,
         base: Option<TypeId>,
         distinct: bool,
     },
@@ -167,7 +168,7 @@ pub struct TypeTable {
     pub names: Interner,
     /// Memoized layouts and struct field offsets (`layout.rs`).
     pub(super) layouts: Vec<Option<Layout>>,
-    pub(super) offsets: FxHashMap<TypeId, Box<[u64]>>,
+    pub(super) offsets: FxHashMap<TypeId, std::rc::Rc<[u64]>>,
     pub(super) in_progress: Vec<TypeId>,
     /// Canonical entity names of named types (`pkg::Name`; `canon.rs`).
     pub canon: FxHashMap<TypeId, Box<str>>,
