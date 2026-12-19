@@ -1,0 +1,423 @@
+{
+ "env": {
+  "vili": "<repo>/work/m6-base-bin/vili",
+  "vili_version": "vili 0.1.0-alpha.1 (unknown revision; arm64 macOS; backends: cranelift, native, native-baseline; Odin language and libraries: dev-2026-12)",
+  "official": "<repo>/third_party/odin-release/odin-macos-arm64-nightly+2026-12-01/odin version dev-2026-12-nightly:709b1cf",
+  "clang": "Apple clang version 21.0.0 (clang-2100.5.3.3)",
+  "clang_flags": [
+   "-arch",
+   "arm64",
+   "-g0",
+   "-fno-lto",
+   "-ffp-contract=off"
+  ],
+  "machine": "arm64",
+  "macos": "27.2.1",
+  "power": "Now drawing from 'Battery Power'",
+  "low_power_mode": false,
+  "time": "2026-12-17 12:45:23"
+ },
+ "metric": "compiler instructions retired and peak RSS (median of 5); excluding link: Vili --timings phases, clang -c",
+ "workloads": {
+  "aggregates": {
+   "vili native": {
+    "instructions": 103388209,
+    "peak_rss": 42205184
+   },
+   "vili native-baseline": {
+    "instructions": 106317992,
+    "peak_rss": 42270720
+   },
+   "vili cranelift": {
+    "instructions": 183755204,
+    "peak_rss": 42090496
+   },
+   "official -o:none": {
+    "instructions": 916271126,
+    "peak_rss": 160038912
+   },
+   "official -o:minimal": {
+    "instructions": 864979916,
+    "peak_rss": 160841728
+   },
+   "clang -O0": {
+    "instructions": 75528026,
+    "peak_rss": 41828352,
+    "no_link_instructions": 72557115
+   },
+   "clang -O1": {
+    "instructions": 75650164,
+    "peak_rss": 46563328,
+    "no_link_instructions": 72901370
+   },
+   "clang -O2": {
+    "instructions": 75642112,
+    "peak_rss": 48119808,
+    "no_link_instructions": 72715759
+   }
+  },
+  "calls": {
+   "vili native": {
+    "instructions": 102491475,
+    "peak_rss": 42123264
+   },
+   "vili native-baseline": {
+    "instructions": 105406903,
+    "peak_rss": 42156032
+   },
+   "vili cranelift": {
+    "instructions": 180228081,
+    "peak_rss": 42041344
+   },
+   "official -o:none": {
+    "instructions": 889621750,
+    "peak_rss": 159678464
+   },
+   "official -o:minimal": {
+    "instructions": 855286630,
+    "peak_rss": 160694272
+   },
+   "clang -O0": {
+    "instructions": 75534479,
+    "peak_rss": 41844736,
+    "no_link_instructions": 72633981
+   },
+   "clang -O1": {
+    "instructions": 75442079,
+    "peak_rss": 45236224,
+    "no_link_instructions": 72704401
+   },
+   "clang -O2": {
+    "instructions": 75607382,
+    "peak_rss": 46252032,
+    "no_link_instructions": 72698506
+   }
+  },
+  "float_arith": {
+   "vili native": {
+    "instructions": 102742248,
+    "peak_rss": 42156032
+   },
+   "vili native-baseline": {
+    "instructions": 105354600,
+    "peak_rss": 42270720
+   },
+   "vili cranelift": {
+    "instructions": 179523962,
+    "peak_rss": 42172416
+   },
+   "official -o:none": {
+    "instructions": 891238708,
+    "peak_rss": 159612928
+   },
+   "official -o:minimal": {
+    "instructions": 854298779,
+    "peak_rss": 160825344
+   },
+   "clang -O0": {
+    "instructions": 75553976,
+    "peak_rss": 42041344,
+    "no_link_instructions": 72613745
+   },
+   "clang -O1": {
+    "instructions": 75518803,
+    "peak_rss": 44498944,
+    "no_link_instructions": 72670290
+   },
+   "clang -O2": {
+    "instructions": 75566294,
+    "peak_rss": 46481408,
+    "no_link_instructions": 72638236
+   }
+  },
+  "int_arith": {
+   "vili native": {
+    "instructions": 101962894,
+    "peak_rss": 42041344
+   },
+   "vili native-baseline": {
+    "instructions": 104924195,
+    "peak_rss": 42024960
+   },
+   "vili cranelift": {
+    "instructions": 178822067,
+    "peak_rss": 41992192
+   },
+   "official -o:none": {
+    "instructions": 888317715,
+    "peak_rss": 159547392
+   },
+   "official -o:minimal": {
+    "instructions": 853683773,
+    "peak_rss": 160808960
+   },
+   "clang -O0": {
+    "instructions": 75558419,
+    "peak_rss": 41828352,
+    "no_link_instructions": 72598722
+   },
+   "clang -O1": {
+    "instructions": 75502986,
+    "peak_rss": 44285952,
+    "no_link_instructions": 72629928
+   },
+   "clang -O2": {
+    "instructions": 75555705,
+    "peak_rss": 45268992,
+    "no_link_instructions": 72623444
+   }
+  },
+  "loops": {
+   "vili native": {
+    "instructions": 102107745,
+    "peak_rss": 41959424
+   },
+   "vili native-baseline": {
+    "instructions": 104836786,
+    "peak_rss": 42270720
+   },
+   "vili cranelift": {
+    "instructions": 179075014,
+    "peak_rss": 42024960
+   },
+   "official -o:none": {
+    "instructions": 888793933,
+    "peak_rss": 159760384
+   },
+   "official -o:minimal": {
+    "instructions": 854163963,
+    "peak_rss": 160628736
+   },
+   "clang -O0": {
+    "instructions": 75491267,
+    "peak_rss": 41811968,
+    "no_link_instructions": 72593342
+   },
+   "clang -O1": {
+    "instructions": 75508942,
+    "peak_rss": 44957696,
+    "no_link_instructions": 72753610
+   },
+   "clang -O2": {
+    "instructions": 75540564,
+    "peak_rss": 45924352,
+    "no_link_instructions": 72573622
+   }
+  },
+  "matmul": {
+   "vili native": {
+    "instructions": 104505473,
+    "peak_rss": 44302336
+   },
+   "vili native-baseline": {
+    "instructions": 107568605,
+    "peak_rss": 44564480
+   },
+   "vili cranelift": {
+    "instructions": 186241127,
+    "peak_rss": 44236800
+   },
+   "official -o:none": {
+    "instructions": 921753391,
+    "peak_rss": 159825920
+   },
+   "official -o:minimal": {
+    "instructions": 889296190,
+    "peak_rss": 160956416
+   },
+   "clang -O0": {
+    "instructions": 75508334,
+    "peak_rss": 41697280,
+    "no_link_instructions": 72582760
+   },
+   "clang -O1": {
+    "instructions": 75672208,
+    "peak_rss": 45809664,
+    "no_link_instructions": 72575685
+   },
+   "clang -O2": {
+    "instructions": 75550636,
+    "peak_rss": 48005120,
+    "no_link_instructions": 72621950
+   }
+  },
+  "pointers": {
+   "vili native": {
+    "instructions": 113087559,
+    "peak_rss": 55721984
+   },
+   "vili native-baseline": {
+    "instructions": 115967076,
+    "peak_rss": 55951360
+   },
+   "vili cranelift": {
+    "instructions": 193573417,
+    "peak_rss": 55820288
+   },
+   "official -o:none": {
+    "instructions": 984918383,
+    "peak_rss": 159744000
+   },
+   "official -o:minimal": {
+    "instructions": 946767684,
+    "peak_rss": 160972800
+   },
+   "clang -O0": {
+    "instructions": 75510977,
+    "peak_rss": 41861120,
+    "no_link_instructions": 72501685
+   },
+   "clang -O1": {
+    "instructions": 75530570,
+    "peak_rss": 45547520,
+    "no_link_instructions": 72605575
+   },
+   "clang -O2": {
+    "instructions": 75619177,
+    "peak_rss": 47415296,
+    "no_link_instructions": 72653674
+   }
+  },
+  "sort": {
+   "vili native": {
+    "instructions": 121372039,
+    "peak_rss": 65634304
+   },
+   "vili native-baseline": {
+    "instructions": 124488403,
+    "peak_rss": 65732608
+   },
+   "vili cranelift": {
+    "instructions": 204488904,
+    "peak_rss": 65306624
+   },
+   "official -o:none": {
+    "instructions": 1046771248,
+    "peak_rss": 159760384
+   },
+   "official -o:minimal": {
+    "instructions": 1005667491,
+    "peak_rss": 160792576
+   },
+   "clang -O0": {
+    "instructions": 75602671,
+    "peak_rss": 41893888,
+    "no_link_instructions": 72589506
+   },
+   "clang -O1": {
+    "instructions": 75822390,
+    "peak_rss": 45694976,
+    "no_link_instructions": 72568048
+   },
+   "clang -O2": {
+    "instructions": 75536106,
+    "peak_rss": 47316992,
+    "no_link_instructions": 72631344
+   }
+  },
+  "structs_arrays": {
+   "vili native": {
+    "instructions": 102998762,
+    "peak_rss": 42516480
+   },
+   "vili native-baseline": {
+    "instructions": 105944065,
+    "peak_rss": 42287104
+   },
+   "vili cranelift": {
+    "instructions": 182233619,
+    "peak_rss": 42287104
+   },
+   "official -o:none": {
+    "instructions": 894052807,
+    "peak_rss": 159694848
+   },
+   "official -o:minimal": {
+    "instructions": 858502807,
+    "peak_rss": 160743424
+   },
+   "clang -O0": {
+    "instructions": 75505221,
+    "peak_rss": 41992192,
+    "no_link_instructions": 72591134
+   },
+   "clang -O1": {
+    "instructions": 75526825,
+    "peak_rss": 45907968,
+    "no_link_instructions": 72644348
+   },
+   "clang -O2": {
+    "instructions": 75523765,
+    "peak_rss": 48824320,
+    "no_link_instructions": 72745287
+   }
+  },
+  "RS1": {
+   "vili native": {
+    "instructions": 754395333,
+    "peak_rss": 44482560
+   },
+   "vili native-baseline": {
+    "instructions": 794835804,
+    "peak_rss": 46170112
+   },
+   "vili cranelift": {
+    "instructions": 1759747150,
+    "peak_rss": 52641792
+   },
+   "official -o:none": {
+    "instructions": 5825890967,
+    "peak_rss": 323207168
+   },
+   "official -o:minimal": {
+    "instructions": 4991917272,
+    "peak_rss": 321585152
+   }
+  },
+  "RS2": {
+   "vili native": {
+    "instructions": 672190201,
+    "peak_rss": 43417600
+   },
+   "vili native-baseline": {
+    "instructions": 701615799,
+    "peak_rss": 44646400
+   },
+   "vili cranelift": {
+    "instructions": 1380631839,
+    "peak_rss": 48119808
+   },
+   "official -o:none": {
+    "instructions": 5271922966,
+    "peak_rss": 308576256
+   },
+   "official -o:minimal": {
+    "instructions": 4466202841,
+    "peak_rss": 307052544
+   }
+  },
+  "RS3": {
+   "vili native": {
+    "instructions": 676353074,
+    "peak_rss": 43532288
+   },
+   "vili native-baseline": {
+    "instructions": 705349591,
+    "peak_rss": 44630016
+   },
+   "vili cranelift": {
+    "instructions": 1420725137,
+    "peak_rss": 48480256
+   },
+   "official -o:none": {
+    "instructions": 5355878973,
+    "peak_rss": 312721408
+   },
+   "official -o:minimal": {
+    "instructions": 4547910974,
+    "peak_rss": 311017472
+   }
+  }
+ },
+ "note": "Measured with the M6 baseline compiler (work/m6-base-bin/vili, commit 477d10e) for its Vili rows. The clang rows in this file used the first version of the script, which timed the clang driver only (cc1 ran as a child process that /usr/bin/time does not count); they are not valid and are not used. Valid clang compile measurements are in ../after/."
+}

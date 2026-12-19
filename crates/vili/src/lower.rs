@@ -2519,19 +2519,26 @@ impl<'a> Lower<'a> {
         V::M(rp)
     }
 
-    /// Call the runtime check `base` (`_with_context` when this procedure has a context,
-    /// else `_contextless`, as upstream) with the position and the `int` operands.
     /// Runs `fail` (a runtime check that reports and traps) only when `ok` (an `I8` boolean)
-    /// is false; lowering continues after it either way.
+    /// is false: `if !ok { fail }`, where `fail` calls a runtime check procedure only when its own
+    /// test fails, so that call never returns: the failure block ends in `unreachable`
+    /// (M6; the native backend treats such a call as cold). This holds because Vili keeps
+    /// `ODIN_NO_BOUNDS_CHECK` false, so the `@(disabled=ODIN_NO_BOUNDS_CHECK)` procedures
+    /// are always enabled, and each reports and traps (or calls the context's
+    /// `assertion_failure_proc`, which is `-> !`).
     fn unless(&mut self, ok: ValueId, fail: impl FnOnce(&mut Self)) {
         let (fail_b, cont) = (self.b.new_block(), self.b.new_block());
         self.b.terminate(Term::Br { cond: ok, then_: cont, else_: fail_b });
         self.b.switch_to(fail_b);
         fail(self);
-        self.jump(cont);
+        if self.b.is_open() {
+            self.b.terminate(Term::Unreachable);
+        }
         self.b.switch_to(cont);
     }
 
+    /// Call the runtime check `base` (`_with_context` when this procedure has a context,
+    /// else `_contextless`, as upstream) with the position and the `int` operands.
     fn runtime_check(&mut self, base: &str, loc: &(std::rc::Rc<str>, i32, i32), ints: &[ValueId]) {
         let name = if self.ctx.is_some() { format!("{base}_with_context") } else { format!("{base}_contextless") };
         let pid = *self.ck.runtime_procs.get(name.as_str()).expect("runtime check procedure");

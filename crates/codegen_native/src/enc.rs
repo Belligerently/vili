@@ -358,6 +358,11 @@ pub fn op2(op: Op2, sz: Sz, rd: X, rn: X, rm: X) -> R {
     Ok(0x1ac0_0000 | sf(sz) | zr(rm)? << 16 | opc << 10 | zr(rn)? << 5 | zr(rd)?)
 }
 
+/// `umulh xd, xn, xm`: the high 64 bits of the unsigned 128-bit product (M6).
+pub fn umulh(rd: X, rn: X, rm: X) -> R {
+    Ok(0x9bc0_7c00 | zr(rm)? << 16 | zr(rn)? << 5 | zr(rd)?)
+}
+
 /// `madd rd, rn, rm, ra` = ra + rn*rm; `msub` = ra - rn*rm.
 pub fn madd(sz: Sz, rd: X, rn: X, rm: X, ra: X) -> R {
     Ok(0x1b00_0000 | sf(sz) | zr(rm)? << 16 | zr(ra)? << 10 | zr(rn)? << 5 | zr(rd)?)

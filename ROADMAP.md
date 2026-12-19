@@ -13,7 +13,7 @@ Vili is developed in milestones. Each milestone ends with a written report and r
 | M5 | Standard library compatibility and alpha feature completion | Complete (accepted 2026-12-16) |
 | M5.5 | Stabilization, release preparation and final audit | Complete (accepted 2026-12-16) |
 | v0.1.0-alpha.1 | First public alpha release | Released 2026-12-16 |
-| M6 | Native backend improvements and feature parity | Planned |
+| M6 | Native backend optimization and comparative performance | Implemented, awaiting review (2026-12-19) |
 | M7 | Incremental compilation | Planned |
 | M8 | Expanded language compatibility | Planned |
 | M9 | Optimized release builds | Planned |
@@ -113,13 +113,24 @@ the tagged commit. Release notes: [docs/release/RELEASE-NOTES.md](docs/release/R
 
 ## Planned
 
-### M6 — Native backend improvements and feature parity
-The native backend reaches Cranelift's coverage of the corpus and adds:
-- DWARF debug information;
-- atomics;
-- aggregate-code quality (copy elimination, stack-slot reuse, fewer spills).
+### M6 — Native backend optimization and comparative performance (implemented, awaiting review)
+Scope as briefed on 2026-12-17: machine-code quality of the native backend, robustness, and
+a comparison against official Odin, Cranelift and Apple Clang. Done:
+- a block-local OIR cleanup before native code generation (aggregate copy elimination,
+  forwarding, folding, dead code);
+- definite-assignment zero-initialisation, unused-slot elimination, cold failure calls,
+  caller-saved homes for locals not live across calls, a single-instruction `u128` high
+  multiply;
+- branch relaxation, stack probing and large stack-argument areas.
 
-If its gains hold, it becomes the default debug backend and the Cranelift backend is retired or made optional.
+Generated programs run up to 60% faster than at v0.1.0-alpha.1 (the standard-library
+programs 44–51%), beat official `-o:none` on 11 of 12 workloads, and their `__text` is
+28–29% smaller (wall clock measured on battery, with approval). Report:
+[m6/report/M6-report.md](m6/report/M6-report.md), audit
+[m6/report/M6-AUDIT.md](m6/report/M6-AUDIT.md).
+
+Not part of this M6, and still open: DWARF debug information, atomics, stack-slot reuse,
+specialised map lowering (R-39) and coalescing of register moves.
 
 ### M7 — Incremental compilation
 - A per-package object cache, proven identical to clean builds.

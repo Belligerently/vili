@@ -227,6 +227,15 @@ fn is_call(k: &InstKind) -> bool {
     matches!(k, InstKind::Call { .. } | InstKind::CallExtern { .. } | InstKind::CallIndirect { .. })
 }
 
+/// Whether a home is a caller-saved register (clobbered by calls).
+fn caller_saved(h: Loc) -> bool {
+    match h {
+        Loc::G(r) => G_CALLER & (1 << r) != 0,
+        Loc::F(r) => F_CALLER & (1 << r) != 0,
+        _ => false,
+    }
+}
+
 /// The address of a thread-local static: a call of the variable's thunk.
 fn is_tls_addr(m: &Module, k: &InstKind) -> bool {
     matches!(k, InstKind::StaticAddr(st) if m.statics[st.index()].thread_local)
@@ -291,12 +300,17 @@ struct Cg<'a> {
     fixups: Vec<(usize, Label, BrKind)>,
     block_pos: Vec<u32>,
     trap_used: bool,
+    /// Far-branch layout (M6 branch relaxation): each conditional branch to a label is
+    /// emitted as the inverted condition over an unconditional `b` (±128 MiB).
+    far: bool,
 
     // frame
     outgoing: u32,
     home: Vec<Loc>,
     /// sp offset of each stack slot (memory object) of the function.
     slot_off: Vec<u32>,
+    /// Whether the function takes the address of each slot.
+    slot_used: Vec<bool>,
     slot_top: u32,
     slot_max: u32,
     free_slots: Vec<u32>,
@@ -353,12 +367,16 @@ struct Cg<'a> {
 /// memory for the rest of the module.
 #[derive(Default)]
 pub struct Scratch {
+    /// Use the far-branch layout for every function (a testing hook: the
+    /// `VILI_NATIVE_FAR_BRANCHES` environment variable sets it).
+    pub force_far: bool,
     code: Vec<u32>,
     relocs: Vec<(u32, RelocKind, Sym)>,
     fixups: Vec<(usize, Label, BrKind)>,
     block_pos: Vec<u32>,
     home: Vec<Loc>,
     slot_off: Vec<u32>,
+    slot_used: Vec<bool>,
     free_slots: Vec<u32>,
     loc: Vec<Loc>,
     owned: Vec<bool>,
@@ -382,7 +400,14 @@ pub struct Scratch {
     weight: Vec<u64>,
     order: Vec<usize>,
     read_first: Vec<bool>,
+    read_first_da: Vec<bool>,
     written: Vec<bool>,
+    da: oir::opt::DaScratch,
+    da_gen: Vec<u64>,
+    da_out: Vec<u64>,
+    da_cur: Vec<u64>,
+    lv_kill: Vec<u64>,
+    crossing: Vec<bool>,
     words: Vec<u32>,
     out_relocs: Vec<(u32, RelocKind, Sym)>,
     pro: Vec<u32>,
@@ -448,6 +473,17 @@ impl<'a> Cg<'a> {
         if let Label::Trap = label {
             self.trap_used = true;
         }
+        let kind = match (self.far, kind) {
+            (true, BrKind::Cond(c)) => {
+                self.e(enc::b_cond(c.invert(), 8));
+                BrKind::B
+            }
+            (true, BrKind::Cbz(sz, r)) => {
+                self.e(enc::cbnz(sz, r, 8));
+                BrKind::B
+            }
+            (_, k) => k,
+        };
         self.fixups.push((self.code.len(), label, kind));
         self.code.push(0);
     }
@@ -663,6 +699,18 @@ impl<'a> Cg<'a> {
             self.e(enc::sxt(Sz::W, s, src, bits));
         } else {
             self.e(enc::uxt(s, src, bits));
+        }
+        s
+    }
+    /// Zero-extend the low `bits` (≤ 32) of `src` to 64 bits in `s`.
+    fn zext64(&mut self, src: X, bits: u32, s: X) -> X {
+        if src == X::Zr {
+            return src;
+        }
+        if bits < 32 {
+            self.e(enc::uxt(s, src, bits));
+        } else {
+            self.e(enc::mov_reg(Sz::W, s, src));
         }
         s
     }
@@ -998,6 +1046,8 @@ impl<'a> Cg<'a> {
                     let before = |t: (u32, u32)| t.0 != gen_ || t.1 < d;
                     if self.uses[w.index()] == 1
                         && !matches!(def_kind, InstKind::Iconst { .. } | InstKind::Fconst { .. })
+                        // A caller-saved home (M6) does not survive a call before the set.
+                        && !(self.crosses[w.index()] && caller_saved(self.home[l.index()]))
                         && before(self.tag_a[l.index()])
                         && before(self.tag_b[l.index()])
                     {
@@ -1017,7 +1067,8 @@ impl<'a> Cg<'a> {
                     let v = inst.result.expect("verified");
                     let t = self.tag_a[l.index()];
                     let next_set = if t.0 == gen_ | 0x8000_0000 { t.1 } else { u32::MAX };
-                    self.alias_ok[v.index()] = next_set >= self.last_use[v.index()];
+                    // A value that lives past a call cannot stay in a caller-saved home (M6).
+                    self.alias_ok[v.index()] = next_set >= self.last_use[v.index()] && !(self.crosses[v.index()] && caller_saved(self.home[l.index()]));
                 }
                 _ => {}
             }
@@ -1206,6 +1257,23 @@ impl<'a> Cg<'a> {
                 };
                 self.e(w);
             }
+            BinOp::UMulHi => {
+                let ra = self.use_g(a, S0);
+                let rb = self.use_g(b, S1);
+                if bits == 64 {
+                    self.release_dying(i, &[a, b]);
+                    let rd = self.dst_g(i, r);
+                    self.e(enc::umulh(rd, ra, rb));
+                } else {
+                    // Zero-extended operands, a 64-bit product, its upper `bits` bits.
+                    let za = self.zext64(ra, bits, S0);
+                    let zb = self.zext64(rb, bits, S1);
+                    self.release_dying(i, &[a, b]);
+                    let rd = self.dst_g(i, r);
+                    self.e(enc::mul(Sz::X, S2, za, zb));
+                    self.e(enc::bfm(Bfm::Ubfm, Sz::X, rd, S2, bits, 63));
+                }
+            }
             BinOp::SDiv | BinOp::UDiv | BinOp::SRem | BinOp::URem => {
                 let signed = matches!(op, BinOp::SDiv | BinOp::SRem);
                 let ra = self.use_g(a, S0);
@@ -1363,10 +1431,12 @@ impl<'a> Cg<'a> {
                 ArgLoc::Stack(off) => {
                     if t.is_float() {
                         let s = self.use_f(a, F0);
-                        self.e(enc::ls_uimm(Ls::Str(mem_of(t)), Rt::V(s), X::Sp, off as i64));
+                        // `mem`: any offset (M6: areas beyond the scaled 12-bit range); AT is
+                        // free here, the indirect result address goes to x8 after this loop.
+                        self.mem(Ls::Str(mem_of(t)), Rt::V(s), X::Sp, off as i64);
                     } else {
                         let s = self.use_g(a, S0);
-                        self.e(enc::ls_uimm(Ls::Str(mem_of(t)), Rt::X(s), X::Sp, off as i64));
+                        self.mem(Ls::Str(mem_of(t)), Rt::X(s), X::Sp, off as i64);
                     }
                 }
                 ArgLoc::VarStack(off) => {
@@ -1378,7 +1448,7 @@ impl<'a> Cg<'a> {
                         } else {
                             s
                         };
-                        self.e(enc::ls_uimm(Ls::Str(Mem::D), Rt::V(s), X::Sp, off as i64));
+                        self.mem(Ls::Str(Mem::D), Rt::V(s), X::Sp, off as i64);
                     } else {
                         let s = self.use_g(a, S0);
                         let s = if t.bits() < 64 && s != X::Zr {
@@ -1387,7 +1457,7 @@ impl<'a> Cg<'a> {
                         } else {
                             s
                         };
-                        self.e(enc::ls_uimm(Ls::Str(Mem::X), Rt::X(s), X::Sp, off as i64));
+                        self.mem(Ls::Str(Mem::X), Rt::X(s), X::Sp, off as i64);
                     }
                 }
             }
@@ -2072,14 +2142,132 @@ impl<'a> Cg<'a> {
 fn reads_call_results(m: &Module, k: &InstKind) -> bool {
     match k {
         InstKind::Call { func, .. } => !m.funcs[func.index()].sig.rets.is_empty(),
+        // M6: a C call with two results (a 128-bit integer in x0/x1). Before M6 its results
+        // always went through a stack slot; store-to-load forwarding exposed the omission.
+        InstKind::CallExtern { ext, .. } => !m.externs[ext.index()].sig.rets.is_empty(),
         InstKind::CallIndirect { sig, .. } => !m.sigs[sig.index()].rets.is_empty(),
         InstKind::CallResult { .. } => true,
         _ => false,
     }
 }
 
-/// Compile one function.
+/// Bound on the bit matrices of the local dataflow analyses (blocks × locals); larger
+/// functions keep the cheaper conservative rules.
+const DA_LIMIT_BITS: usize = oir::opt::DA_LIMIT_BITS;
+
+/// Definite assignment (M6), shared with the OIR cleanup: see
+/// [`oir::opt::read_before_write`].
+fn maybe_read_first(f: &Func, nparams: usize, read_first: &mut [bool], sc: &mut Scratch) -> bool {
+    oir::opt::read_before_write(f, nparams, read_first, &mut sc.da)
+}
+
+/// Frames larger than this many bytes are probed page by page in the prologue.
+const PROBE_MIN: u32 = 4096;
+
+/// Error text of a single-pass layout whose conditional branch is out of range; the
+/// function is then compiled again with the far-branch layout.
+const RELAX: &str = "\0relax";
+
+/// Which locals are live across a call (M6). Backward liveness of locals over the CFG
+/// (bit sets per block), then a backward walk through each block with a call point: the
+/// locals live just after a call are marked. Call points are the instructions after which
+/// caller-saved registers are clobbered: calls and thread-local address computations.
+/// Returns false (marking nothing) above [`DA_LIMIT_BITS`].
+fn locals_crossing_calls(m: &Module, f: &Func, crossing: &mut [bool], sc: &mut Scratch) -> bool {
+    let nb = f.blocks.len();
+    let nl = f.locals.len();
+    let words = nl.div_ceil(64);
+    if nb * words * 64 > DA_LIMIT_BITS {
+        return false;
+    }
+    let is_call = |k: &InstKind| matches!(k, InstKind::Call { .. } | InstKind::CallExtern { .. } | InstKind::CallIndirect { .. }) || is_tls_addr(m, k);
+    let bit = |set: &mut [u64], l: usize| set[l / 64] |= 1 << (l % 64);
+    let clear = |set: &mut [u64], l: usize| set[l / 64] &= !(1 << (l % 64));
+    // gen: read before written in the block; kill: written in the block.
+    let mut gen_ = reuse(&mut sc.da_gen, nb * words, 0u64);
+    let mut kill = reuse(&mut sc.lv_kill, nb * words, 0u64);
+    for (b, blk) in f.blocks.iter().enumerate() {
+        let (g, k) = (&mut gen_[b * words..(b + 1) * words], &mut kill[b * words..(b + 1) * words]);
+        for inst in f.insts_of(blk) {
+            match inst.kind {
+                InstKind::LocalGet(l) if k[l.index() / 64] & (1 << (l.index() % 64)) == 0 => bit(g, l.index()),
+                InstKind::LocalSet(l, _) => bit(k, l.index()),
+                _ => {}
+            }
+        }
+    }
+    let mut live_in = reuse(&mut sc.da_out, nb * words, 0u64);
+    let mut out = reuse(&mut sc.da_cur, words, 0u64);
+    let succs = |t: &Term| -> [Option<usize>; 2] {
+        match *t {
+            Term::Jump(a) => [Some(a.index()), None],
+            Term::Br { then_, else_, .. } => [Some(then_.index()), Some(else_.index())],
+            _ => [None, None],
+        }
+    };
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for b in (0..nb).rev() {
+            out.iter_mut().for_each(|w| *w = 0);
+            for s in succs(&f.blocks[b].term).into_iter().flatten() {
+                for w in 0..words {
+                    out[w] |= live_in[s * words + w];
+                }
+            }
+            for w in 0..words {
+                let v = gen_[b * words + w] | (out[w] & !kill[b * words + w]);
+                if v != live_in[b * words + w] {
+                    live_in[b * words + w] = v;
+                    changed = true;
+                }
+            }
+        }
+    }
+    for blk in &f.blocks {
+        let insts = f.insts_of(blk);
+        if !insts.iter().any(|i| is_call(&i.kind)) {
+            continue;
+        }
+        out.iter_mut().for_each(|w| *w = 0);
+        for s in succs(&blk.term).into_iter().flatten() {
+            for w in 0..words {
+                out[w] |= live_in[s * words + w];
+            }
+        }
+        for inst in insts.iter().rev() {
+            match inst.kind {
+                InstKind::LocalSet(l, _) => clear(&mut out, l.index()),
+                InstKind::LocalGet(l) => bit(&mut out, l.index()),
+                ref k if is_call(k) => {
+                    for (l, c) in crossing.iter_mut().enumerate() {
+                        if out[l / 64] & (1 << (l % 64)) != 0 {
+                            *c = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    give(&mut sc.da_gen, gen_);
+    give(&mut sc.lv_kill, kill);
+    give(&mut sc.da_out, live_in);
+    give(&mut sc.da_cur, out);
+    true
+}
+
+/// Compile one function. Conditional branches (`b.cond`, `cbz`) reach ±1 MiB; when one
+/// does not, the function is compiled again in the far-branch layout (branch
+/// relaxation, M6). `force_far` selects that layout from the start (tests).
 pub fn compile(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch) -> Result<FuncCode, String> {
+    match compile_layout(m, f, mode, sc, sc.force_far) {
+        Err(e) if e == RELAX => compile_layout(m, f, mode, sc, true),
+        r => r,
+    }
+}
+
+fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool) -> Result<FuncCode, String> {
     let nv = f.value_types.len();
     let nl = f.locals.len();
     let nparams = f.sig.params.len();
@@ -2092,10 +2280,12 @@ pub fn compile(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch) -> Result<Fun
         relocs: reuse(&mut sc.relocs, 0, (0, RelocKind::Branch26, Sym::Func(0))),
         fixups: reuse(&mut sc.fixups, 0, (0, Label::Trap, BrKind::B)),
         block_pos: reuse(&mut sc.block_pos, f.blocks.len(), 0),
+        far,
         trap_used: false,
         outgoing: 0,
         home: reuse(&mut sc.home, nl, Loc::Unset),
         slot_off: reuse(&mut sc.slot_off, 0, 0),
+        slot_used: reuse(&mut sc.slot_used, f.slots.len(), false),
         slot_top: 0,
         slot_max: 0,
         free_slots: reuse(&mut sc.free_slots, 0, 0),
@@ -2133,6 +2323,11 @@ pub fn compile(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch) -> Result<Fun
     };
 
     // ---- function-wide pre-pass: calls, outgoing area, local weights.
+    // `has_calls` counts only calls that may return (M6). In a block that ends in
+    // `unreachable` (a failed bounds check's runtime report, a call to a `-> !` procedure),
+    // the last call is the one that never comes back, if no local is read after it; it
+    // is cold. Earlier calls in that block do return and count. A function whose only
+    // calls are cold keeps the leaf register assignment.
     let mut has_calls = false;
     let mut outgoing = 0u32;
     let mut depth = reuse(&mut sc.depth, f.blocks.len(), 0u32);
@@ -2150,7 +2345,18 @@ pub fn compile(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch) -> Result<Fun
                 }
             }
         }
-        for inst in f.insts_of(blk) {
+        let insts = f.insts_of(blk);
+        let cold = if matches!(blk.term, Term::Unreachable) {
+            let is_call = |k: &InstKind| matches!(k, InstKind::Call { .. } | InstKind::CallExtern { .. } | InstKind::CallIndirect { .. });
+            let last = insts.iter().rposition(|i| is_call(&i.kind));
+            last.filter(|&c| !insts[c..].iter().any(|i| matches!(i.kind, InstKind::LocalGet(_))))
+        } else {
+            None
+        };
+        for (ii, inst) in insts.iter().enumerate() {
+            if let InstKind::SlotAddr(sl) = inst.kind {
+                cg.slot_used[sl.index()] = true;
+            }
             if is_tls_addr(m, &inst.kind) {
                 has_calls = true;
                 continue;
@@ -2171,7 +2377,7 @@ pub fn compile(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch) -> Result<Fun
                 }
                 _ => continue,
             };
-            has_calls = true;
+            has_calls |= cold != Some(ii);
             cg.tys.clear();
             cg.tys.extend(args.iter().map(|a| f.value_types[a.index()]));
             let stack = assign_args_into(sig, &cg.tys, fixed, &mut cg.locs);
@@ -2195,16 +2401,30 @@ pub fn compile(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch) -> Result<Fun
     }
 
     // ---- local homes.
-    let (mut avail_g, mut avail_f, cap_g, cap_f) = match (mode, has_calls) {
-        (Mode::Baseline, _) => (0, 0, 0, 0),
-        (Mode::Fast, true) => (G_CALLEE, F_CALLEE, 8, 6),
+    // Two pools per class: callee-saved registers keep their value across calls;
+    // caller-saved ones cost nothing to use but are clobbered by calls. In a function with
+    // calls, a local that is live across no call (M6: liveness below) may take a
+    // caller-saved home; the others take callee-saved homes or slots.
+    let (mut callee_g, mut callee_f, cap_callee_g, cap_callee_f, mut caller_g, mut caller_f, cap_caller_g, cap_caller_f) = match (mode, has_calls) {
+        (Mode::Baseline, _) => (0, 0, 0, 0, 0, 0, 0, 0),
+        (Mode::Fast, true) => (G_CALLEE, F_CALLEE, 8, 6, G_CALLER & 0x0e00, F_CALLER & 0x003f_0000, 3, 6),
         // Leaf: caller-saved registers first (no save cost); keep some for values.
-        (Mode::Fast, false) => (G_CALLER & 0x0e00 | G_CALLEE, F_CALLER & 0x01ff_0000, 10, 9),
+        (Mode::Fast, false) => (G_CALLEE, 0, 10, 0, G_CALLER & 0x0e00, F_CALLER & 0x01ff_0000, 3, 9),
     };
+    let mut crossing = reuse(&mut sc.crossing, nl, !has_calls);
+    if mode == Mode::Fast && has_calls && !locals_crossing_calls(m, f, &mut crossing, sc) {
+        // Too large for the analysis: every local may cross a call.
+        crossing.iter_mut().for_each(|c| *c = true);
+    }
+    if !has_calls {
+        crossing.iter_mut().for_each(|c| *c = false);
+    }
     let mut order = reuse(&mut sc.order, 0, 0usize);
     order.extend((0..nl).filter(|&l| weight[l] >= 2));
     order.sort_by(|&a, &b| weight[b].cmp(&weight[a]).then(a.cmp(&b)));
-    let (mut ng, mut nf) = (0, 0);
+    let (mut ng, mut nf, mut ng_caller, mut nf_caller) = (0, 0, 0, 0);
+    // Leaf functions: the caller-saved homes count against the one cap of 10 (as before M6).
+    let leaf = !has_calls;
     for &l in &order {
         let t = f.locals[l];
         let take = |avail: &mut u32| {
@@ -2212,22 +2432,27 @@ pub fn compile(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch) -> Result<Fun
             *avail &= !(1 << r);
             r
         };
-        if t.is_float() && nf < cap_f && avail_f != 0 {
-            let r = take(&mut avail_f);
-            cg.home[l] = Loc::F(r);
-            if F_CALLEE & (1 << r) != 0 {
+        if t.is_float() {
+            if !crossing[l] && nf_caller < cap_caller_f && caller_f != 0 {
+                cg.home[l] = Loc::F(take(&mut caller_f));
+                nf_caller += 1;
+            } else if nf < cap_callee_f && callee_f != 0 {
+                let r = take(&mut callee_f);
+                cg.home[l] = Loc::F(r);
                 cg.used_callee_f |= 1 << r;
+                nf += 1;
             }
-            nf += 1;
-        } else if !t.is_float() && ng < cap_g && avail_g != 0 {
-            let r = take(&mut avail_g);
+        } else if !crossing[l] && ng_caller < cap_caller_g && caller_g != 0 && (!leaf || ng + ng_caller < cap_callee_g) {
+            cg.home[l] = Loc::G(take(&mut caller_g));
+            ng_caller += 1;
+        } else if (if leaf { ng + ng_caller } else { ng }) < cap_callee_g && callee_g != 0 {
+            let r = take(&mut callee_g);
             cg.home[l] = Loc::G(r);
-            if G_CALLEE & (1 << r) != 0 {
-                cg.used_callee_g |= 1 << r;
-            }
+            cg.used_callee_g |= 1 << r;
             ng += 1;
         }
     }
+    give(&mut sc.crossing, crossing);
     for l in 0..nl {
         // Locals that are never accessed (e.g. an unused context parameter) get no home.
         if cg.home[l] == Loc::Unset && weight[l] > (l < nparams) as u64 {
@@ -2237,7 +2462,13 @@ pub fn compile(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch) -> Result<Fun
     }
     // Stack slots (memory objects) above the local homes, each at its alignment.
     let mut top = cg.slot_top as u64;
-    for sl in &f.slots {
+    for (k, sl) in f.slots.iter().enumerate() {
+        // Fast mode (M6): a slot whose address is never taken (its accesses were all
+        // removed by `oir::opt`) gets no frame space.
+        if mode == Mode::Fast && !cg.slot_used[k] {
+            cg.slot_off.push(0);
+            continue;
+        }
         let o = top.div_ceil(sl.align.max(1) as u64) * sl.align.max(1) as u64;
         cg.slot_off.push(o.min(u32::MAX as u64) as u32);
         top = o + sl.size as u64;
@@ -2263,6 +2494,8 @@ pub fn compile(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch) -> Result<Fun
     assign_args_into(&f.sig, &ptys, ptys.len(), &mut plocs);
     let mut read_first = reuse(&mut sc.read_first, nl, false);
     {
+        // The cheap rule: a local read in the entry block before it is written there, or
+        // read in any other block and never written in the entry block.
         let mut written = reuse(&mut sc.written, nl, false);
         for inst in f.block_insts(0) {
             match inst.kind {
@@ -2282,6 +2515,15 @@ pub fn compile(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch) -> Result<Fun
             }
         }
         give(&mut sc.written, written);
+    }
+    // Fast mode (M6): when that rule would zero some non-parameter local, the
+    // definite-assignment analysis decides instead (it zeroes a subset).
+    if mode == Mode::Fast && read_first[nparams.min(nl)..].iter().any(|&r| r) {
+        let mut exact = reuse(&mut sc.read_first_da, nl, false);
+        if maybe_read_first(f, nparams, &mut exact, sc) {
+            std::mem::swap(&mut read_first, &mut exact);
+        }
+        give(&mut sc.read_first_da, exact);
     }
     for (k, pl) in plocs.iter().enumerate() {
         if weight[k] <= 1 {
@@ -2303,13 +2545,15 @@ pub fn compile(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch) -> Result<Fun
                 let o = 16 + off as i64;
                 if t.is_float() {
                     let rt = if let Loc::F(r) = h { V(r) } else { F0 };
-                    cg.e(enc::ls_uimm(Ls::Ldr(mem_of(t)), Rt::V(rt), FP, o));
+                    // Any offset (M6); AT (x8) is free: an indirect result address is
+                    // parameter 0 and was moved out of x8 above.
+                    cg.mem(Ls::Ldr(mem_of(t)), Rt::V(rt), FP, o);
                     if let Loc::Slot(s) = h {
                         cg.slot(false, Rt::V(F0), s);
                     }
                 } else {
                     let rt = if let Loc::G(r) = h { X::R(r) } else { S0 };
-                    cg.e(enc::ls_uimm(Ls::Ldr(mem_of(t)), Rt::X(rt), FP, o));
+                    cg.mem(Ls::Ldr(mem_of(t)), Rt::X(rt), FP, o);
                     if let Loc::Slot(s) = h {
                         cg.slot(false, Rt::X(S0), s);
                     }
@@ -2465,6 +2709,22 @@ pub fn compile(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch) -> Result<Fun
     };
     p(enc::pair(false, Idx::Pre, Rt::X(FP), Rt::X(LR), X::Sp, -16));
     p(enc::mov_sp(FP, X::Sp));
+    if frame > PROBE_MIN {
+        // Stack probe (M6): touch each 4 KiB page of the new frame from the top down
+        // before moving sp, so a frame larger than the guard page faults on the guard
+        // instead of stepping over it (Apple Clang calls `___chkstk_darwin` for frames
+        // above 4 KiB; official Odin `-o:none` does not probe). x16/x17 are free here.
+        let pages = frame >> 12;
+        p(enc::movw(enc::MovW::Movz, Sz::X, S1, pages & 0xffff, 0));
+        if pages >> 16 != 0 {
+            p(enc::movw(enc::MovW::Movk, Sz::X, S1, pages >> 16, 1));
+        }
+        p(enc::mov_sp(S0, X::Sp));
+        p(enc::sub_imm(Sz::X, S0, S0, 1, true));
+        p(enc::ls_uimm(enc::Ls::Str(enc::Mem::X), Rt::X(X::Zr), S0, 0));
+        p(enc::subs_imm(Sz::X, S1, S1, 1, false));
+        p(enc::b_cond(Cond::Ne, -12));
+    }
     if frame >> 12 != 0 {
         p(enc::sub_imm(Sz::X, X::Sp, X::Sp, frame >> 12, true));
     }
@@ -2501,6 +2761,7 @@ pub fn compile(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch) -> Result<Fun
     if cg.trap_used {
         words.push(enc::brk(1).expect("valid"));
     }
+    let mut relax = false;
     for &(at, label, kind) in &cg.fixups {
         let from = base + at;
         let to = match label {
@@ -2514,9 +2775,19 @@ pub fn compile(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch) -> Result<Fun
             BrKind::Cond(c) => enc::b_cond(c, off),
             BrKind::Cbz(s, r) => enc::cbz(s, r, off),
         };
-        words[from] = w.map_err(|e| format!("{}: {e} (function too large for a single-pass branch layout)", f.name))?;
+        match w {
+            Ok(w) => words[from] = w,
+            Err(_) if !cg.far && !matches!(kind, BrKind::B) => {
+                relax = true;
+                break;
+            }
+            Err(e) => return Err(format!("{}: {e} (function too large for the far-branch layout)", f.name)),
+        }
     }
     debug_assert_eq!(epi_pos, base + body_len);
+    if relax {
+        return Err(RELAX.into());
+    }
     let mut relocs = reuse(&mut sc.out_relocs, 0, (0, RelocKind::Branch26, Sym::Func(0)));
     relocs.extend(cg.relocs.iter().map(|&(off, k, s)| (off + 4 * base as u32, k, s)));
     give(&mut sc.pro, pro);
@@ -2527,6 +2798,7 @@ pub fn compile(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch) -> Result<Fun
     give(&mut sc.block_pos, cg.block_pos);
     give(&mut sc.home, cg.home);
     give(&mut sc.slot_off, cg.slot_off);
+    give(&mut sc.slot_used, cg.slot_used);
     give(&mut sc.free_slots, cg.free_slots);
     let evictions = cg.evictions;
     give(&mut sc.loc, cg.loc);

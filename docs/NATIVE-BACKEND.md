@@ -2,6 +2,8 @@
 
 This is the original AArch64 code generator built in M2.
 
+> **Status (M6).** M6 added a block-local OIR cleanup that runs before Fast-mode code generation (`oir::opt`, §11), cold handling of calls that never return, frame space only for slots that are used, a definite-assignment analysis for zero-initialization, branch relaxation, stack probes and stack-argument areas of any size. Baseline mode is unchanged and remains the unoptimized reference. Section 11 describes the M6 changes; sections 9 and 10 are kept as written, with notes where M6 changed them. Measurements are in `m6/report/M6-report.md`.
+
 > **Status (M5.5).** Gate B chose this backend; it has been Vili's default since the M3 review and is the only backend in the release binary. Since M2 it has grown to handle aggregates, the full Odin and C calling conventions, thread-local storage and the unmodified `base:runtime` (M3–M5). The text below is the M2 design record; its scope notes describe M2 and are kept as written.
 
 - **Input:** verified OIR (`oir::verify::Verified`).
@@ -233,7 +235,7 @@ None of this is implemented in M2.
 
 ## 9. Known limitations
 
-- **Branch range:** conditional branches reach ±1 MiB. A single function whose code exceeds that fails with an explicit error ("function too large for a single-pass branch layout"), never a wrong branch. This roughly means more than 100k OIR instructions in one function. Branch relaxation (inverted `b.cond` over `b`) would remove the limit.
+- *(M6 note: removed. Branch relaxation compiles such a function again with every conditional branch inverted over an unconditional `b`, which reaches ±128 MiB; see §11.)* **Branch range:** conditional branches reach ±1 MiB. A single function whose code exceeds that fails with an explicit error ("function too large for a single-pass branch layout"), never a wrong branch. This roughly means more than 100k OIR instructions in one function. Branch relaxation (inverted `b.cond` over `b`) would remove the limit.
 - **Frame size:** frames of 16 MiB or more are rejected explicitly.
 - **Debug information:** no DWARF line tables or variables (out of scope for M2). Unwinding works through compact unwind and frame records.
 - **Code quality:** no instruction scheduling and no cross-block value forwarding (values pass between blocks only through locals). Leaf functions still build a frame record, which simplifies unwinding at the cost of two instructions.
@@ -252,3 +254,91 @@ None of this is implemented in M2.
 - **Multi-result calls.** The first result was hinted to an argument register that still
   held the unread second result. Values defined by multi-result calls no longer take
   register hints. Covered by `difftest oirmem` seeds.
+
+## 11. M6: code quality and robustness
+
+### Pipeline change (Fast mode only)
+
+```
+Verified OIR ──► for each function: copy ──► oir::opt::optimize (block-local cleanup)
+                                        ──► func::compile (as before)
+```
+
+Baseline mode compiles the verified OIR as given. The copy is a reused buffer, so the
+cleanup allocates only on the first function.
+
+### `oir::opt` (crates/oir/src/opt.rs)
+
+Linear, block-local, no control-flow changes, no code motion. Values keep their ids.
+
+| Rewrite | Conditions |
+|---|---|
+| Store-to-load forwarding, load reuse | Private slot (no address escapes to a call, store, local, global, return, cast or branch), same offset, same type; a pointer stored and loaded as an `i64` (or the reverse) becomes a bit-preserving cast |
+| Zeroed bytes | A load from a range zeroed in the block becomes a constant 0 |
+| Copy expansion | A copy (≤ 64 bytes, ≤ 8 pieces) whose whole source is known values becomes stores of those values; a copy of known-zero bytes becomes zeroing. Correct for overlapping ranges (the values are already read) |
+| Local forwarding | `LocalGet` after a `LocalSet` or `LocalGet` of the same local in the block, with no call in between |
+| Constant folding | Integer `Bin`, `Un`, `Icmp`, `Sext`/`Zext`/`Trunc` with the interpreter's own evaluation; a trapping division is never folded |
+| Identities | `x+0`, `x-0`, `x|0`, `x^0`, `x<<0`, `x*1`, `x&ones` → `x`; `x*0`, `x&0`, `umulhi x,0`, oversized shifts → 0; `x&x`, `x|x` → `x`; `x^x`, `x-x` → 0 |
+| Address folding | `PtrAdd` by a constant folds into `Load`/`Store` offsets; chains collapse |
+| Constant locals | A local whose every write stores the same constant or address (`iconst`, `fconst` by bit pattern, data, function, extern or non-thread-local static address), and which no path reads before a write (the definite-assignment analysis below), is read as that constant: each `LocalGet` becomes the constant and the writes die. Lowering carries bounds-check lengths and global base addresses across a check's blocks this way |
+| Dead code | Pure unused instructions; writes to private slots never read; writes to locals never read (repeated up to four rounds, since removing a copy can leave its source unread) |
+
+**Verification.** The optimized OIR must pass the verifier, and the OIR interpreter must
+print the same as on the original module. `difftest oir` and `difftest oirmem` check
+both for every random module (the `oir-opt` row). Unit tests are in `crates/oir/tests/opt.rs`.
+
+### Backend changes (`func.rs`)
+
+- **`UMulHi`** (new OIR op): the high half of a 64-bit unsigned product, one `umulh`. It
+  replaces the frontend's four-partial-product expansion of `u128` multiplication
+  (`lower/wide.rs`), which the runtime's map hashing uses.
+- **Cold calls.** The frontend now ends each failed bounds or slice check's block in
+  `unreachable` (`lower.rs` `unless`), as it already did after a call to a `-> !`
+  procedure. In such a block, the last call is cold if no local is read after it: the
+  block has no successors, so nothing reads a register that call clobbers. Earlier calls
+  in the block do return and count as calls. A function whose only calls are cold keeps
+  the leaf assignment (caller-saved registers, no saves). The final audit found that the
+  first version treated every call in such a block as cold; the regression test is
+  `a_returning_call_before_a_diverging_one_is_not_cold` (`tests/limits.rs`).
+- **Unused slots** (address never taken after the cleanup) get no frame space.
+- **Zero-initialization.** Locals that might be read before written are zeroed in the
+  prologue. Fast mode now decides this with a definite-assignment analysis (forward,
+  must; bit sets per block; parameters assigned at entry). It runs only when the old
+  cheap rule would zero a non-parameter local, and it is bounded at 2^24 bits
+  (blocks × locals); above that the cheap rule stands.
+- **Caller-saved local homes.** In a function with calls, a backward liveness analysis
+  over the CFG (bit sets per block; bounded like the definite-assignment analysis)
+  finds the locals live across no call. Up to three integer and six float such locals
+  get caller-saved homes (x9–x11, v16–v21), which need no save or restore; the others
+  keep callee-saved homes or slots as before. Thread-local address computations count
+  as calls (they call the TLV getter). Two places that let a value share its local's
+  register were tightened at the same time: a value still used after a call must not
+  alias, or be coalesced into, a caller-saved home. The regression test
+  `caller_saved_homes_do_not_hold_values_across_calls` (`tests/limits.rs`) fails without
+  that rule.
+- **Two-result C calls** (a 128-bit integer returned in x0/x1) now record both results.
+  Before M6 the second result was always read back through a stack slot, which hid the
+  omission. Load forwarding exposed it. The regression test is the corpus program
+  `tests/odin/abi/abi_i128.odin`.
+
+### Robustness
+
+- **Branch relaxation.** A function is compiled in the single-pass layout first. If a
+  conditional branch (`b.cond`, `cbz`) is out of its ±1 MiB range, the function is
+  compiled again in the far-branch layout: each conditional branch to a label becomes
+  the inverted condition over an unconditional `b` (±128 MiB). Beyond ±128 MiB a
+  function fails with an explicit error. Setting `VILI_NATIVE_FAR_BRANCHES=1` forces the
+  far layout everywhere; it is a testing hook, and the whole corpus passes with it. Tests:
+  `tests/limits.rs` `conditional_branch_range` and `far_branch_runs` (both directions,
+  against the interpreter).
+- **Stack probes.** Frames larger than 4 KiB are probed in the prologue. Each 4 KiB page
+  of the new frame is touched from the top down (x16/x17, before `sub sp`), so a frame
+  larger than the guard page faults on the guard instead of stepping over it. Apple Clang
+  probes at the same threshold through `___chkstk_darwin`; official Odin `-o:none` does
+  not probe. Test: `large_frames_are_probed` (a ~1 MiB frame on a 64 KiB thread stack must
+  fault; on an 8 MiB stack it must run).
+- **Stack arguments of any size.** Outgoing stores and incoming loads of stack arguments
+  use the general addressing helper. Before M6, offsets beyond the scaled 12-bit range
+  (more than ~4,000 eight-byte stack arguments) failed with an encoding error. Test:
+  `large_stack_argument_areas` (600 and 5,000 arguments, against the interpreter).
+

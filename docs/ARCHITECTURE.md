@@ -32,8 +32,8 @@ Vili compiles the whole program in one process: the user's packages, the pinned 
 | Crate | Lines | Role |
 |---|---:|---|
 | `crates/vili` | ~30,500 | Driver, frontend, checker, lowering, C ABI classification |
-| `crates/oir` | ~2,400 | OIR: data structures, verifier, interpreter, text printer |
-| `crates/codegen_native` | ~3,800 | The original AArch64 backend and Mach-O writer |
+| `crates/oir` | ~3,500 | OIR: data structures, verifier, interpreter, text printer, the native backend's block-local cleanup (`opt.rs`, M6) |
+| `crates/codegen_native` | ~4,100 | The original AArch64 backend and Mach-O writer |
 | `crates/codegen_cranelift` | ~600 | A Cranelift backend, for differential testing only |
 | `crates/difftest` | ~6,800 | Differential testing, program generators, fuzzing, encoder validation, benchmarks |
 
@@ -67,7 +67,8 @@ Integers wrap, and memory operations are explicit. Aggregates live in memory, as
 
 - **Verifier** (`verify.rs`): checks every module before it reaches a backend or the interpreter. It checks id ranges, that each value is defined once and used only later in its block, operand and result types, and call signatures. A failure is always a compiler bug.
 - **Interpreter** (`interp.rs`): executes OIR directly. It is the oracle that every backend is compared against in the random-module tests. It cannot run programs that use `base:runtime`.
-- **Printer** (`print.rs`): `vili build --emit-oir PATH|-`.
+- **Printer** (`print.rs`): `vili build --emit-oir PATH|-`; `--emit-oir-opt PATH|-` prints the OIR after the cleanup below, as the native backend compiles it.
+- **Cleanup** (`opt.rs`, M6): a block-local pass the native backend's default mode runs on a copy of each function before code generation: store-to-load forwarding on stack slots whose address never escapes, copy expansion, forwarding of locals within a block, constant folding with the interpreter's own evaluation functions, address folding and dead-code removal. It changes no control flow and moves no code. Its output must verify, and the interpreter must print the same before and after (`difftest oir`/`oirmem`).
 
 Its memory model is described in [OIR-MEMORY.md](OIR-MEMORY.md).
 
@@ -76,12 +77,14 @@ Its memory model is described in [OIR-MEMORY.md](OIR-MEMORY.md).
 The backend makes one forward pass per function, in the style of a baseline compiler. Instruction selection, register assignment and encoding happen together (`func.rs`). Frame and branch fixups follow, then the Mach-O object with relocations and compact unwind information (`macho.rs`). The instruction encoder (`enc.rs`) is Vili's own, and each instruction form is validated against `llvm-mc` and `clang`. The `object` crate is used only to serialize the Mach-O file.
 
 The backend has two register modes:
-- `native` (the default);
-- `native-baseline`, a simpler mode kept for comparison.
+- `native` (the default), which since M6 first runs the OIR cleanup (`oir::opt`);
+- `native-baseline`, a simpler mode kept for comparison. It compiles the OIR unchanged and stays the unoptimized reference.
+
+Since M6 the backend also relaxes out-of-range conditional branches, probes frames larger than 4 KiB, and treats calls that never return (failed bounds checks) as cold.
 
 Details: [NATIVE-BACKEND.md](NATIVE-BACKEND.md). Calling conventions: [ABI.md](ABI.md).
 
-There is no debug information and no optimizer yet.
+There is no debug information and no global optimizer: no inlining, no cross-block value propagation, no loop optimizations.
 
 ## Testing oracles
 

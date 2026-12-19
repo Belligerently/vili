@@ -175,7 +175,9 @@ impl G {
             }
             7 => {
                 let (rd, rn, rm, ra) = (self.rz(), self.rz(), self.rz(), self.rz());
-                if self.rng.chance(50) {
+                if sz == Sz::X && self.rng.chance(25) {
+                    self.push(format!("umulh {}, {}, {}", n(rd), n(rn), n(rm)), umulh(rd, rn, rm));
+                } else if self.rng.chance(50) {
                     self.push(format!("madd {}, {}, {}, {}", n(rd), n(rn), n(rm), n(ra)), madd(sz, rd, rn, rm, ra));
                 } else {
                     self.push(format!("msub {}, {}, {}, {}", n(rd), n(rn), n(rm), n(ra)), msub(sz, rd, rn, rm, ra));

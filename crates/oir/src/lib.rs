@@ -16,6 +16,7 @@
 //! * Nothing in this crate refers to any particular code generator.
 
 pub mod interp;
+pub mod opt;
 pub mod print;
 pub mod verify;
 
@@ -186,6 +187,9 @@ pub enum BinOp {
     FSub,
     FMul,
     FDiv,
+    /// The high half of the unsigned double-width product: `(zext(a) * zext(b)) >> bits`
+    /// (M6; `umulh` for 64-bit operands). Used for 128-bit multiplication.
+    UMulHi,
 }
 
 impl BinOp {
@@ -214,6 +218,7 @@ impl BinOp {
             BinOp::FSub => "fsub",
             BinOp::FMul => "fmul",
             BinOp::FDiv => "fdiv",
+            BinOp::UMulHi => "umulhi",
         }
     }
 }
@@ -282,7 +287,7 @@ pub enum CastOp {
     FToUInt,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InstKind {
     /// Integer or pointer constant; `imm` holds the bit pattern (truncated to `ty`).
     Iconst {
@@ -438,7 +443,7 @@ impl InstRange {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Inst {
     pub result: Option<ValueId>,
     pub kind: InstKind,

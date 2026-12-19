@@ -1,0 +1,16 @@
+ci_local: exported 4674 files to <repo>/work/m6/ci-local-final/repo
+ci_local: skip   uses actions/checkout@v4
+ci_local: ok     Require Apple Silicon (0 s)
+ci_local: skip   Rust toolchain
+ci_local: skip   uses actions/cache@v4
+ci_local: ok     Pinned Odin libraries (dev-2026-12, 709b1cf) (3 s)
+ci_local: ok     Formatting (1 s)
+ci_local: ok     Clippy (default configuration) (18 s)
+ci_local: ok     Tests (default configuration) (39 s)
+ci_local: ok     Clippy and tests (native-only configuration) (17 s)
+ci_local: ok     Native-only dependency graph has no Cranelift or LLVM (0 s)
+ci_local: ok     Clippy and tests (frontend and interpreter only) (8 s)
+ci_local: ok     Native backend smoke test (15 s)
+ci_local: ok     Runtime smoke test (core:fmt, vili test, version) (0 s)
+ci_local: all steps passed
+exit 0

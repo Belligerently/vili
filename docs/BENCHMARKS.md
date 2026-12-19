@@ -26,7 +26,38 @@ Vili's performance claims are limited to what has been measured, with the worklo
 
 Most of the compile time of these programs is spent on library code, not on the user's few lines.
 
-## Current results
+## M6 results
+
+M6 compared Vili with official Odin, Cranelift and Apple Clang on paired C/Odin workloads,
+the standard-library programs and generated programs (`m6/bench/m6_bench.py`). Wall-clock
+times were measured on battery with the owner's approval (2026-12-19); ratios are reliable,
+absolute times may differ on AC power.
+
+| | Official `-o:none` | Official `-o:minimal` | Vili (M6) | Vili (v0.1.0-alpha.1) |
+|---|---:|---:|---:|---:|
+| Run time, RS1 / RS2 / RS3 | 50.7 / 84.2 / 86.2 ms | 35.0 / 55.0 / 53.2 ms | 46.5 / 49.4 / 44.6 ms | 86.2 / 88.3 / 90.5 ms |
+| Whole build incl. link, RS1 / RS2 / RS3 | 256 / 250 / 246 ms | 233 / 224 / 225 ms | 106 / 97 / 100 ms | 97 / 90 / 91 ms |
+
+- **Generated code, wall clock.** Relative to official `-o:none`: 0.23–0.92 on 11 of 12
+  workloads, 1.83 on matmul. clang `-O1`/`-O2` are faster than Vili on 7 of the 9 paired
+  kernels (up to 11×).
+- **Generated code, instructions retired.** Relative to official `-o:none`:
+  - 0.43–0.89 on 10 of 12 workloads;
+  - 1.37 on matmul and 1.47 on RS1 (map-heavy).
+
+  Against the v0.1.0-alpha.1 baseline:
+  - 0–42% fewer instructions;
+  - `__text` 28–29% smaller.
+
+  clang `-O1` and `-O2` retire up to 20× fewer instructions than Vili.
+- **Compiler.** 4–11% more instructions than v0.1.0-alpha.1 (excluding the link). Peak
+  memory is unchanged. On a 104k-line generated program, Vili retires 3.4G instructions:
+  - official `-o:none`: 44.8G;
+  - clang `-O0`: 26.2G.
+
+Details: [m6/report/M6-report.md](../m6/report/M6-report.md).
+
+## M5.5 results (release candidate)
 
 Measured in M5.5 on the release candidate. The instruction counts are from the final, hardened release candidate.
 

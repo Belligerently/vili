@@ -1,0 +1,61 @@
+== fmt: cargo fmt --all -- --check
+   ok ()
+== clippy_default: cargo clippy --workspace --all-targets --target-dir target/clippy -- -D warnings
+   ok (    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.90s)
+== test_default: cargo test --workspace --target-dir target/clippy
+   ok ()
+== clippy_native_only: cargo clippy -p vili --no-default-features --features native --all-targets --target-dir target/cfg-native -- -D warnings
+   ok (    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.08s)
+== test_native_only: cargo test -p vili -p oir -p codegen_native --no-default-features --features vili/native --target-dir target/cfg-native
+   ok ()
+== clippy_difftest_native_only: cargo clippy -p difftest --no-default-features --all-targets --target-dir target/cfg-native -- -D warnings
+   ok (    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.84s)
+== clippy_frontend_only: cargo clippy -p vili -p oir --no-default-features --all-targets --target-dir target/nofeat -- -D warnings
+   ok (    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.83s)
+== test_frontend_only: cargo test -p vili -p oir --no-default-features --target-dir target/nofeat
+   ok ()
+== tree_native_only: bash -c cargo tree -p vili --no-default-features --features native -e normal --prefix none | sort -u; ! cargo tree -p vili --no-default-features --features native -e normal --prefix none | grep -iE "cranelift|regalloc|llvm|gimli|wasmtime"
+   ok (vili v0.1.0-alpha.1 (<repo>/crates/vili))
+== native_only_binary: bash -c cargo build --release -p vili --no-default-features --features native --target-dir target/cfg-native && target/cfg-native/release/vili --backends && target/cfg-native/release/vili build tests/odin/run/070_recursion.odin -o work/native-only-070 && ./work/native-only-070 | head -3 && otool -l work/native-only-070 | grep -c LC_ && ! target/cfg-native/release/vili build tests/odin/run/070_recursion.odin -o work/x --backend cranelift
+   ok (vili: backend 'cranelift' is not available in this build (available: native, native-baseline); use 'check' or 'interp' to run without a backend)
+== build_release: cargo build --release
+   ok (    Finished `release` profile [optimized + debuginfo] target(s) in 0.06s)
+== corpus: ./target/release/difftest corpus
+   ok (== TOTAL: 450 passed, 0 failed)
+== gen: ./target/release/difftest gen 2100 2026
+   ok (== gen (2100 programs, 40 statements each): 2100 passed, 0 failed)
+== abi: ./target/release/difftest abi 400 77
+   ok (   programs where only the official compiler failed checks (official: narrow unsigned return from exported proc "c" not zero-extended; small aggregates on the s)
+== oir: ./target/release/difftest oir 500 99
+   ok (== oir (500 random modules, 282048 OIR instructions; interpreter vs native, native-baseline, cranelift, oir-opt): 500 passed, 0 failed)
+== enc_1: ./target/release/difftest enc 30000 1
+   ok (== enc (28749 valid instructions vs llvm-mc and clang; 932 invalid rejected by both; 72 unpredictable pair forms rejected by policy): 0 failures)
+== enc_2: ./target/release/difftest enc 30000 2
+   ok (== enc (28707 valid instructions vs llvm-mc and clang; 1011 invalid rejected by both; 61 unpredictable pair forms rejected by policy): 0 failures)
+== enc_3: ./target/release/difftest enc 30000 3
+   ok (== enc (28707 valid instructions vs llvm-mc and clang; 993 invalid rejected by both; 73 unpredictable pair forms rejected by policy): 0 failures)
+== unwind: ./target/release/difftest unwind
+   ok (== unwind (3 backends): passed)
+== fuzz: ./target/release/difftest fuzz 60000 77
+   ok (== fuzz (60000 mutated inputs from 327 seeds; 1568 accepted by the checker, verified and compiled by every backend): 0 failures)
+== layout: ./target/release/difftest layout 300 2026
+   ok (== layout probes (300 programs, 27105 probes in passing programs; backends: cranelift, native, native-baseline + interpreter): 300 passed, 0 failed)
+== oirmem: ./target/release/difftest oirmem 200 7
+   ok (== oirmem (200 random modules, 206118 OIR instructions; interpreter vs native, native-baseline, cranelift, oir-opt): 200 passed, 0 failed)
+== sem: ./target/release/difftest sem 300 2026
+   ok (== sem (300 programs; official vs cranelift, native, native-baseline + interpreter): 300 passed, 0 failed)
+== bench_check_small: ./target/release/difftest bench-check small 100000 1
+   ok (ok bench-check small 100000 1: 133695 OIR instructions, 58 output lines, every backend matches the interpreter)
+== bench_check_large: ./target/release/difftest bench-check large 100000 1
+   ok (ok bench-check large 100000 1: 104207 OIR instructions, 1 output lines, every backend matches the interpreter)
+== bench_check_branch: ./target/release/difftest bench-check branch 100000 1
+   ok (ok bench-check branch 100000 1: 103795 OIR instructions, 7 output lines, every backend matches the interpreter)
+== bench_check_arith: ./target/release/difftest bench-check arith 100000 1
+   ok (ok bench-check arith 100000 1: 104999 OIR instructions, 9 output lines, every backend matches the interpreter)
+== bench_check_float: ./target/release/difftest bench-check float 100000 1
+   ok (ok bench-check float 100000 1: 107508 OIR instructions, 13 output lines, every backend matches the interpreter)
+== bench_check_call: ./target/release/difftest bench-check call 100000 1
+   ok (ok bench-check call 100000 1: 124085 OIR instructions, 19 output lines, every backend matches the interpreter)
+== bench_check_pressure: ./target/release/difftest bench-check pressure 100000 1
+   ok (ok bench-check pressure 100000 1: 104784 OIR instructions, 9 output lines, every backend matches the interpreter)
+verification status: 0

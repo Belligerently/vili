@@ -358,6 +358,7 @@ pub fn eval_bin(op: BinOp, ty: Ty, a: Bits, b: Bits) -> Result<Bits, TrapKind> {
         BinOp::Add => a.wrapping_add(b) & m,
         BinOp::Sub => a.wrapping_sub(b) & m,
         BinOp::Mul => a.wrapping_mul(b) & m,
+        BinOp::UMulHi => (((a & m) as u128 * (b & m) as u128) >> bits) as u64 & m,
         BinOp::And => a & b,
         BinOp::Or => a | b,
         BinOp::Xor => a ^ b,

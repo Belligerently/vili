@@ -517,6 +517,7 @@ fn binop(b: &mut FunctionBuilder, op: BinOp, ty: Ty, x: Value, y: Value) -> Valu
         BinOp::And => b.ins().band(x, y),
         BinOp::Or => b.ins().bor(x, y),
         BinOp::Xor => b.ins().bxor(x, y),
+        BinOp::UMulHi => b.ins().umulhi(x, y),
         BinOp::Shl | BinOp::LShr | BinOp::AShr => {
             // The amount is unsigned and may have any integer type.
             let big = b.ins().icmp_imm_u(CIntCC::UnsignedGreaterThanOrEqual, y, bits);

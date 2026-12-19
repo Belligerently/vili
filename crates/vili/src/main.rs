@@ -62,6 +62,7 @@ fn help() {
     println!("  --backend NAME      code generator: {} (default: {DEFAULT_BACKEND})", BACKENDS.join(", "));
     println!("  --subset            compile without base:runtime (the restricted M1 subset mode)");
     println!("  --emit-oir PATH|-   write the verified OIR as text");
+    println!("  --emit-oir-opt PATH|-  write the OIR as the native backend compiles it (after its local cleanup)");
     println!("  --timings PATH|-    write per-phase timings as JSON");
     println!("  --keep-obj          keep the intermediate object file");
     println!("  --export-uses PATH  (check) write the name resolution as JSON");
@@ -87,6 +88,7 @@ struct Opts {
     input: PathBuf,
     output: Option<PathBuf>,
     emit_oir: Option<String>,
+    emit_oir_opt: Option<String>,
     timings: Option<PathBuf>,
     keep_obj: bool,
     backend: String,
@@ -148,6 +150,7 @@ fn parse_args() -> Result<Opts, String> {
         input: PathBuf::new(),
         output: None,
         emit_oir: None,
+        emit_oir_opt: None,
         timings: None,
         keep_obj: false,
         backend: DEFAULT_BACKEND.into(),
@@ -224,6 +227,7 @@ fn parse_args() -> Result<Opts, String> {
             ("-target", Some(t)) if t == "darwin_arm64" => {}
             ("-target", Some(t)) => return Err(format!("vili: -target:{t} is not supported by Vili (only darwin_arm64)")),
             ("--emit-oir", None) => o.emit_oir = Some(args.next().ok_or_else(|| missing("--emit-oir"))?),
+            ("--emit-oir-opt", None) => o.emit_oir_opt = Some(args.next().ok_or_else(|| missing("--emit-oir-opt"))?),
             ("--timings", None) => o.timings = Some(args.next().ok_or_else(|| missing("--timings"))?.into()),
             ("--keep-obj", None) => o.keep_obj = true,
             ("--runtime", None) => o.runtime = true,
@@ -315,8 +319,9 @@ fn driver(startup_ns: u64, startup_instr: u64, wall: Instant) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    if let Some(dest) = &o.emit_oir {
-        let text = oir::print::module_str(&fe.module);
+    for (dest, opt) in [(&o.emit_oir, false), (&o.emit_oir_opt, true)] {
+        let Some(dest) = dest else { continue };
+        let text = if opt { oir::print::module_str(&oir::opt::optimize_module(&fe.module).0) } else { oir::print::module_str(&fe.module) };
         if dest == "-" {
             print!("{text}");
         } else if let Err(e) = std::fs::write(dest, text) {
@@ -445,6 +450,7 @@ impl Opts {
             input: self.input.clone(),
             output: self.output.clone(),
             emit_oir: None,
+            emit_oir_opt: None,
             timings: None,
             keep_obj: self.keep_obj,
             backend: self.backend.clone(),

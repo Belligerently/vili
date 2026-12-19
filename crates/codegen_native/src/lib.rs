@@ -43,11 +43,35 @@ pub struct Stats {
 pub fn compile_with_stats(m: &oir::verify::Verified, mode: Mode) -> Result<(Vec<u8>, Stats), String> {
     let m: &oir::Module = m;
     let mut scratch = func::Scratch::default();
+    // Testing hook (M6): compile every function with the far-branch layout that branch
+    // relaxation otherwise uses only for functions whose conditional branches are out of
+    // range, so the whole corpus can exercise it.
+    scratch.force_far = std::env::var_os("VILI_NATIVE_FAR_BRANCHES").is_some_and(|v| v == "1");
+    // M6: Fast mode first runs the block-local OIR cleanup (`oir::opt`) on a copy of each
+    // function; Baseline compiles the OIR as given (the unoptimized reference).
+    let mut osc = oir::opt::OptScratch::default();
+    let mut work = oir::Func {
+        name: String::new(),
+        sig: oir::Sig::default(),
+        linkage: oir::Linkage::Local,
+        locals: Vec::new(),
+        value_types: Vec::new(),
+        blocks: Vec::new(),
+        insts: Vec::new(),
+        operands: Vec::new(),
+        slots: Vec::new(),
+    };
     let mut w = macho::Writer::new(m);
     let (mut codegen_ns, mut object_ns, mut text_bytes, mut evictions) = (0u64, 0u64, 0u64, 0u64);
     for f in &m.funcs {
         let t0 = std::time::Instant::now();
-        let c = func::compile(m, f, mode, &mut scratch)?;
+        let c = if mode == Mode::Fast {
+            oir::opt::copy_func(&mut work, f);
+            oir::opt::optimize(m, &mut work, &mut osc);
+            func::compile(m, &work, mode, &mut scratch)?
+        } else {
+            func::compile(m, f, mode, &mut scratch)?
+        };
         let t1 = std::time::Instant::now();
         w.add_func(&c);
         text_bytes += c.words.len() as u64 * 4;

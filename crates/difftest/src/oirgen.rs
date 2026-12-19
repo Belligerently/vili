@@ -283,6 +283,7 @@ impl G<'_> {
                         BinOp::And,
                         BinOp::Or,
                         BinOp::Xor,
+                        BinOp::UMulHi,
                         BinOp::SDiv,
                         BinOp::UDiv,
                         BinOp::SRem,
@@ -1225,6 +1226,27 @@ fn check(p: &Prog, dir: &Path, helper: &Path, only: Option<&str>) -> Option<Stri
         Ok(s) => s,
         Err(e) => return Some(e),
     };
+    // M6: the native backend's OIR cleanup (`oir::opt`), checked on its own: the optimized
+    // module must verify and the interpreter must print the same.
+    if only.is_none_or(|o| o == "oir-opt") {
+        let (om, _) = oir::opt::optimize_module(&m);
+        match oir::verify::verify(om) {
+            Err(e) => return Some(format!("oir-opt: optimized OIR fails verification: {}", e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; "))),
+            Ok(om) => match interpret(&om) {
+                Ok(got) if got == want => {}
+                Ok(got) => {
+                    let line = want.lines().zip(got.lines()).position(|(a, b)| a != b).unwrap_or(0);
+                    return Some(format!(
+                        "oir-opt: interpreter output differs at line {}: want `{}`, got `{}`",
+                        line + 1,
+                        want.lines().nth(line).unwrap_or("<eof>"),
+                        got.lines().nth(line).unwrap_or("<eof>")
+                    ));
+                }
+                Err(e) => return Some(format!("oir-opt: {e}")),
+            },
+        }
+    }
     for be in backends() {
         if only.is_some_and(|o| o != be.0) {
             continue;
@@ -1340,13 +1362,21 @@ fn run_mode(env: &Env, n: usize, seed: u64, mem: bool) -> bool {
     std::fs::write(&helper_c, C_HELPER).unwrap();
     let st = Command::new("clang").args(["-O2", "-c", "-arch", "arm64"]).arg(&helper_c).arg("-o").arg(&helper).status().expect("clang");
     assert!(st.success(), "cannot compile the C helper");
-    let names: Vec<&str> = backends().iter().map(|b| b.0).collect();
+    let mut names: Vec<&str> = backends().iter().map(|b| b.0).collect();
+    names.push("oir-opt");
     let mut fails = 0;
     let mut insts = 0usize;
+    let mut opt_total = (0u64, 0u64, 0u64, 0u64);
     for i in 0..n as u64 {
         let s = seed.wrapping_mul(1_000_003).wrapping_add(i);
         let p = gen_prog_mode(s, mem);
-        insts += lower(&p).funcs.iter().flat_map(|f| &f.blocks).map(|b| b.insts.len() + 1).sum::<usize>();
+        let lm = lower(&p);
+        insts += lm.funcs.iter().flat_map(|f| &f.blocks).map(|b| b.insts.len() + 1).sum::<usize>();
+        let os = oir::opt::optimize_module(&lm).1;
+        opt_total.0 += os.forwarded_loads as u64;
+        opt_total.1 += os.folded_consts as u64;
+        opt_total.2 += os.folded_addrs as u64;
+        opt_total.3 += (os.removed_insts + os.removed_slot_writes) as u64;
         let work = dir.join("cur");
         std::fs::create_dir_all(&work).unwrap();
         if let Some(e) = check(&p, &work, &helper, None) {
@@ -1363,6 +1393,10 @@ fn run_mode(env: &Env, n: usize, seed: u64, mem: bool) -> bool {
         }
     }
     let mode = if mem { "oirmem" } else { "oir" };
+    println!(
+        "   oir-opt exercised: {} forwarded loads, {} folded constants, {} folded addresses, {} removed instructions",
+        opt_total.0, opt_total.1, opt_total.2, opt_total.3
+    );
     println!("== {mode} ({n} random modules, {insts} OIR instructions; interpreter vs {}): {} passed, {fails} failed", names.join(", "), n - fails);
     fails == 0
 }

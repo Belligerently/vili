@@ -112,28 +112,10 @@ impl<'a> Lower<'a> {
         self.wide(lo, hi)
     }
 
-    /// The high 64 bits of the unsigned product `a * b`, from 32-bit partial products.
+    /// The high 64 bits of the unsigned product `a * b` (M6: one OIR `umulhi`, `umulh` on
+    /// arm64; M4–M5.5 built it from four 32-bit partial products).
     fn umulh(&mut self, a: ValueId, b: ValueId) -> ValueId {
-        let m32 = self.iconst(Ty::I64, 0xffff_ffff);
-        let s32 = self.iconst(Ty::I64, 32);
-        let (a0, a1) = (self.bin64(BinOp::And, a, m32), self.bin64(BinOp::LShr, a, s32));
-        let (b0, b1) = (self.bin64(BinOp::And, b, m32), self.bin64(BinOp::LShr, b, s32));
-        let p00 = self.bin64(BinOp::Mul, a0, b0);
-        let p01 = self.bin64(BinOp::Mul, a0, b1);
-        let p10 = self.bin64(BinOp::Mul, a1, b0);
-        let p11 = self.bin64(BinOp::Mul, a1, b1);
-        // mid = (p00 >> 32) + lo32(p01) + lo32(p10) (at most 3 * (2^32 - 1): no overflow)
-        let c = self.bin64(BinOp::LShr, p00, s32);
-        let l01 = self.bin64(BinOp::And, p01, m32);
-        let l10 = self.bin64(BinOp::And, p10, m32);
-        let mid = self.bin64(BinOp::Add, c, l01);
-        let mid = self.bin64(BinOp::Add, mid, l10);
-        let h01 = self.bin64(BinOp::LShr, p01, s32);
-        let h10 = self.bin64(BinOp::LShr, p10, s32);
-        let hm = self.bin64(BinOp::LShr, mid, s32);
-        let r = self.bin64(BinOp::Add, p11, h01);
-        let r = self.bin64(BinOp::Add, r, h10);
-        self.bin64(BinOp::Add, r, hm)
+        self.bin64(BinOp::UMulHi, a, b)
     }
 
     /// A shift amount of type `rt` as 64 bits, saturated (a 128-bit amount of 2^64 or more
