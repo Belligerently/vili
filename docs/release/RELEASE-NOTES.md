@@ -8,7 +8,7 @@ The full list is in `CHANGELOG.md`; the measurements are in the milestone report
 
 - **Faster generated code.** The native backend now runs a block-local cleanup before code generation (forwarding, folding, removal of aggregate copies and dead code), shares registers and stack slots between locals whose lifetimes do not overlap, and lays out failure paths out of the way. On the benchmark programs, generated code runs 0.23–0.93× as long as official `-o:none` code; at alpha.1 it ran 1.05–1.63× as long on the standard-library programs.
 - **Smaller executables.** `__text` is about 35% smaller than at alpha.1 on the benchmark programs (47% on the map-heavy one).
-- **Compile speed kept.** The compiler retires 4–7% fewer instructions than alpha.1 on the benchmark programs (link excluded), and whole builds take the same wall time.
+- **Compile speed kept.** The compiler retires 3.7–6.6% fewer instructions than alpha.1 on the benchmark programs (link excluded), and whole builds take the same wall time.
 - **`#no_bounds_check`, `#bounds_check` and `-no-bounds-check` work.** alpha.1 accepted them and kept every bounds check. The `base` and `core` libraries use `#no_bounds_check` themselves, so library code now runs without the checks official Odin also omits there.
 - **Robustness.** Procedures larger than about 1 MiB of machine code compile (branch relaxation); stack frames over 4 KiB are probed; calls with very many stack arguments work.
 
@@ -62,7 +62,7 @@ The register and stack-slot sharing added in this release is also tested with sh
 
 ## Performance
 
-[docs/BENCHMARKS.md](https://github.com/Belligerently/vili/blob/main/docs/BENCHMARKS.md) and the [M6.5 report](https://github.com/Belligerently/vili/blob/main/m6.5/report/M6.5-report.md) give the measurements and methods for compile times, memory and generated-code speed on one MacBook Air (M2, 8 GB), against official Odin and Apple Clang. Vili compiles less of the language than the official compiler, has no optimizing mode and generates no debug information, so the two compilers do not do equal work. Official `-o:minimal` and Apple Clang `-O1` generate faster code than Vili on most of the benchmark programs. **The measurements are not a claim that Vili is faster than the official compiler in general.**
+[docs/BENCHMARKS.md](https://github.com/Belligerently/vili/blob/main/docs/BENCHMARKS.md) and the [M6.5 report](https://github.com/Belligerently/vili/blob/main/m6.5/report/M6.5-report.md) give the measurements and methods for compile times, memory and generated-code speed on one MacBook Air (M2, 8 GB), against official Odin and Apple Clang. Vili compiles less of the language than the official compiler, has no optimizing mode and generates no debug information, so the two compilers do not do equal work. Official `-o:minimal` generates faster code than Vili on one of the twelve benchmark programs (the map-heavy one), and Apple Clang `-O1` on 7 of the 9 paired C/Odin kernels. **The measurements are not a claim that Vili is faster than the official compiler in general.**
 
 ## Licence
 
