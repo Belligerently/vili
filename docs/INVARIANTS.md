@@ -27,6 +27,13 @@ Paths are repository-relative.
 | T9 | Diagnostics match the official compiler in position and category, not wording (decision D10). | `docs/M1-SUBSET.md:110` | `difftest corpus`, reject suite (256 programs) |
 | T10 | Atomic operands: lock-free types only (size a power of two ≤ 16); `#packed` fields and addresses known to be under-aligned are refused; orderings are checked. | `check/intrinsics.rs:1495-1660`; `m7/report/WORKLOG.md` "Atomics" | Error. 12 `reject/m7_atomic_*` tests. For a pointer whose target is not known statically, alignment is **assumed** (as upstream). |
 
+## 1a. Lowering: evaluation order (added in M7.5)
+
+| # | Invariant | Established | Enforced |
+|---|---|---|---|
+| L1 | An assignment evaluates its targets' addresses before its values, as upstream's `lb_build_assign_stmt`. For `a, b = x, y` it evaluates every address left to right, skipping `_`, then every value, then stores. For `x op= y` it evaluates the address, then `y`, then loads, operates and stores. `&&=` and `||=` evaluate the logical expression first, as upstream. | `lower/stmt.rs` (`StmtKind::Assign`) | `difftest corpus`: runtime/235 (indexing, maps, pointers from calls, bit_fields, `#soa`, swizzles, multi-value calls, `or_return`/`or_else`/ternary right-hand sides, aggregate swaps). Until M7.5 Vili evaluated the value first; that was a silent miscompilation from M3 on (CHANGELOG, alpha.3). M7's random generators passed with the old order, so they are not evidence for this invariant. |
+| L2 | An address held across the right-hand side's blocks is re-read from a local. OIR values are block-local (V12), so `hold_place` stores the address's base in a local when the block is still open. `unhold_place` reloads it if lowering of the right-hand side moved to another block. | `lower.rs` (`Held`, `hold_place`, `unhold_place`) | Verifier V12: a stale value used in another block is a verification error, not wrong code. |
+
 ## 2. Type layouts
 
 | # | Invariant | Established | Enforced |
@@ -98,17 +105,18 @@ and `interp::Machine::new` (`interp.rs:558`) accept only `&Verified`. Negative t
   - `Ret` matches `sig.ret` and is used only without `rets`;
   - `RetN` is used only with `rets` and matches every result type.
 
-**Not checked by the verifier** (see §9): signatures in `Module::sigs` (V6–V9 never run on
-them), atomic address alignment, `AtomicRmw`/`AtomicCas` orderings, that `Unreachable` is
-unreachable (`oir/src/lib.rs:592` says "verified by the frontend"), memory bounds (dynamic,
-checked only by the interpreter, `docs/OIR-MEMORY.md:136-137`), and the output of `oir::opt`
-in production builds (next item).
+**Not checked by the verifier** (see §9): atomic address alignment (checked by the
+interpreter since M7.5), that `Unreachable` is unreachable (`oir/src/lib.rs:592` says
+"verified by the frontend"), and memory bounds (dynamic, checked only by the interpreter,
+`docs/OIR-MEMORY.md:136-137`). Since M7.5 the verifier also checks the signatures in
+`Module::sigs` and CAS failure orderings.
 
 - V18. `oir::opt` output must verify and print the same in the interpreter
-  (`oir/src/opt.rs:31-33`). **In production it is not re-verified**:
-  `codegen_native/src/lib.rs:69-72` optimizes a copy of each function and compiles it
-  directly. Enforced only by `crates/oir/tests/opt.rs` and `difftest oir`/`oirmem`
-  (`difftest/src/oirgen.rs:1229-1245`, the `oir-opt` row).
+  (`oir/src/opt.rs:31-33`). `codegen_native/src/lib.rs` optimizes a copy of each function;
+  since M7.5 it verifies that copy before compiling it in debug builds and with
+  `VILI_VERIFY_OPT=1` (§9 item 1). Release builds without the variable rely, as before, on
+  `crates/oir/tests/opt.rs` and `difftest oir`/`oirmem` (`difftest/src/oirgen.rs`, the
+  `oir-opt` row).
 
 ## 5. Native code generation (`crates/codegen_native`)
 
@@ -178,16 +186,24 @@ Frame layout (`func.rs:2985-3051`), from high to low addresses:
 
 ## 9. Invariants that are assumed but not checked
 
-1. **`oir::opt` output is not re-verified in production builds** (`codegen_native/src/lib.rs:69-72`). Only tests and `difftest oir`/`oirmem` verify it.
-2. **Indirect-call signatures (`Module::sigs`) are never passed to `check_sig`**: a `CallIndirect` sig with an Odin convention but no context, a misplaced `sret` or too many results passes the verifier (`verify.rs:61-131`, `:367-396`).
-3. **The ABI filler algorithm (`abi.rs:254-306`) mirrors the backend's assignment (`func.rs:275-305`)** and, separately, Cranelift's. Nothing in code ties them together.
-4. **Atomic address alignment** for pointers not known statically (`oir/src/lib.rs:484-486`: "the checker requires it"); `AtomicRmw`/`AtomicCas` orderings are not re-checked in OIR.
-5. **`Unreachable` is unreachable** (`oir/src/lib.rs:592`): trusted from the frontend.
-6. **Templates are never lowered** only because the checker never sets `body_checked` on them; lowering does not consult `ProcInfo::poly`.
-7. **Polymorphic instance keys** assume `format!("{bindings:?}")` is injective (`poly.rs:909`, `poly_record.rs:207`).
-8. **Destination-written-last (N5) and narrow-upper-bits (N6)** have no assertion; they are tested only through execution.
-9. **Incoming `sp` is 16-aligned** (S1).
-10. **`alloca` has no stack probe** (S7).
-11. **Checker facts used by lowering** (T1) are not validated. A missing fact becomes an `[internal-error]` diagnostic through `guard::guarded`; the checker itself has no such panic guard.
-12. **Loop-depth weights** assume the frontend emits back edges in block order (`docs/NATIVE-BACKEND.md:167`). A violation costs performance only, not correctness.
-13. **Debug-only checks**: the `alloca` frame-base assertion (`func.rs:1896`) and the epilogue-position assertion (`func.rs:3086`) are `debug_assert!`s, compiled out of release builds.
+M7 listed 13. M7.5 reviewed each one: what now checks it, or why it stays unchecked.
+"Debug builds" means `cargo build` without `--release`. The corpus is run with one in M7.5
+(`target/debug/difftest corpus`), and that run found the Cranelift memset bug in item 13.
+
+| # | M7 statement | M7.5 status | Mechanism and test |
+|---|---|---|---|
+| 1 | `oir::opt` output is not re-verified in production builds. | **Checked** in debug builds; in release builds with `VILI_VERIFY_OPT=1`. | `codegen_native/src/lib.rs` verifies each optimized function with `oir::verify::verify_func_of` before compiling it. The M7.5 corpus (721/721), ols and odin-http pass with it on. |
+| 2 | Indirect-call signatures (`Module::sigs`) are never passed to `check_sig`. | **Checked** (always). | `verify_module` runs `check_sig` on every entry of `m.sigs`. Negative tests: `crates/oir/tests/verify_negative.rs` ("odin signature without context", "indirect result not first", "too many integer results"). |
+| 3 | The ABI filler algorithm mirrors the backend's assignment, with nothing tying them together. | **Checked** against the native backend: in debug builds on every lowered signature, and in a release unit test. Not checked against Cranelift. | `abi::Alloc` records the location it predicts for each parameter; `check_locations` compares them with `codegen_native::param_locations`. Unit test `abi::tests::filler_placement_matches_the_backend` (4,000 generated signatures; a deliberately broken rule makes it fail). Cranelift assigns registers itself: only `difftest abi` covers it. |
+| 4 | Atomic address alignment, and `AtomicRmw`/`AtomicCas` orderings, are not re-checked in OIR. | **Partly checked.** CAS failure orderings that release are refused by the verifier. Alignment is checked dynamically by the interpreter. A compiled program does not check it. RMW orderings are all valid. | Verifier case "cas failure ordering that releases"; interpreter unit test `misaligned_atomics_are_refused`. |
+| 5 | `Unreachable` is unreachable: trusted from the frontend. | **Unchanged by design.** The interpreter traps if it is reached (`TrapKind::Unreachable`); compiled code traps (`brk`). | Executing it is a trap, not undefined behaviour, so a frontend mistake shows up as a crash in difftest. |
+| 6 | Templates are never lowered only because the checker never marks them checked. | **Checked** (always). | `lower.rs` asserts `!p.poly` before lowering a procedure body. |
+| 7 | Polymorphic instance keys assume `format!("{bindings:?}")` is injective. | **Checked** in debug builds. | `Checker::check_instance_key` keeps the bindings behind each key and asserts that a reused key comes from equal bindings (procedures and records). The debug corpus run exercises it. |
+| 8 | Destination-written-last (N5) and narrow upper bits (N6) have no assertion. | **Unchanged.** | Asserting either in the backend would need a per-instruction model of register contents, which the single-pass allocator does not keep. Still covered only by execution (difftest, every backend). |
+| 9 | Incoming `sp` is 16-aligned (S1). | **Unchanged: an ABI guarantee.** | AAPCS64 and Apple's ABI require it of every caller. A check would cost an instruction in every prologue. |
+| 10 | `alloca` has no stack probe (S7). | **Unchanged; a known limitation.** | A large `alloca` (or frame) could step over the guard page. Clang emits `___chkstk_darwin` probes on Apple platforms for large frames; Vili does not. Recorded in `KNOWN-LIMITATIONS.md`. |
+| 11 | Checker facts used by lowering (T1) are not validated. | **Unchanged.** | A missing fact is an `[internal-error]` diagnostic (`guard::guarded`), never wrong code. |
+| 12 | Loop-depth weights assume back edges in block order. | **Unchanged: affects performance only.** | — |
+| 13 | The `alloca` frame-base and epilogue-position assertions are `debug_assert!`s. | **Checked** (always). | Both, and the native backend's cross-block local assertion, are now `assert!`. Running the corpus with a debug build also found that the Cranelift backend passed an `i32` fill byte to `call_memset`, which takes an `i8`. That is invalid Cranelift IR, and only Cranelift's verifier (on in debug builds) reported it. Fixed in `codegen_cranelift/src/lib.rs`. |
+
+M7's text of this section, for comparison, is in git history (`docs/INVARIANTS.md` at `d960501`).

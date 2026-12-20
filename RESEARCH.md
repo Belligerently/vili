@@ -1,6 +1,6 @@
 # Vili: research record and evidence index
 
-> This document covers milestones M0 to M7. Every link is relative to the repository root.
+> This document covers milestones M0 to M7.5. Every link is relative to the repository root.
 >
 > No external literature was consulted while preparing this document. Section 10 lists only
 > sources that the repository or the original research plan records as consulted. The
@@ -17,7 +17,7 @@ supports it, and records where later milestones corrected or superseded earlier 
 - **"Official"** means the official Odin compiler, release `dev-2026-12`, commit `709b1cf`
   (the official macOS arm64 release binary, which bundles LLVM 20.1.8), unless stated
   otherwise ([M0 report, header](m0/report/M0-report.md); [M0 DEVIATIONS #1](m0/report/DEVIATIONS.md)).
-- **One machine.** Every measurement in M0–M6.5 was taken on one fanless MacBook Air (Apple M2,
+- **One machine.** Every measurement in M0–M7.5 was taken on one fanless MacBook Air (Apple M2,
   4 performance and 4 efficiency cores, 8 GB, macOS 27.2.1)
   ([M0 report, header](m0/report/M0-report.md); [M6.5 report §1](m6.5/report/M6.5-report.md)).
 - **Numbers are copied from the reports.** Where a figure appears here, the linked report is
@@ -90,6 +90,10 @@ dates; it is not recorded explicitly anywhere.
 | How much of `core:` can Vili check after M7? | Whole-package check of all 272 `core` directories, classified by exit status (M7) | 74 → 202 ok in both; 0 wrong rejections; 55 still stop at an unsupported feature (29 first at `#simd` across the C boundary) | [M7 report §1, §4](m7/report/M7-report.md); [`m7/results/stdlib/`](m7/results/stdlib) | Checking only; execution covered by 34 smoke packages, the corpus and the projects |
 | Does a structure-aware generator find defects the corpus misses? | Whole-program generator over 11 snippet kinds, valid and invalid modes, official as oracle (M7) | Yes: two diagnostic defects (untyped kind mismatch, `append` argument diagnosis); then 800/800 valid and 2×400/400 invalid programs agree | [M7 WORKLOG, "Structure-aware differential fuzzer"](m7/report/WORKLOG.md); [`crates/difftest/src/m7gen.rs`](crates/difftest/src/m7gen.rs) | Covers only the generator's space; agreement between Vili's own backends not counted |
 | Did M7's compatibility work cost performance? | Instruction counts and RSS, M7 vs alpha.2 built from its tag, 12 workloads; real-project builds vs official with hyperfine (M7) | Compile 1.006–1.012× of alpha.2; generated code 0.999–1.001×; ols builds in 445 ms vs 1,645 ms (official `-o:none`) with 134 vs 664 MiB | [M7 report §8–10](m7/report/M7-report.md); [`m7/results/bench/`](m7/results/bench) | Generated-code wall time not re-measured; 4 of 12 workloads execute more instructions than official `-o:minimal` |
+| Can all of upstream's `simd_*` intrinsics be compiled to correct code, and with NEON where it fits? | Each intrinsic tested against official, including edge lanes (NaN, ±0, shift amounts ≥ lane width, saturation); NEON encodings checked against Apple Clang; `#simd` values in the C ABI tested against clang (M7.5) | All 71 implemented; `core:simd` and all 65 `crypto` directories check; 16-byte vectors use NEON where one instruction fits. Five kernels run 0.28–1.48× as long as official `-o:none`, and official `-o:speed` and clang `-O2` are 5–6× faster | [docs/SIMD.md](docs/SIMD.md); [M7.5 report §3, §13](m7.5/report/M7.5-report.md); [`m7.5/results/bench/simd/`](m7.5/results/bench/simd) | The random C ABI generator has no `#simd` types; vector code is not optimized; the final audit found a NaN miscompile in float reductions that the tests had missed |
+| How much of `core:` can Vili check after M7.5? | The M7 survey script over all 272 `core` directories (M7.5) | 202 → 235 ok in both; 0 wrong rejections; 23 stop at a named unsupported feature (matrices, Objective-C, `syscall`, `f16`, and single items) | [M7.5 report §5](m7.5/report/M7.5-report.md); [`m7.5/results/stdlib/survey-final.tsv`](m7.5/results/stdlib/survey-final.tsv) | A passing check means the package type-checks, not that every procedure ran |
+| Did M7.5 cost compile or run time? | Instruction counts, RSS and hyperfine wall clock: M7.5, M7 and alpha.2 built from source, official `-o:none`/`-o:minimal`, 12 workloads and two projects (M7.5) | Compiler 0.988–1.006× of M7's instructions; ols and odin-http +1.1% and +0.7%; generated code 0.988–1.001× of M7's instructions, `__text` 3–17% smaller; run time 0.23–0.93× of official `-o:none` | [M7.5 report §12–14](m7.5/report/M7.5-report.md); [`m7.5/results/bench/`](m7.5/results/bench) | One machine and session; wall times are not comparable across sessions (official itself was 1.5× slower in M7's session) |
+| How large is the compiler, as opposed to the repository? | A census script classifying every tracked file and counting physical lines and source lines of code (M7.5) | The repository's 1.3 million lines are about 89% recorded benchmark data; the compiler is about 50,000 source lines of Rust at M7.5 (45,262 at M7) | [docs/CODEBASE-CENSUS.md](docs/CODEBASE-CENSUS.md); [`scripts/census.py`](scripts/census.py) | Lines of code measure size, not effort or quality |
 
 ---
 
@@ -533,6 +537,44 @@ decision that followed. Dates are the reports' dates.
   - Objective-C, `matrix`, comprehensive SIMD and library build modes are deferred.
   - Generated-code wall time was not re-measured.
   - The new CI jobs have not run on GitHub ([M7 report §13](m7/report/M7-report.md)).
+    They ran after M7 was published, and passed.
+
+### M7.5: compatibility hardening, SIMD and engineering assurance (2026-12-20)
+
+- **Question.** Is M7's compatibility evidence sound? Can the rest of Odin's SIMD support be
+  added without giving up correctness or compile speed? And can the project's size and
+  verification be stated and reproduced exactly ([`m7.5/BRIEF.md`](m7.5/BRIEF.md))?
+- **Method.**
+  - Re-examined the real-world sweep harness for errors that changed results.
+  - Ran upstream's `tests/core` packages that had newly started to build, and fixed what
+    they exposed, in Vili only.
+  - Implemented the SIMD intrinsics against upstream's definitions, with edge-lane tests
+    compared against official.
+  - Gave every unchecked compiler invariant an enforcement point and a negative test.
+  - Wrote a census script.
+  - Benchmarked M7.5, M7 and alpha.2, all built from source, against official.
+  - Re-ran the verification from a clean export.
+  - Ran a time-limited internal audit
+    ([M7.5 report](m7.5/report/M7.5-report.md); [WORKLOG](m7.5/report/WORKLOG.md);
+    [audit](m7.5/report/M7.5-AUDIT.md)).
+- **Findings.**
+  - The sweep harness had recorded official's failed-test count as 0 in every test target:
+    it read official's output twice through one process substitution. The M7 report had put
+    three differences down to that.
+  - Seven silent miscompilations were found and fixed, all in code older than M7.5:
+    - assignments evaluated the value before the target's address (present since M3;
+      found by `tests/core/compress`);
+    - file-private `@(init)` procedures of library packages never ran (found by a
+      progressive JPEG test);
+    - four in M7's `#soa` lowering (found by `tests/core/runtime`);
+    - float `simd_reduce_min`/`max` with NaN lanes and signed zeros (present since alpha.2;
+      found by the final audit).
+  - All 71 `simd_*` intrinsics are implemented. `core:` coverage rose from 202 to 235 of 272
+    directories. The compiler's instruction counts stayed within 1.2% of M7's.
+- **Limitations.**
+  - Objective-C, matrices, inline assembly and the `using` statement are still deferred.
+  - Vector code is correct but not optimized.
+  - The random C ABI generator does not cover `#simd` types.
 
 ---
 
@@ -595,6 +637,11 @@ RS1, and clang `-O1`/`-O2` are faster on 7 of 9 paired kernels, by up to 5.5× (
   Cranelift 16.7% ([M3 report §18](m3/report/M3-report.md); [`m3/results/m3b-frames.md`](m3/results/m3b-frames.md)).
 - **Compiler memory (M6.5):** 40–63 MiB on the standard workloads; linear growth of about
   15 MiB per 1,000 generated procedures beyond 2,000 ([M6.5 report §8](m6.5/report/M6.5-report.md)).
+- **Repository size (M7.5 census):** the M7 commit tracks 1,312,925 physical lines. 89.3% are
+  raw benchmark results and 4.0% (52,596 lines; 45,262 source lines of code) are the Rust
+  compiler source. A "1.3 million lines" description is accurate as a line count, but it is
+  not the size of the compiler ([docs/CODEBASE-CENSUS.md](docs/CODEBASE-CENSUS.md);
+  [`scripts/census.py`](scripts/census.py); [`m7.5/results/census/`](m7.5/results/census)).
 
 ### 5.5 How findings evolved (corrections and superseded claims)
 
@@ -708,6 +755,8 @@ The full suite with fixed seeds is [`m3/verify.sh`](m3/verify.sh) (30–31 steps
 | M5.5 | 450/450 | [M5.5 §8](m5.5/report/M5.5-COMPLETE-REPORT.md) |
 | M6 | 450 (also with every branch in the far-branch layout) | [M6 §10](m6/report/M6-report.md) |
 | M6.5 | 458 (also with home sharing forced and with far branches) | [M6.5 §10](m6.5/report/M6.5-report.md) |
+| M7 | 651 | [M7 report §7](m7/report/M7-report.md) |
+| M7.5 | 743 (also with home sharing forced, with far branches, and with the OIR verifier on optimized code) | [M7.5 report §16](m7.5/report/M7.5-report.md) |
 
 The corpus is in [`tests/odin/`](tests/odin) ([tests/README.md](tests/README.md)). Tests were
 retired only when their feature became supported, and the reports state that no test was
@@ -806,6 +855,8 @@ does not establish correctness.
 | M5.5 final hardening | 10 min 18 s | 6 reviewers + 80+ probe programs | [FINAL-AUDIT.md](m5.5/report/FINAL-AUDIT.md) |
 | M6 final | 6 min 33 s | 3 reviewers (code reading only) | [M6-AUDIT.md](m6/report/M6-AUDIT.md) |
 | M6.5 final | findings by about 12 min | 3 reviewers | [M6.5-AUDIT.md](m6.5/report/M6.5-AUDIT.md) |
+| M7 final | about 10 min | 3 reviewers + fresh-copy verification | [M7-AUDIT.md](m7/report/M7-AUDIT.md) |
+| M7.5 final | findings by about 12 min | 3 reviewers + author checks | [M7.5-AUDIT.md](m7.5/report/M7.5-AUDIT.md) |
 
 **Wrong-code and data-loss defects, and how they were found:**
 
@@ -821,6 +872,10 @@ does not establish correctness.
 | Returning call before a `-> !` call treated as cold | miscompile introduced in M6 | M6 audit (two reviewers independently) | M6 |
 | Home-sharing interference ignored a read before a coalescing candidate | miscompile introduced in M6.5 | M6.5 audit | M6.5 |
 | 128-bit C-call result high half (latent) | miscompile | exposed by M6 forwarding, corpus | M6 ([M6 §4](m6/report/M6-report.md)) |
+| Eight in M7, among them empty string constants with a non-nil pointer (since M4), `string16` constants read as UTF-8, and the `context` after an early `return` | silent miscompiles, seven older than M7 | ols, the stdlib work, the M7 audit, the final upstream sweep | M7 ([M7 §7](m7/report/M7-report.md)) |
+| Assignment evaluation order (value before the target's address) | silent miscompile, since M3 | upstream `tests/core/compress` (M7.5) | M7.5 ([WORKLOG](m7.5/report/WORKLOG.md)) |
+| File-private `@(init)` procedures of library packages never ran; four `#soa` defects in M7 code | silent miscompiles | upstream `tests/core` packages (M7.5) | M7.5 |
+| Float `simd_reduce_min`/`max` with NaN lanes and signed zeros | silent miscompile, since alpha.2 | M7.5 audit | M7.5 ([M7.5-AUDIT.md](m7.5/report/M7.5-AUDIT.md)) |
 
 The pattern recorded across these milestones is that the hand-written corpus under-sampled real
 library code and unusual code shapes; this was recorded as audit finding A-17 and motivated the
@@ -853,6 +908,7 @@ real-world evaluations and stdlib surveys ([M5-AUDIT.md](m5/report/M5-AUDIT.md))
 | M5.5 | Plus `vili test`, `-collection`, `-define` | 375 targets: 75 agree, 0 wrong outputs, 5 wrong rejections, 181 unsupported feature or option, 114 rejected by official too; `core` survey 74 ok, 0 wrong rejections; parser 3,342/3,347 | [M5.5 §4–5, §7](m5.5/report/M5.5-COMPLETE-REPORT.md); [REALWORLD.md](m5.5/report/REALWORLD.md); [STDLIB-SURVEY.md](m5.5/report/STDLIB-SURVEY.md); [PARSER-SURVEY.md](m5.5/report/PARSER-SURVEY.md) |
 | M6.5 | `#no_bounds_check` and `-no-bounds-check` | The 375 targets give results byte-identical to alpha.1's final run; `tests/core`/`tests/issues` and the stdlib sweep not re-run | [M6.5 §10](m6.5/report/M6.5-report.md) |
 | M7 | Dynamic literals, `[dynamic; N]T`, `#load` family, `bit_field`, `#align` > 16, `#soa`, atomics, endian types, array arithmetic and more | ols and odin-http build and pass functional checks; markdown-preview 6/6 test packages; `core` survey 202 ok, 0 wrong rejections; upstream tests in [M7 §6](m7/report/M7-report.md) | [M7 report](m7/report/M7-report.md); [`m7/results/`](m7/results) |
+| M7.5 | All `simd_*` intrinsics, `#simd` in the C ABI, AArch64 crypto intrinsics, wide bit_sets, `#soa` pointers, and many smaller items | ols with leak checking enforced; four odin-http examples; `core` survey 235 ok, 0 wrong rejections; 375 upstream targets: 156 agree (M7: 123), 0 wrong rejections, 0 internal errors | [M7.5 report §6–7](m7.5/report/M7.5-report.md); [`m7.5/results/`](m7.5/results) |
 
 **Real projects** (ols `d2d09b5`, karl2d `0f9f6a3`, odin-http `5e301be`, markdown-preview
 `8d17653`): none builds completely as of M5.5/M6.5. They stop at dynamic literals (ols),

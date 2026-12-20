@@ -54,8 +54,8 @@ Each step prints `ok` or `FAILED` and the last line of its log. Logs go to `work
 | Step | What it checks |
 |---|---|
 | `build_release`, `fmt`, `test_default` | the build, formatting, Rust unit and integration tests |
-| `corpus` | the regression corpus (`tests/odin/`, about 640 programs): every Vili back end against the official compiler, compared on stdout, stderr and exit status; and, for rejected programs, the error position and category |
-| `stdlib_smoke` | `vili check` of 34 standard-library packages ([scripts/stdlib-smoke.txt](scripts/stdlib-smoke.txt)) |
+| `corpus` | the regression corpus (`tests/odin/`, about 740 programs): every Vili back end against the official compiler, compared on stdout, stderr and exit status; and, for rejected programs, the error position and category |
+| `stdlib_smoke` | `vili check` of 38 standard-library packages ([scripts/stdlib-smoke.txt](scripts/stdlib-smoke.txt)) |
 
 Expected: every step `ok`. The `corpus` line ends `== TOTAL: N passed, 0 failed`.
 
@@ -66,7 +66,7 @@ The quick profile, plus:
 | Step | What it checks |
 |---|---|
 | `clippy_default`, `native_only`, `tree_native_only`, `frontend_only` | lints and tests in the three build configurations; the native-only build contains no LLVM or Cranelift |
-| `corpus_share_homes` | the corpus with a native back-end register option forced on everywhere |
+| `corpus_share_homes`, `corpus_far_branches` | the corpus with two native back-end options forced on everywhere: shared value homes, and the far-branch layout that branch relaxation otherwise uses only for large functions |
 | `gen`, `sem`, `layout`, `abi` | random programs: scalar semantics, M3B semantics, type layouts, the C calling convention |
 | `oir`, `oirmem`, `unwind` | random OIR programs across the back ends and the interpreter; unwind tables |
 | `fuzz` | robustness: mutated programs must never crash any phase |
@@ -88,7 +88,10 @@ The generator (`crates/difftest/src/m7gen.rs`) builds programs from independent 
 - dynamic arrays and maps, and atomics;
 - foreign calls and compile-time constants;
 - register pressure;
-- `bit_field`, `#soa` arrays and array arithmetic.
+- `bit_field`, `#soa` arrays and array arithmetic;
+- (M7.5) `#simd` vectors through their operators and the `simd_*` intrinsics, bit_sets
+  wider than 64 bits, `#soa` pointers and `for &v in`, `[dynamic; N]`, and elements of
+  constant aggregates.
 
 The checks:
 
@@ -106,11 +109,21 @@ scripts/fetch-corpus.sh                       # the four projects, at their pinn
 scripts/project-check.sh odin-http            # about 1 minute
 scripts/project-check.sh markdown-preview     # about 3 minutes
 scripts/project-check.sh ols                  # about 5 minutes
+bash m7.5/scripts/odin_http_examples.sh       # odin-http's complete, readme and routing examples
 ```
 
-The projects are used unmodified. What each check does, and the recorded results: [m7/results/projects/](m7/results/projects/README.md). The fourth project, karl2d, does not build: it needs `matrix` types and Objective-C.
+The projects are used unmodified. What each check does, and the recorded results: [m7.5/results/projects/](m7.5/results/projects/README.md) (M7's: [m7/results/projects/](m7/results/projects/README.md)).
 
-## 6. Benchmarks
+## 6. Upstream tests
+
+```bash
+bash m7.5/scripts/realworld.sh OUT.tsv m5.5/results/realworld/targets.tsv
+python3 -I m7.5/scripts/realworld_compare.py m7.5/results/realworld/realworld-m75-run3.tsv OUT.tsv M7.5 mine
+```
+
+The first command builds and runs 375 targets from upstream's `examples/`, `tests/core`, `tests/internal` and `tests/issues`, and from the four projects, with both compilers, and classifies each (the script's header defines the categories). At M7.5 a run took between 28 and 65 minutes. It needs `scripts/fetch-corpus.sh` first, and leaves the upstream and project checkouts unmodified. The second compares a run with the recorded one. The fourth project, karl2d, does not build: it needs `matrix` types and Objective-C.
+
+## 7. Benchmarks
 
 Benchmarks are on [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Each benchmark there gives:
 
@@ -122,16 +135,16 @@ Timings depend on the machine and its state (power source, temperature, backgrou
 
 ## Approximate times (Apple M2, 8 GB)
 
-These were measured during M7 from a fresh copy of the repository. The copy held the files git would publish, with the dependencies fetched from local mirrors. The machine was on AC power.
+These were measured at M7.5 (2026-12-20) on AC power. The repository was a fresh export: the files Git would publish, in a directory whose path contains a space. Dependencies came from local mirrors (`ODIN_GIT_URL`, `ODIN_RELEASE_TARBALL`, `CORPUS_MIRROR`), and Cargo ran offline. Another long job shared the machine, so these are upper bounds.
 
 | Command | Time |
 |---|---|
-| `scripts/fetch-official.sh` (from local mirrors) | 7 s |
-| `cargo build --release --locked` (clean, Cargo's registry already downloaded) | 1 min 37 s |
-| `scripts/verify.sh quick` (after the build) | 2 min 44 s |
-| `scripts/verify.sh full` | 28 min (measured while other jobs shared the machine; random program generation alone took 10.5 min) |
-| `scripts/fetch-corpus.sh` (from local mirrors) | 5 s |
-| `scripts/project-check.sh odin-http` / `markdown-preview` / `ols` | 1 s / 15 s / 18 s |
+| `scripts/fetch-official.sh` (from local mirrors) | 6 s |
+| `scripts/fetch-corpus.sh` (from local mirrors) | 4 s |
+| `cargo build --release --locked` (clean, Cargo's registry already downloaded) | 1 min 57 s |
+| `scripts/verify.sh quick` (after the build) | about 3 min: its steps took 2 min 58 s within the full run (M7, measured alone: 2 min 44 s) |
+| `scripts/verify.sh full` | 26 min 20 s. The longest steps are random program generation (8 min), the random OIR modules (4 min 20 s), the corpus (2 min 34 s) and its two forced layouts (2 min 32 s). |
+| `scripts/project-check.sh odin-http` / `markdown-preview` / `ols` | 1 s / 14 s / 28 s (M7.5, final candidate) |
 
 Downloads over the network take longer, and the official release is about 60 MB.
 

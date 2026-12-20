@@ -1,0 +1,63 @@
+== GET /
+HTTP/1.1 200 
+content-length: 261
+content-type: text/html
+date: X
+
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <title>Hello, Odin!</title>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+    </head>
+    <body>
+        <h1>Hello, Odin!</h1>
+    </body>
+</html>
+
+== GET /ping
+HTTP/1.1 200 
+content-length: 4
+content-type: text/plain
+date: X
+
+pong
+== GET /api
+HTTP/1.1 200 
+content-type: application/json
+date: X
+transfer-encoding: chunked
+
+{"method":0,"target":"/api","version":{"major":1,"minor":1}}
+== GET /users/alice/comments/42
+HTTP/1.1 200 
+content-length: 23
+content-type: text/plain
+date: X
+
+user alice, comment: 42
+== GET /cookies
+HTTP/1.1 200 
+content-length: 3
+content-type: text/plain
+date: X
+set-cookie: Session=123; Expires=X; Max-Age=10; SameSite=Lax; HttpOnly
+
+Yo!
+== GET /nope
+HTTP/1.1 404 
+content-length: 0
+content-type: text/plain
+date: X
+
+
+== POST /echo
+HTTP/1.1 200 
+content-length: 16
+content-type: text/plain
+date: X
+
+map[hello=world]
+== 20 concurrent GET /
+  20 200

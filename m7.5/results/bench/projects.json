@@ -1,0 +1,322 @@
+{
+ "env": {
+  "vili": {
+   "m7.5": "vili 0.1.0-alpha.2 (unknown revision; arm64 macOS; backends: cranelift, native, native-baseline; Odin language and libraries: dev-2026-12)",
+   "m7": "vili 0.1.0-alpha.2 (unknown revision; arm64 macOS; backends: cranelift, native, native-baseline; Odin language and libraries: dev-2026-12)",
+   "alpha2": "vili 0.1.0-alpha.2 (unknown revision; arm64 macOS; backends: cranelift, native, native-baseline; Odin language and libraries: dev-2026-12)"
+  },
+  "vili_tree": "d9605016fe6e1748589a0c8263951864838c21e8 + uncommitted changes",
+  "official": "<repo>/third_party/odin-release/odin-macos-arm64-nightly+2026-12-01/odin version dev-2026-12-nightly:709b1cf",
+  "machine": "arm64",
+  "chip": "Apple M2",
+  "memory_bytes": 8589934592,
+  "macos": "27.2.1",
+  "power": "Now drawing from 'AC Power'",
+  "low_power_mode": false,
+  "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+  "time": "2026-12-20 16:38:42"
+ },
+ "method": "hyperfine --warmup 3 --runs 10 (wall clock, median); /usr/bin/time -l (one run: instructions retired, peak RSS); batches with CV > 5% re-run at most twice (all kept)",
+ "projects": {
+  "ols": {
+   "official -o:none": {
+    "builds": true,
+    "wall_median_s": 1.043233458,
+    "wall_cv": 0.025971054033550683,
+    "batches": [
+     {
+      "median_s": 1.043233458,
+      "mean_s": 1.0455564458,
+      "stddev_s": 0.027154202948999007,
+      "min_s": 1.018510458,
+      "max_s": 1.105946167,
+      "cv": 0.025971054033550683,
+      "times_s": [
+       1.021820416,
+       1.105946167,
+       1.022379042,
+       1.052408833,
+       1.018510458,
+       1.055670833,
+       1.034058083,
+       1.057894542,
+       1.024537125,
+       1.062338959
+      ]
+     }
+    ],
+    "instructions": 38075767483,
+    "peak_rss": 698548224,
+    "exe_bytes": 4393736,
+    "text_bytes": 2962116
+   },
+   "official -o:minimal": {
+    "builds": true,
+    "wall_median_s": 1.038447896,
+    "wall_cv": 0.026750275863420735,
+    "batches": [
+     {
+      "median_s": 1.038447896,
+      "mean_s": 1.0418717293,
+      "stddev_s": 0.02787035617307421,
+      "min_s": 1.005231292,
+      "max_s": 1.109792792,
+      "cv": 0.026750275863420735,
+      "times_s": [
+       1.048893125,
+       1.044453,
+       1.027471375,
+       1.048208,
+       1.051522542,
+       1.02669975,
+       1.024002625,
+       1.005231292,
+       1.032442792,
+       1.109792792
+      ]
+     }
+    ],
+    "instructions": 34490892288,
+    "peak_rss": 729137152,
+    "exe_bytes": 3880040,
+    "text_bytes": 2455292
+   },
+   "vili-m7.5 native": {
+    "builds": true,
+    "wall_median_s": 0.35682589600000003,
+    "wall_cv": 0.01092194278557797,
+    "batches": [
+     {
+      "median_s": 0.35682589600000003,
+      "mean_s": 0.35717613330000003,
+      "stddev_s": 0.0039010572922765704,
+      "min_s": 0.35141145900000004,
+      "max_s": 0.36303612500000004,
+      "cv": 0.01092194278557797,
+      "times_s": [
+       0.36303612500000004,
+       0.356668209,
+       0.35698358300000005,
+       0.35141145900000004,
+       0.353957583,
+       0.35517658300000005,
+       0.36097070800000003,
+       0.36260575,
+       0.35706912500000004,
+       0.35388220800000003
+      ]
+     }
+    ],
+    "instructions": 3282258367,
+    "peak_rss": 141852672,
+    "exe_bytes": 3604680,
+    "text_bytes": 2728280,
+    "phase_instructions": {
+     "startup": 19911707,
+     "parse": 665320714,
+     "check": 946311669,
+     "lower": 581514850,
+     "verify": 62774693,
+     "codegen": 924049662,
+     "write_object": 2381036,
+     "link": 1371605
+    }
+   },
+   "vili-m7 native": {
+    "builds": true,
+    "wall_median_s": 0.35272641650000003,
+    "wall_cv": 0.0030137633642545567,
+    "batches": [
+     {
+      "median_s": 0.35272641650000003,
+      "mean_s": 0.3525820833,
+      "stddev_s": 0.0010625989655420884,
+      "min_s": 0.35106950000000003,
+      "max_s": 0.35395829100000004,
+      "cv": 0.0030137633642545567,
+      "times_s": [
+       0.352765708,
+       0.35106950000000003,
+       0.351126417,
+       0.353347625,
+       0.35395829100000004,
+       0.351985584,
+       0.35169725,
+       0.353428625,
+       0.35375470800000003,
+       0.35268712500000005
+      ]
+     }
+    ],
+    "instructions": 3184780772,
+    "peak_rss": 140738560,
+    "exe_bytes": 3637896,
+    "text_bytes": 2751332,
+    "phase_instructions": {
+     "startup": 19917093,
+     "parse": 666434138,
+     "check": 926817806,
+     "lower": 568836544,
+     "verify": 62538461,
+     "codegen": 917571429,
+     "write_object": 2417784,
+     "link": 1421194
+    }
+   },
+   "vili-alpha2 native": {
+    "builds": false,
+    "error": "<repo>/third_party/corpus/ols/src/server/ast.odin(14:36) Error: [unsupported] compound literals of dynamic arrays and maps ('#+feature dynamic-literals') are not supported by Vili yet"
+   }
+  },
+  "odin-http": {
+   "official -o:none": {
+    "builds": true,
+    "wall_median_s": 0.33876883350000003,
+    "wall_cv": 0.017458703995627118,
+    "batches": [
+     {
+      "median_s": 0.33876883350000003,
+      "mean_s": 0.3373519125,
+      "stddev_s": 0.0058897271826962,
+      "min_s": 0.324487166,
+      "max_s": 0.345176417,
+      "cv": 0.017458703995627118,
+      "times_s": [
+       0.324487166,
+       0.343435084,
+       0.336529583,
+       0.33289666700000003,
+       0.345176417,
+       0.339903208,
+       0.33388404200000005,
+       0.33966929100000004,
+       0.33887879200000004,
+       0.338658875
+      ]
+     }
+    ],
+    "instructions": 7843461851,
+    "peak_rss": 382271488,
+    "exe_bytes": 796464,
+    "text_bytes": 494424
+   },
+   "official -o:minimal": {
+    "builds": true,
+    "wall_median_s": 0.3167580835,
+    "wall_cv": 0.027909662934082705,
+    "batches": [
+     {
+      "median_s": 0.3167580835,
+      "mean_s": 0.3169039377,
+      "stddev_s": 0.008844682083690545,
+      "min_s": 0.305672584,
+      "max_s": 0.33040866700000004,
+      "cv": 0.027909662934082705,
+      "times_s": [
+       0.33040866700000004,
+       0.313420542,
+       0.314433334,
+       0.30690475,
+       0.308022917,
+       0.32948175,
+       0.319082833,
+       0.305672584,
+       0.322393333,
+       0.319218667
+      ]
+     }
+    ],
+    "instructions": 6834668623,
+    "peak_rss": 380420096,
+    "exe_bytes": 680720,
+    "text_bytes": 373028
+   },
+   "vili-m7.5 native": {
+    "builds": true,
+    "wall_median_s": 0.1484569375,
+    "wall_cv": 0.006914011704975416,
+    "batches": [
+     {
+      "median_s": 0.1484569375,
+      "mean_s": 0.1483753417,
+      "stddev_s": 0.001025868849243527,
+      "min_s": 0.14689075000000001,
+      "max_s": 0.14990408300000002,
+      "cv": 0.006914011704975416,
+      "times_s": [
+       0.14990408300000002,
+       0.148825958,
+       0.14795175000000002,
+       0.149735042,
+       0.148241292,
+       0.14689075000000001,
+       0.148812792,
+       0.148672583,
+       0.146948417,
+       0.14777075
+      ]
+     }
+    ],
+    "instructions": 1095841896,
+    "peak_rss": 57950208,
+    "exe_bytes": 957968,
+    "text_bytes": 540924,
+    "phase_instructions": {
+     "startup": 19806624,
+     "parse": 431084785,
+     "check": 213970894,
+     "lower": 137405498,
+     "verify": 15812814,
+     "codegen": 226951580,
+     "write_object": 916153,
+     "link": 1392302
+    }
+   },
+   "vili-m7 native": {
+    "builds": true,
+    "wall_median_s": 0.14512285400000002,
+    "wall_cv": 0.02942195683525775,
+    "batches": [
+     {
+      "median_s": 0.14512285400000002,
+      "mean_s": 0.1470577001,
+      "stddev_s": 0.004326725304634479,
+      "min_s": 0.143588834,
+      "max_s": 0.157735167,
+      "cv": 0.02942195683525775,
+      "times_s": [
+       0.157735167,
+       0.150172625,
+       0.148719875,
+       0.145601583,
+       0.144132,
+       0.144447833,
+       0.147058209,
+       0.144644125,
+       0.14447675000000001,
+       0.143588834
+      ]
+     }
+    ],
+    "instructions": 1041748014,
+    "peak_rss": 57819136,
+    "exe_bytes": 957776,
+    "text_bytes": 549360,
+    "phase_instructions": {
+     "startup": 19844391,
+     "parse": 431363027,
+     "check": 207994406,
+     "lower": 134316542,
+     "verify": 15982626,
+     "codegen": 227214750,
+     "write_object": 937989,
+     "link": 1377846
+    }
+   },
+   "vili-alpha2 native": {
+    "builds": false,
+    "error": "<repo>/third_party/odin/core/nbio/impl_posix.odin(25:13) Error: [unsupported] '[dynamic; QUEUE_SIZE]kq.KEvent' is not supported by Vili yet"
+   }
+  }
+ }
+}

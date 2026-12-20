@@ -1,6 +1,6 @@
 # Architectural decisions
 
-Written in M7 (AI-assisted, no independent review). Every entry is taken from the repository's own records: milestone reports,
+Written in M7, with §15–16 added in M7.5 (AI-assisted, no independent review). Every entry is taken from the repository's own records: milestone reports,
 `docs/`, `ROADMAP.md`, the M7 work log, and module comments. Alternatives are listed only
 when a record names them. Where the record is thin, the entry says so, and where no
 rationale was recorded, it says "rationale not recorded". Decision ids such as D2a, D8
@@ -295,6 +295,40 @@ repository; the ids are cited by `docs/M1-PROGRESS.md`, `docs/M1-SUBSET.md`,
   - `crates/vili/src/types/table.rs:475-485`;
   - `crates/vili/src/lower.rs:1399-1406`.
 
+## 15. 16-byte vectors as one OIR value type; everything else lane by lane (M7.5)
+
+- **Context.** Before M7.5, every `#simd` operation was lowered to a loop over lanes in memory. M7.5's brief asked for SIMD compatibility while keeping the native-only release architecture and compile latency.
+- **Decision.**
+  - OIR gained one value type, `V128`, and six instructions on it (`VBin`, `VUn`, `VCmp`, `VSplat`, `VInsert`, `VSelect`), each naming its lane type and count.
+  - Lowering uses them only for 16-byte vectors whose operation has one NEON instruction or a short sequence. All other operations, and vectors of other sizes, stay lane loops.
+  - Between operations a vector is a memory value, as in official `-o:none`.
+  - A vector live across a call is spilled, because Darwin preserves only the low 64 bits of v8–v15.
+- **Alternatives recorded.**
+  - Keeping lane loops everywhere, the state before M7.5. Its speed was not recorded. The first recorded SIMD benchmark already used `V128` for some operations. It was 3.56× slower than official `-o:none` on saturating addition, which was then still lowered lane by lane.
+  - A general vector type for every size: not recorded as considered.
+- **Rationale.** One fixed-width type covers the NEON register size with few new instructions, which the interpreter and the Cranelift backend can also implement. Keeping vectors in memory between operations avoided store-forwarding stalls that made an early build 2.6× slower on one kernel (work log). The interpreter and Cranelift implementing all six keeps the three-executor comparison.
+- **Trade-offs accepted.**
+  - No vector register allocation across operations.
+  - Some intrinsics remain lane loops (`docs/SIMD.md` lists which).
+  - Vector code is 5–6× slower than official `-o:speed` and Clang `-O2` on the M7.5 kernels.
+- **Recorded in.**
+  - `docs/NATIVE-BACKEND.md` §13;
+  - `docs/SIMD.md`;
+  - `m7.5/report/WORKLOG.md`, "SIMD, after the intrinsics".
+
+## 16. `vili test` runs each test in its own process (M7.5)
+
+- **Context.** M7's `vili test` ran every test in one process with no tracking allocator: a panic ended the run, and `ODIN_TEST_FAIL_ON_BAD_MEMORY` checked nothing (M7 report). Upstream's runner uses a thread pool, with signal handlers that recover from a failing test.
+- **Decision.** The generated runner forks one process per test. Signal handlers in the child honour `testing.expect_assert` and `expect_signal` with upstream's matching rules, and each test gets upstream's tracking allocator.
+- **Alternatives recorded.** None beyond upstream's thread pool, which is noted as not implemented: tests run one at a time.
+- **Rationale.** Not recorded beyond the effect: a panic, failed assertion or signal fails one test and the run goes on.
+- **Trade-offs accepted.**
+  - No parallelism and no timeouts.
+  - A test calling `os.exit` ends only its own process, where official's runner exits (found by the M7.5 audit; KNOWN-LIMITATIONS).
+- **Recorded in.**
+  - `m7.5/report/WORKLOG.md`, "`vili test` runner rework";
+  - `crates/vili/src/loader.rs` (`TEST_RUNNER_TEMPLATE`).
+
 ---
 
 ## Where the record is thin
@@ -303,4 +337,5 @@ repository; the ids are cited by `docs/M1-PROGRESS.md`, `docs/M1-SUBSET.md`,
 - **Unmodified runtime** (§5): no primary record of the rationale (D4).
 - **Endian representation split** (§14): rationale not recorded.
 - **Slot alignment cap** (§13): only "backends unchanged" is recorded.
+- **Process per test** (§16): no rationale recorded beyond the effect.
 - **Plan decisions** (D1–D11) are cited by id, but the plan document is not in the repository.

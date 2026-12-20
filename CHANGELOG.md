@@ -4,26 +4,52 @@ All notable changes to Vili. Versions follow [Semantic Versioning](https://semve
 Vili is `0.x`, any release may change behaviour. Each release links to the milestone reports
 that hold the measurements and the evidence.
 
-## Unreleased (M7) — draft
+## 0.1.0-alpha.3 — 2026-12-20
 
-**Not released.** This section is a draft for the next release: it has no version number or
-date, and its contents may change before a release. Milestone M7 (real-world Odin
-compatibility). Evidence: [m7/report/WORKLOG.md](m7/report/WORKLOG.md),
-[m7/report/M7-AUDIT.md](m7/report/M7-AUDIT.md), [m7/results/](m7/results).
+The first release since alpha.2. It contains two milestones: M7 (real-world Odin
+compatibility) and M7.5 (compatibility hardening, SIMD and engineering assurance).
+Evidence: [m7/report/](m7/report), [m7/results/](m7/results),
+[m7.5/report/](m7.5/report) and [m7.5/results/](m7.5/results).
 
 ### Real-world projects
 
-- ols builds unmodified, passes 1081 of 1081 of its tests under `vili test` (official: 1081
-  of 1081; Vili's runner is weaker) and gave LSP responses identical to official's build in
-  3 of 3 scripted sessions.
-- odin-http's `examples/minimal` builds unmodified and gave responses identical to
-  official's build in an HTTP probe that includes 50 concurrent requests.
+- ols builds unmodified and passes 1081 of 1081 of its tests under `vili test`, with leak
+  and bad-free checking enforced (`ODIN_TEST_FAIL_ON_BAD_MEMORY`; official: 1081 of 1081).
+  Its LSP responses were identical to official's build in 3 of 3 scripted sessions.
+- odin-http: `examples/minimal`, `complete`, `readme` and `routing` build unmodified and
+  give responses identical to official's builds (HTTP probes with concurrent requests).
 - markdown-preview's six test packages (281 tests) pass with both compilers; its app needs
   Objective-C and is not built.
 - karl2d still does not build: `matrix`, then Objective-C on macOS.
 
+### SIMD (M7.5)
+
+- All 71 of upstream's `simd_*` intrinsics, with NEON instructions on the native backend
+  for 16-byte vectors (saturating arithmetic, per-lane shifts, lane insert and broadcast,
+  whole-register copies) and upstream's out-of-range rules. Support matrix:
+  [docs/SIMD.md](docs/SIMD.md).
+- `#simd` parameters and results of `"c"` procedures, following AAPCS64 and checked against
+  Apple Clang, including homogeneous short-vector aggregates and callbacks from C.
+- The AArch64 LLVM intrinsics that `core:simd/arm`, `core:hash` and `core:crypto` bind to
+  (CRC32, `pmull64`, dot products, SHA-1/256/512, AES), expanded inline.
+- `#simd` element types and lengths that upstream refuses are now refused.
+- Not supported: `simd_*` intrinsics that compute on `f16` lanes. Some operations are
+  lowered lane by lane: correct, but slower than one NEON instruction.
+
 ### Language
 
+- (M7.5) `#soa` pointers (`&s[i]`, `#soa ^T`), `for &v in` over `#soa` arrays,
+  `#soa[dynamic; N]T`, and `#soa` array literals with positional elements.
+- (M7.5) bit_sets wider than 64 bits with an array underlying type (`bit_set[E; [4]u64]`).
+- (M7.5) Global and static `any` variables with constant initializers; constant slices as
+  global initializers; constant aggregates as constant polymorphic arguments; comparison
+  of constant compound literals; `#hash` of any constant string; static locals initialized
+  from constants.
+- (M7.5) `intrinsics.type_enum_is_contiguous`, `type_core_type` (reached by
+  `core:math/rand`) and `type_elem_type`; `fused_mul_add`, and `sqrt` of `#simd` vectors
+  (reached by `core:simd`).
+- (M7.5) A constant parameter whose type uses a name bound by an earlier parameter
+  (`box: Box($T), $f: proc(^T)`, `$N: T`).
 - `[dynamic; N]T` fixed-capacity dynamic arrays.
 - Dynamic array and map literals (`#+feature dynamic-literals`, `-dynamic-literals`).
 - Atomics: loads, stores, exchange, compare-exchange, read-modify-write operations and
@@ -32,8 +58,8 @@ compatibility). Evidence: [m7/report/WORKLOG.md](m7/report/WORKLOG.md),
 - `bit_field` types, including `using` bit_fields in structs.
 - `#align` up to 4096; `#min_field_align` and `#max_field_align`.
 - `#soa[N]T`, `#soa[]T` and `#soa[dynamic]T` with upstream's layout, `soa_zip`/`soa_unzip`
-  and the runtime's `*_soa` procedures. `#soa` pointers, `for &v in` over `#soa`,
-  `#soa[dynamic; N]T`, `#soa_split` and `#soa` literals are refused.
+  and the runtime's `*_soa` procedures. `#soa_split` and literals of `#soa` slices and
+  dynamic arrays are refused.
 - Array programming on fixed arrays, enumerated arrays and `#simd` vectors.
 - Enums and bit_sets with endian-specific base types.
 - `#load`, `#load_directory`, `#exists`, `#load_hash`, `#hash`, `#location`, with
@@ -46,67 +72,136 @@ compatibility). Evidence: [m7/report/WORKLOG.md](m7/report/WORKLOG.md),
   default; two-value `&m[k]` and `&u.(T)`.
 - Complex and quaternion arithmetic, `conj`, `abs`; run-time `f16` arithmetic.
 - Intrinsics: `alloca` (native backend), `read_cycle_counter` and its frequency,
-  `simd_shuffle`, `swizzle`, `prefetch_*`, `likely`/`unlikely`, `type_has_field`,
-  `type_field_type`, `type_merge`, `type_base_type`, `offset_of_by_string`, `c_va_list`
-  with `c_va_end`, `c_va_copy` and scalar `c_va_arg`.
+  `swizzle`, `prefetch_*`, `likely`/`unlikely`, `type_has_field`, `type_field_type`,
+  `type_merge`, `type_base_type`, `offset_of_by_string`, `c_va_list` with `c_va_end`,
+  `c_va_copy` and scalar `c_va_arg`.
+
+### `vili test` (M7.5)
+
+- Each test runs in its own process: a panic, failed assertion or signal fails that test
+  and the run continues; `testing.expect_assert` and `expect_signal` work.
+- Upstream's tracking allocator per test: leaks and bad frees are reported, and fail the
+  test with `ODIN_TEST_FAIL_ON_BAD_MEMORY`; `testing.expect_leaks` works.
+- `ODIN_TEST_RANDOM_SEED`, `ODIN_TEST_NAMES`, `ODIN_TEST_LOG_LEVEL`, expected failures;
+  tests declared inside `when` blocks are found.
+- Still different from upstream's runner: no thread pool, no timeouts, other output
+  options ignored ([docs/release/KNOWN-LIMITATIONS.md](docs/release/KNOWN-LIMITATIONS.md)).
 
 ### Standard library
 
-- Whole-package checks of 202 of the 272 `core` directories pass with both compilers (74
-  at the start of M7), including `sync`, `thread`, `net`, `nbio`, `time`, `encoding/json`,
-  `encoding/cbor` and 47 of the 65 `crypto` directories. 55 still stop at a named
-  unsupported feature, mostly SIMD and Objective-C. The survey found no wrong rejections.
+- Whole-package checks of 235 of the 272 `core` directories pass with both compilers (202
+  at the end of M7, 74 at its start), including all 65 `crypto` directories and
+  `core:simd`. 23 stop at a named unsupported feature (matrices, Objective-C, system calls,
+  `f16` arithmetic and a few others); the other 14 fail with the official compiler too.
+  The survey found no wrong rejections (`m7.5/results/stdlib/survey-final.tsv`).
 
 ### Fixed
 
-- Silent miscompilations: `abs` of `-0.0` and negative NaN kept the sign (since M4); `""`
-  constants had a non-nil data pointer, which made ols abort when freeing one (since M4);
-  a named argument for a variadic parameter was taken as one element; constant
+- (M7.5) **Silent miscompilation:** in an assignment, Vili evaluated the right-hand side
+  before the target's address (its index expressions, map keys and the pointers it goes
+  through); upstream does the reverse. Any assignment whose two sides both have side
+  effects, such as `data[i + int(next(g) % n)] = u8(next(g))`, stored a different value or
+  to a different place. Present since M3, the first milestone with arrays (checked with
+  the stored M3, M4 and M5 builds); found when upstream's `tests/core/compress` first
+  built (its LZ4, LZMA and PPMd tests failed). Every assignment form now follows
+  upstream's order (`=`, `op=`, several targets).
+- (M7.5) **Silent miscompilation:** `@(init)` procedures declared `@(private="file")` in a
+  library package never ran. `core:image/jpeg` has one, and progressive JPEG decoding was
+  wrong without it.
+- (M7.5) Four silent miscompilations in M7's `#soa` lowering, which had not been released:
+  `&s[i][j]` and `for &v in s[i]` (an element of an array type) wrote to a temporary copy;
+  `for v in s[i]` read a snapshot instead of each lane as its iteration starts; and a
+  gathered element left the padding between fields uninitialized, so comparing it with an
+  equal value could give false. Found by running upstream's `tests/core/runtime`.
+- (M7.5) **Silent miscompilation:** float `simd_reduce_min` and `simd_reduce_max` returned
+  NaN when the first lane was NaN, and did not order -0.0 below +0.0. Upstream skips NaN
+  lanes and orders signed zeros (`llvm.vector.reduce.fmin`/`fmax`). Present in alpha.2;
+  found by the M7.5 final audit.
+- (M7.5) Wrong rejections, most found by running upstream's own tests: comparing a union
+  with a converted variant; implicit selectors typed from context; `#hash` of a
+  non-literal constant; a name declared later in the scope; static locals with constant
+  aggregate initializers; constant aggregate polymorphic arguments; the `Type_Info`
+  variant shim; a struct-literal field name form; multi-value calls in array literals.
+- (M7.5) An empty slice literal `[]T{}` is nil, as upstream.
+- (M7.5) Constants of union types: a variable initialized from `UC : U : 7` stopped Vili
+  with an internal error, and `UC :: U(7)` was refused as not constant. Found by the M7.5
+  final audit.
+- (M7.5) `x in s` on a bit_set that holds bits outside its declared range (possible only
+  through `transmute`) now reads the stored bit, as upstream; Vili answered false. Found by
+  the M7.5 final audit.
+- (M7.5) Missing diagnostics added: use of `@(private)` and `#+private` declarations from
+  another package; names promoted twice by `using` fields of one struct; type assertions
+  on constants; constant compound literals that store a value in an `any` field.
+- (M7.5) `vili test` found no tests declared inside `when` blocks.
+- Silent miscompilations (M7): `abs` of `-0.0` and negative NaN kept the sign (since M4);
+  `""` constants had a non-nil data pointer, which made ols abort when freeing one (since
+  M4); a named argument for a variadic parameter was taken as one element; constant
   `count_*` of `u128` values above `max(i128)` folded to 0 (since M5); `~` on a boolean
-  differed from official at run time; found by the final audit, `soa_zip` with named
-  arguments out of field order; and, found by the final sweep of upstream tests,
-  `string16("...")` conversions and constant `string16` lengths used UTF-8, and after a
-  `return` inside a nested block the rest of the procedure used the caller's `context`
-  (deferred statements now also see the context of their `defer`, as upstream).
-- Wrong rejections found by the final sweep: a struct value broadcast to a nested array
-  (a regression introduced earlier in M7), and two `#+private file` files declaring the
-  same name.
+  differed from official at run time; `soa_zip` with named arguments out of field order;
+  `string16("...")` conversions and constant `string16` lengths used UTF-8; after a
+  `return` inside a nested block the rest of the procedure used the caller's `context`.
+- Wrong rejections (M7), among others: a struct value broadcast to a nested array, two
+  `#+private file` files declaring the same name, indexing through `^string`, `~` on
+  bit_sets, untyped shift amounts, compound-literal arguments in procedure-group calls,
+  local types used before their declaration (upstream issues 7430 and 7502), `'\uD800'`.
+- Missing diagnostics added (M7): a variable index into a constant, enumerated array
+  literals without `#partial`, `offset_of` typed as `uintptr`, constant `cstring` to
+  pointer casts, misaligned atomics through `transmute`, foreign declarations of one
+  symbol with dissimilar signatures.
 - An internal error on `for e in E` over an empty enum; a compile failure on
-  `alloca(0, N)` in native fast mode.
-- Wrong rejections fixed, among others: indexing through `^string`, `~` on bit_sets,
-  untyped shift amounts, compound-literal arguments in procedure-group calls, local types
-  used before their declaration (upstream issues 7430 and 7502), `'\uD800'`.
-- Missing diagnostics added: a variable index into a constant, enumerated array literals
-  without `#partial`, `offset_of` typed as `uintptr`, constant `cstring` to pointer casts,
-  misaligned atomics through `transmute`, foreign declarations of one symbol with
-  dissimilar signatures.
-- `vili run -out:name` with a bare file name looked the program up on `PATH`.
+  `alloca(0, N)` in native fast mode; `vili run -out:name` with a bare file name looked the
+  program up on `PATH`.
 
 ### Verification and documentation
 
+- (M7.5) Of the 13 compiler invariants M7 listed as unchecked, six are now checked and one
+  partly, each check with a negative test. The other six are documented with the reason
+  they are left as they are ([docs/INVARIANTS.md](docs/INVARIANTS.md) §9). The OIR
+  verifier also runs on optimized OIR in debug builds (or with `VILI_VERIFY_OPT=1`).
+- (M7.5) A 30-minute internal, AI-assisted final audit, not an independent or human review
+  ([m7.5/report/M7.5-AUDIT.md](m7.5/report/M7.5-AUDIT.md)). It found one silent
+  miscompilation, one internal error and four other defects, all fixed with tests above;
+  six minor items are recorded, five of them in KNOWN-LIMITATIONS.
+- (M7.5) The verification was re-run from a clean export of the published files, with
+  dependencies from local mirrors ([VERIFYING.md](VERIFYING.md)).
+- (M7.5) Of the 17 open findings of the M7 maintainability review, 16 are fixed and one
+  partly, each with a recorded status ([m7.5/report/MAINTAINABILITY-RESOLUTION.md](m7.5/report/MAINTAINABILITY-RESOLUTION.md)).
+- (M7.5) A codebase census ([docs/CODEBASE-CENSUS.md](docs/CODEBASE-CENSUS.md)): the
+  repository's 1.3 million lines are mostly recorded benchmark data; the compiler is about
+  50,000 lines of Rust code (45,000 at M7; tests and comments not counted).
+- (M7.5) The real-world sweep of 375 upstream test targets was reviewed for harness errors
+  and re-run; the fuzzer covers SIMD, wide bit_sets, `#soa` pointers and constant
+  aggregates.
 - `difftest m7fuzz`: structure-aware differential fuzzing with official as the oracle.
 - `scripts/`: fetch and verify the official compiler and the project corpus; `verify.sh
   quick|full`; standard-library smoke check; project checks. See
   [VERIFYING.md](VERIFYING.md).
-- CI: `differential` and `release` jobs, and a weekly full profile. They had not yet run
-  on GitHub at the end of M7.
-- [docs/INVARIANTS.md](docs/INVARIANTS.md), [docs/DECISIONS.md](docs/DECISIONS.md),
-  [REVIEW-GUIDE.md](REVIEW-GUIDE.md); a maintainability review
-  ([m7/report/MAINTAINABILITY-REVIEW.md](m7/report/MAINTAINABILITY-REVIEW.md)); ten
-  documentation statements corrected to match the code.
+- CI: `differential` and `release` jobs, and a weekly full profile.
+- [docs/DECISIONS.md](docs/DECISIONS.md), [REVIEW-GUIDE.md](REVIEW-GUIDE.md); the M7
+  maintainability review ([m7/report/MAINTAINABILITY-REVIEW.md](m7/report/MAINTAINABILITY-REVIEW.md)).
 
 ### Performance
 
-In these measurements, compiler instructions are 1.006–1.012× alpha.2's and
-generated-code instructions 0.999–1.001×, on the 12 M6.5 workloads. Generated-code wall
-time was not re-measured. Vili built ols in 445 ms against 1645 ms for official `-o:none`
-(134 against 664 MiB peak). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+- (M7.5) Measured on 2026-12-20 against M7 and alpha.2 built from their commits
+  ([m7.5/report/M7.5-report.md](m7.5/report/M7.5-report.md) §12–14):
+  - **Compiler:** on the 12 benchmark programs, M7.5 retires 0.988–1.006× the
+    instructions of M7, and its whole-build wall time is 0.994–1.011× M7's. On ols and
+    odin-http it retires 1.1% and 0.7% more instructions than M7. ols builds in 357 ms
+    with 135 MiB of peak memory (official `-o:none`: 1043 ms and 666 MiB).
+  - **Generated code:** 0.988–1.001× M7's instructions; run time 0.23–0.93× official
+    `-o:none` and 0.55–1.17× `-o:minimal`. `__text` is 3–17% smaller than M7's, because the
+    runtime's `#simd` procedures (`memory_equal`, `memory_compare`, ChaCha8 refill) now use
+    vector instructions.
+  - **SIMD kernels:** five vector kernels take 0.28–1.48× as long as official `-o:none`
+    code; official `-o:speed` and Apple Clang `-O2` are much faster ([docs/SIMD.md](docs/SIMD.md)).
+- M7 re-measured instruction counts only: its compiler retired 0.6–1.2% more instructions
+  than alpha.2's, and its generated code the same within 0.1%.
 
 ### Known limitations
 
-Deferred: Objective-C, comprehensive SIMD (38 `simd_*` intrinsics), matrices,
-`-build-mode:static` and `shared`, inline assembly and `syscall`, specialised map lowering.
-Open audit items and official-compiler defects that Vili does not reproduce are listed in
+Deferred: Objective-C, matrices, `-build-mode:static` and `shared`, inline assembly and
+`syscall`, specialised map lowering, escape analysis. Missing features, missing
+diagnostics and official-compiler defects that Vili does not reproduce are listed in
 [docs/release/KNOWN-LIMITATIONS.md](docs/release/KNOWN-LIMITATIONS.md).
 
 ## 0.1.0-alpha.2 — 2026-12-19

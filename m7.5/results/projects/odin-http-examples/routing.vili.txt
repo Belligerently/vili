@@ -1,0 +1,43 @@
+== GET /
+HTTP/1.1 200 
+content-length: 122
+content-type: text/html
+date: X
+
+
+        <html>
+            <body>
+                <h1>Welcome to the front page!</h1>
+            </body>
+        </html>
+== GET /nope
+HTTP/1.1 404 
+content-length: 40
+content-type: text/plain
+date: X
+
+Welcome, could not find the path "/nope"
+== GET /a/b?c=d
+HTTP/1.1 404 
+content-length: 39
+content-type: text/plain
+date: X
+
+Welcome, could not find the path "/a/b"
+== POST /ping
+HTTP/1.1 200 
+content-type: application/json
+date: X
+transfer-encoding: chunked
+
+{"message":"Hello Vili!"}
+== 20 concurrent GET /
+  20 200
+== GET /hello/world
+HTTP/1.1 200 
+content-length: 12
+content-type: text/plain
+date: X
+
+Hello, world
+examples/routing/main.odin(45:3) runtime assertion: response has already been sent

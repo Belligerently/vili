@@ -417,3 +417,57 @@ report has the measurements.
 - The address-folding overflow fixed in M6 (finding 2) now has its regression test,
   `address_folding_wraps_on_huge_constant_indices`, which panics in a debug build when the
   folding uses unchecked `*` or `+`.
+
+## 13. M7.5: vectors, SIMD ABI, evaluation order
+
+### 16-byte vectors (`V128`)
+
+- **OIR.** M7.5 added one value type, `V128`, and six instructions on it:
+  - `VBin` (lane-wise arithmetic, bitwise, min/max, saturating and shift operations);
+  - `VUn`, `VCmp` (all-ones or zero lanes), `VSplat`, `VInsert` and `VSelect` (bitwise).
+  Each names its lane type and count (`Lanes`). The verifier checks operand types and lane
+  shapes. The interpreter and the Cranelift backend implement all six, so the corpus
+  compares the three executors on them.
+- **Which vectors.** Lowering emits these only for 16-byte `#simd` vectors whose operation
+  has a single NEON instruction (or a short sequence). Every other vector operation, and
+  every vector of another size, stays a lane loop over memory, as before M7.5.
+  `docs/SIMD.md` lists which intrinsics take which path.
+- **Registers.** `V128` values are allocated to q registers. Darwin arm64 preserves only
+  the low 64 bits of v8–v15 across calls, so a vector live across a call is spilled to a
+  16-byte-aligned stack slot (`str q`/`ldr q`). A vector is never kept in a callee-saved
+  register over a call.
+- **Memory model.** Between operations a vector is a memory value, as in official
+  `-o:none`: an operation loads its operands with `ldr q` and stores its result with
+  `str q`. Broadcasts, literals and copies of 16-byte vectors are whole-register
+  operations. This avoids reading a vector back with one 16-byte load from narrower
+  stores, a store-forwarding stall that made early M7.5 builds up to 2.6× slower on one
+  benchmark.
+- **Encoder.** New encoders for the NEON instructions used: three-register arithmetic,
+  compares, moves, `dup`, `ins`, negation and rounding. The unit test `enc::tests::vectors`
+  checks 58 encodings against the words Apple Clang 21 produces for the same instructions.
+  The random encoding validator (`difftest enc`, 30,000 encodings against `llvm-mc`) does
+  not generate vector instructions, so their coverage is that fixed table plus the
+  programs that run them.
+
+### SIMD in the C ABI
+
+`abi::hva` recognizes homogeneous short-vector aggregates, structs or arrays of one to four
+identical 8- or 16-byte vectors. They are passed in consecutive SIMD registers, as in
+AAPCS64 and upstream's `lbAbiArm64`. `docs/SIMD.md` gives the rules. The randomized ABI
+generator does not produce `#simd` types; the hand-written fixture `tests/odin/abi/abi_simd`
+covers them against Apple Clang.
+
+### Library calls
+
+`intrinsics.fused_mul_add` and the `f64` form of `simd_approx_recip_sqrt` call the C
+library's `fma`/`fmaf`. These are correctly rounded, so they match upstream's `llvm.fma`.
+
+### Evaluation order of assignments (a lowering change, not a backend change)
+
+M7.5 corrected the order in which an assignment evaluates its target's address and its
+value. Upstream evaluates the address first. The fix holds the address in a local while
+the right-hand side is evaluated (`Lower::hold_place`), since OIR values are block-local
+and the right-hand side may create blocks. These locals are ordinary locals for register
+assignment and home sharing. In the benchmark programs they add 4–20 bytes to a few
+runtime procedures and do not change instruction counts measurably (M7.5 report,
+"Performance").

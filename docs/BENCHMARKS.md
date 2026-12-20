@@ -26,7 +26,44 @@ Vili's performance claims are limited to what has been measured, with the worklo
 
 Most of the compile time of these programs is spent on library code, not on the user's few lines.
 
-## M7 results (current, unreleased)
+## M7.5 results (v0.1.0-alpha.3, current)
+
+Measured on 2026-12-20 on AC power, Low Power Mode off, with no thermal warning (`m7.5/bench/m75_bench.py`). Method, full tables and raw data: [m7.5/results/bench/README.md](../m7.5/results/bench/README.md).
+
+The configurations:
+- official `-o:none` and `-o:minimal`;
+- Vili M7.5, M7 (commit `56e6739`) and alpha.2, all three built from source with the native backend;
+- the same pinned `core:` for every compiler.
+
+The workloads are the 9 M6 paired programs, RS1–RS3, ols and odin-http's `minimal` example. Every build of a workload printed the same output, and every final batch had a CV ≤ 5%.
+
+**M7.5 against M7 and alpha.2.**
+
+| Metric | M7.5 / M7 | M7.5 / alpha.2 |
+|---|---|---|
+| Compiler instructions, 12 workloads | 0.988–1.006× | 0.999–1.016× |
+| Whole-build wall time, 12 workloads | 0.994–1.011× | 0.977–1.021× |
+| Generated-code instructions | 0.988–1.001× | — |
+| Generated-code wall time | 0.992–1.011× | 0.972–1.014× |
+| `__text` size | 0.83–0.84× (9 workloads), 0.97× (RS1–RS3) | — |
+| ols and odin-http: compiler instructions (5 builds each) | 1.011×, 1.007× | alpha.2 builds neither |
+
+`__text` shrank because the runtime's `#simd` procedures (`memory_equal`, `memory_compare`, the ChaCha8 refill) now use vector instructions instead of lane loops.
+
+**Against official Odin.**
+- **Compiler instructions:** 0.11–0.12× of `-o:none`.
+- **Whole-build wall time:** 0.38–0.48× of `-o:none`.
+- **Compile-time peak RSS:** 40–63 MiB for Vili, against 152–308 MiB for official.
+- **Generated-code run time:** 0.23–0.93× as long as `-o:none` code, and 0.55–1.17× as long as `-o:minimal` code. Vili is slower than `-o:minimal` only on RS1, the map-heavy program.
+- **Generated-code instructions:** more than `-o:minimal` on RS1 (1.82×), aggregates (1.42×), matmul (1.09×) and calls (1.08×).
+- **ols:** 357 ms and 135 MiB, against 1043 ms and 666 MiB at `-o:none`.
+- **odin-http:** 148 ms and 55 MiB, against 339 ms and 365 MiB.
+
+**SIMD.** On five 16-byte vector kernels, Vili's code takes 0.28–1.48× as long as official `-o:none` code (0.83× over all five). Official `-o:speed` and Apple Clang `-O2` are 5–6× faster than Vili over all five. Vili does not optimize vector code: [docs/SIMD.md](SIMD.md#performance).
+
+**Across sessions.** Wall times from different sessions are not comparable: the official compiler built ols in 1645 ms in the M7 session and in 1043 ms in this one. Instruction counts are comparable.
+
+## M7 results (2026-12-19, superseded by M7.5)
 
 Measured on 2026-12-19 on AC power, Low Power Mode off (`m7/bench/m7_bench.py`; method,
 tables and raw data in [m7/results/bench/README.md](../m7/results/bench/README.md)). Vili is

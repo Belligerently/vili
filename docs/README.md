@@ -11,9 +11,14 @@ These describe Vili as it is now, and are kept up to date.
 | [NATIVE-BACKEND.md](NATIVE-BACKEND.md) | The original AArch64 backend: encoder, register assignment, frames, Mach-O |
 | [ABI.md](ABI.md) | Calling conventions (Odin and the Apple arm64 C ABI), including the deliberate differences from the official compiler |
 | [OIR-MEMORY.md](OIR-MEMORY.md) | The memory model of Vili's intermediate representation |
+| [SIMD.md](SIMD.md) | SIMD support matrix, how vectors are lowered, vector performance |
+| [INVARIANTS.md](INVARIANTS.md) | What each compiler stage guarantees, and where it is checked |
+| [DECISIONS.md](DECISIONS.md) | Architectural decisions, from the repository's own records |
+| [CODEBASE-CENSUS.md](CODEBASE-CENSUS.md) | What the repository's lines are, by category, language and component |
+| [../RESEARCH.md](../RESEARCH.md), [../VERIFYING.md](../VERIFYING.md), [../REVIEW-GUIDE.md](../REVIEW-GUIDE.md) | Research record and evidence index; reproducing the results; a guide for reviewers |
 | [BENCHMARKS.md](BENCHMARKS.md) | Benchmark methodology and current results |
 | [PROVENANCE.md](PROVENANCE.md) | Where every part of the repository comes from, its licence, and what programs built by Vili contain |
-| [release/RELEASE-NOTES.md](release/RELEASE-NOTES.md) | Release notes for 0.1.0-alpha.2 |
+| [release/RELEASE-NOTES.md](release/RELEASE-NOTES.md) | Release notes for 0.1.0-alpha.3 |
 | [release/INSTALL.md](release/INSTALL.md) | Installing a release archive |
 | [release/COMPATIBILITY.md](release/COMPATIBILITY.md) | Measured compatibility: standard library, upstream tests, real projects, command line |
 | [release/KNOWN-LIMITATIONS.md](release/KNOWN-LIMITATIONS.md) | Everything known not to work |
@@ -37,6 +42,8 @@ Vili was developed in milestones. Each milestone directory keeps its brief, repo
 | M5.5: stabilization, release preparation, final hardening | [m5.5/report/M5.5-COMPLETE-REPORT.md](../m5.5/report/M5.5-COMPLETE-REPORT.md) (complete), with the detailed reports beside it |
 | M6: native backend optimization, comparison with official Odin, Cranelift and Apple Clang | [m6/report/M6-report.md](../m6/report/M6-report.md) (with an M6.5 correction note at the top), [m6/report/M6-AUDIT.md](../m6/report/M6-AUDIT.md) |
 | M6.5: compile latency, code generation follow-up, alpha 2 | [m6.5/report/M6.5-report.md](../m6.5/report/M6.5-report.md), [m6.5/report/M6.5-AUDIT.md](../m6.5/report/M6.5-AUDIT.md) |
+| M7: real-world compatibility, engineering assurance | [m7/report/M7-report.md](../m7/report/M7-report.md), [m7/report/M7-AUDIT.md](../m7/report/M7-AUDIT.md), [m7/report/WORKLOG.md](../m7/report/WORKLOG.md), [m7/report/MAINTAINABILITY-REVIEW.md](../m7/report/MAINTAINABILITY-REVIEW.md) |
+| M7.5: compatibility hardening, SIMD, engineering assurance, alpha 3 | [m7.5/report/M7.5-report.md](../m7.5/report/M7.5-report.md), [m7.5/report/M7.5-AUDIT.md](../m7.5/report/M7.5-AUDIT.md), [m7.5/report/WORKLOG.md](../m7.5/report/WORKLOG.md), [m7.5/report/MAINTAINABILITY-RESOLUTION.md](../m7.5/report/MAINTAINABILITY-RESOLUTION.md) |
 
 [INCREMENTAL-READINESS.md](INCREMENTAL-READINESS.md) records design notes for the planned incremental compilation.
 

@@ -16,7 +16,9 @@ Vili is developed in milestones. Each milestone ends with a written report and r
 | M6 | Native backend optimization and comparative performance | Complete (accepted 2026-12-19) |
 | M6.5 | Compile latency and code generation follow-up | Complete (2026-12-19) |
 | v0.1.0-alpha.2 | Second public alpha release | Released 2026-12-19 |
-| M7 | Real-world Odin compatibility | Complete (2026-12-20); not released |
+| M7 | Real-world Odin compatibility | Complete (2026-12-20) |
+| M7.5 | Compatibility hardening, SIMD and engineering assurance | Complete (2026-12-20) |
+| v0.1.0-alpha.3 | Third public alpha release | Released 2026-12-20 |
 | — | Incremental compilation (planned as M7 before M7 was redirected; not yet scheduled) | Planned |
 | M8 | Expanded language compatibility | Planned |
 | M9 | Optimized release builds | Planned |
@@ -187,9 +189,34 @@ Deferred by M7, as its brief allowed:
 - inline assembly, and `intrinsics.syscall` with it;
 - specialised map lowering (to M9).
 
-Open: `#soa` pointers and `for &v in` over `#soa`, constant `#partial` enumerated-array
-indexing without a diagnostic, and the other items in
+Open at the end of M7: `#soa` pointers and `for &v in` over `#soa`, constant `#partial`
+enumerated-array indexing without a diagnostic (both done in M7.5), and the other items in
 [docs/release/KNOWN-LIMITATIONS.md](docs/release/KNOWN-LIMITATIONS.md).
+
+### M7.5 — Compatibility hardening, SIMD and engineering assurance
+Done:
+- SIMD: all 71 `simd_*` intrinsics, NEON instructions for 16-byte vectors, `#simd` values
+  in `"c"` calls (checked against Apple Clang), and the AArch64 intrinsics that
+  `core:simd/arm`, `core:hash` and `core:crypto` bind to ([docs/SIMD.md](docs/SIMD.md));
+- `#soa` pointers, `for &v in` over `#soa`, `#soa[dynamic; N]T`, bit_sets wider than 64
+  bits, and smaller language items;
+- correctness: seven silent miscompilations, all in code older than M7.5 (the order of
+  evaluation in assignments, since M3; file-private `@(init)` procedures of library
+  packages; four in M7's `#soa` lowering; float `simd_reduce_min`/`max`, since alpha.2),
+  and wrong rejections and missing diagnostics, each fixed with a regression test. The sweep
+  of 375 upstream test targets found no remaining wrong rejections;
+- `vili test`: a process per test and upstream's tracking allocator (leak checking);
+- engineering assurance: of the 13 previously unchecked invariants, six now checked, one
+  partly and six left with documented reasons; of the 17 open maintainability findings,
+  16 fixed and one partly; the fuzzer extended to SIMD and the new types, the
+  sweep harness reviewed, a codebase census ([docs/CODEBASE-CENSUS.md](docs/CODEBASE-CENSUS.md));
+- real-world projects: ols with leak checking, four odin-http examples, markdown-preview;
+  karl2d still blocked by matrices and Objective-C.
+
+Evidence: [m7.5/report/M7.5-report.md](m7.5/report/M7.5-report.md) and [m7.5/](m7.5).
+
+### v0.1.0-alpha.3 — Third public alpha release
+M7 and M7.5, released on 2026-12-20. Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## Planned
 
@@ -203,11 +230,12 @@ that compile-time directives read, so that a cache can track them.
 A custom linker is not planned unless measurements show Apple `ld` dominates rebuilds.
 
 ### M8 — Expanded language compatibility
-`bit_field` and most of `#soa` were done in M7. Remaining:
+`bit_field` and most of `#soa` were done in M7, SIMD in M7.5. Remaining:
 - Objective-C interop.
-- Comprehensive SIMD and matrices.
+- Matrices.
 - `asm` templates and `syscall`.
-- The remaining `#soa` forms.
+- The remaining `#soa` forms (`#soa_split`, literals of `#soa` slices and dynamic arrays).
+- The `using` statement and imaginary literals.
 - Broader upstream test suites.
 
 ### M9 — Release optimization

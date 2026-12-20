@@ -1,4 +1,4 @@
-# Installing Vili 0.1.0-alpha.2
+# Installing Vili 0.1.0-alpha.3
 
 Vili is an independent compiler for the Odin programming language, written in Rust. It is **alpha software**: it supports a subset of Odin, and it is not the official Odin compiler. Read [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md) before relying on it.
 
@@ -12,7 +12,7 @@ Vili is an independent compiler for the Odin programming language, written in Ru
 
 ## Install from the release archive
 
-Download `vili-0.1.0-alpha.2-arm64-macos.tar.gz` and `SHA256SUMS` from the [v0.1.0-alpha.2 release](https://github.com/Belligerently/vili/releases/tag/v0.1.0-alpha.2). The archive contains:
+Download `vili-0.1.0-alpha.3-arm64-macos.tar.gz` and `SHA256SUMS` from the [v0.1.0-alpha.3 release](https://github.com/Belligerently/vili/releases/tag/v0.1.0-alpha.3). The archive contains:
 
 | Path | Contents |
 |---|---|
@@ -27,11 +27,11 @@ Download `vili-0.1.0-alpha.2-arm64-macos.tar.gz` and `SHA256SUMS` from the [v0.1
    ```
 2. Unpack it wherever you like, for example in `~/.local`:
    ```bash
-   tar -xzf vili-0.1.0-alpha.2-arm64-macos.tar.gz -C ~/.local
+   tar -xzf vili-0.1.0-alpha.3-arm64-macos.tar.gz -C ~/.local
    ```
 3. Put its `bin` directory on your `PATH`, for example in `~/.zshrc`:
    ```bash
-   export PATH="$HOME/.local/vili-0.1.0-alpha.2-arm64-macos/bin:$PATH"
+   export PATH="$HOME/.local/vili-0.1.0-alpha.3-arm64-macos/bin:$PATH"
    ```
 4. Check the installation:
    ```bash

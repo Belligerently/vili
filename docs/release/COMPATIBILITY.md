@@ -1,123 +1,162 @@
-# Compatibility of Vili (development state after M7)
+# Compatibility of Vili 0.1.0-alpha.3
 
 This document reports what was measured against one pinned reference: official Odin `dev-2026-12` (commit `709b1cf`), on arm64 macOS. It is a record of results on named code, not a promise about other code. What is missing is listed in [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md).
 
-**Which version this describes.** The sections marked M7 describe the unreleased state at the end of milestone M7 (Real-World Odin Compatibility). The latest release is still 0.1.0-alpha.2. Sections marked alpha.2 were measured on the 0.1.0-alpha.1 release candidate and re-checked for 0.1.0-alpha.2, and were not repeated in M7.
+**Which version this describes.** `v0.1.0-alpha.3`, which contains milestones M7 and M7.5. Measurements are from the M7.5 release candidate (2026-12-20). The section on the parser was measured for alpha.1 and alpha.2 and not repeated.
 
 **How to read it:**
-- **Same** means the same output (stdout, stderr and exit status), or for test packages the same numbers of passing and failing tests and the same exit status.
+- **Same** means the same output (stdout, stderr and exit status). For test packages it means the same numbers of passing and failing tests, the same failing tests, and the same exit status.
 - **Unsupported** means Vili stopped with an `[unsupported]` diagnostic naming a feature it does not implement. That is a refusal, not wrong code.
 - **Wrong rejection** means Vili rejected valid code with an ordinary error. It is a bug in Vili.
 
-Agreement on these programs does not prove that Vili is correct on other programs. The evidence for M7 lives under `m7/` in the repository: `m7/report/WORKLOG.md`, `m7/report/M7-AUDIT.md` and the raw results under `m7/results/`. The alpha.2 evidence is under `m5.5/` and `m6.5/`.
+Agreement on these programs does not prove that Vili is correct on other programs. The evidence lives under `m7.5/` in the repository:
+- the report, `m7.5/report/M7.5-report.md`;
+- the work log, `m7.5/report/WORKLOG.md`;
+- the final audit, `m7.5/report/M7.5-AUDIT.md`;
+- the raw results, under `m7.5/results/`.
+
+Earlier milestones' evidence is under `m5.5/`, `m6.5/` and `m7/`.
 
 ## Summary
 
 | Evaluation | Result |
 |---|---|
-| Real projects, unmodified (M7) | 2 of 4 build and pass functional checks (ols, odin-http `examples/minimal`); markdown-preview passes all 6 of its test packages, but its app is not built; karl2d does not build (see below) |
-| Whole-package check of every `core` directory, 272 (M7) | **202** check with both compilers (74 at the start of M7, same script); 55 stop at a named unsupported feature; 14 fail with both compilers; 1 stops at an unsupported feature where official fails too; **0 wrong rejections, 0 internal errors, 0 hangs** |
-| Vili test corpus (`tests/odin`): official vs every Vili backend vs the OIR interpreter | 651 of 651 on the final M7 code (alpha.2: 458 programs; M7 report §7 lists the suites) |
-| M7 structure-aware fuzzer (`difftest m7fuzz`), official as the oracle | valid programs: 800 of 800 agree (seed 6); programs with one injected error: 400 of 400 reject at the same first position (seeds 4 and 5). These cover only the generator's space. |
+| Real projects, unmodified | 2 of 4 build and pass functional checks: ols, and four of odin-http's examples. markdown-preview passes all 6 of its test packages, but its app is not built. karl2d does not build. See below. |
+| Whole-package check of every `core` directory (272) | **235** check with both compilers (202 at M7, 74 at alpha.2). 22 stop at a named unsupported feature, 14 fail with both compilers, and 1 stops at an unsupported feature where official fails too. **0 wrong rejections, 0 internal errors, 0 hangs.** |
+| Upstream examples, `tests/core`, `tests/internal`, `tests/issues` and the projects: 375 targets | **156 agree** with official (123 at M7, 75 at alpha.2): 110 test packages with the same results, and 46 targets that build or check alike. **0 wrong rejections, 0 internal errors, 0 test-count differences** (M7: 15, 3 and 5). 2 missing diagnostics, from analyses Vili does not have. 81 stop at an unsupported feature and 27 at an unsupported option. The official compiler rejects the other 109 too. |
+| Vili's test corpus (`tests/odin`): official against every Vili backend and the OIR interpreter | **743 of 743** (651 at M7, 458 at alpha.2). The corpus also passes with home sharing forced, with every branch in the far layout, and with the OIR verifier run on optimized code. |
+| Structure-aware fuzzer (`difftest m7fuzz`), official as the oracle | 400 of 400 valid and 400 of 400 invalid generated programs agree. These cover only the generator's space. |
 | Parser over every `.odin` file of the pinned upstream tree (alpha.2) | 3,343 of 3,347 files parse; the other 4 are invalid fixtures that the official compiler also rejects |
-| Upstream examples, `tests/core`, `tests/internal`, `tests/issues` and projects: 375 targets (M7, re-run at the end) | 81 test packages with the same results as official (alpha.2: 48); 42 targets compile or check alike; 5 differ, all for environmental reasons; 15 wrong rejections; 2 missing diagnostics; 115 stop at an unsupported feature or option. Details: M7 report §6, `m7/results/realworld/realworld-m7-final.tsv`. |
 
-M7 found and fixed eight silent miscompilations, seven of them older than M7. The final audit found one (`soa_zip` with named arguments in an order other than the hint's fields). The sweep of upstream tests after it found two more (`string16` constants; the `context` after an early `return`). Each has a test. The open items are listed in KNOWN-LIMITATIONS.md. Neither the audit nor the test suites can establish that no other miscompilation exists.
+M7 and M7.5 found and fixed 15 silent miscompilations, where Vili built a program that behaved differently from official's build. Ten of them are in code older than M7. Each has a test; the CHANGELOG lists them. The final M7.5 audit found one of them (float `simd_reduce_min`/`max` with NaN lanes). Neither the audit nor the test suites can establish that no other miscompilation exists.
 
-## Real projects (M7)
+## Real projects
 
-All four projects are pinned and used unmodified, against the pinned upstream `core:`: ols `d2d09b5`, odin-http `5e301be`, markdown-preview `8d17653`, karl2d `0f9f6a3`. Details: `m7/results/projects/`.
+All four projects are pinned and used unmodified, against the pinned upstream `core:`: ols `d2d09b5`, odin-http `5e301be`, markdown-preview `8d17653`, karl2d `0f9f6a3`. Details: `m7.5/results/projects/`.
 
 | Project | Parses | Checks | Compiles | Links | Executes | Tests / functional check |
 |---|---|---|---|---|---|---|
-| ols | yes | yes | yes | yes | yes | 1081/1081 tests under `vili test` (official: 1081/1081); a scripted LSP session gave normalized responses identical to official's build in 3 of 3 runs |
-| odin-http (`examples/minimal`) | yes | yes | yes | yes | yes | an HTTP probe (GETs, a POST, keep-alive, 50 concurrent requests) gave responses identical to official's build, `date` header masked |
-| markdown-preview | yes | test packages only | test packages | test packages | test packages | 6 of 6 test packages (281 tests) pass with both compilers; the app needs Objective-C and `-build-mode:static` |
-| karl2d | yes | no: `matrix[4, 4]f32`, then Objective-C on macOS | — | — | — | — |
+| ols | yes | yes | yes | yes | yes | 1081/1081 tests under `vili test`, with leak and bad-free checking enforced (official: 1081/1081). Scripted LSP sessions gave responses identical to official's build in 3 of 3 runs. |
+| odin-http (`examples/minimal`, `complete`, `readme`, `routing`) | yes | yes | yes | yes | yes | HTTP responses identical to official's builds. `minimal`: GETs, a POST, keep-alive and concurrent requests. The other three: 24 request groups. The `date` header and cookie expiry are masked, and headers are sorted. |
+| odin-http (`client`, `tcp_echo`) | — | no, with either compiler | — | — | — | Both fail with official too: a type error, and an import path that does not exist at the pinned revision. |
+| markdown-preview | yes | test packages only | test packages | test packages | test packages | 6 of 6 test packages (281 tests) pass with both compilers. The app needs Objective-C. |
+| karl2d | yes | no: `matrix[4, 4]f32`, then Objective-C on macOS | — | — | — | Its `opentype`, `font_cache` and `log` packages check with both compilers |
 
 Caveats:
-- `vili test` is a weaker runner than official's (no tracking allocator, no per-test panic recovery, no timeouts), so ols's equal pass count rests on weaker checks.
-- After the concurrent burst, both builds of odin-http hang at shutdown; this reproduces with official.
-- Not checked: other odin-http examples, HTTPS, ols's `odinfmt`, performance under load, long-running sessions.
-- markdown-preview's test script copies a prebuilt library into a temporary directory because both compilers split `-extra-linker-flags` at spaces.
+- `vili test` runs one test at a time, each in its own process, with no timeouts (KNOWN-LIMITATIONS). ols's equal pass count rests on the same per-test checks as official's, including the tracking allocator.
+- odin-http's `routing` example has its own defect: one handler responds twice. Both builds then stop at the same assertion.
+- Not checked: HTTPS, the odin-http `client` package, ols's `odinfmt`, performance under load, long-running sessions.
 
-## Language features (M7)
+## Language features
 
 | Feature | State |
 |---|---|
-| Scalars: integers up to 128 bits, floats, booleans, runes, endian-specific integers | supported. Run-time `f16` arithmetic since M7. `f16` in some intrinsics, some 128-bit conversions and some operations on 128-bit endian-specific integers are unsupported. |
-| Complex and quaternion values | arithmetic, `complex()`/`quaternion()`, `conj`, `abs` supported (M7). `conj` of untyped constants and element-wise on arrays is unsupported. |
-| Strings, `cstring`, `string16` | supported. Since M7 an empty string constant has a nil data pointer, as upstream. |
-| Arrays, slices, dynamic arrays, maps, enumerated arrays | supported, including `[dynamic; N]T` (M7), dynamic array and map literals under `#+feature dynamic-literals` (M7), map keys of comparable struct, union and array types (M7), and `[?]T` literals with indexed elements. Map keys of some other types (for example `cstring`) are unsupported. |
-| Array programming | `+ - * / % %% & \| ~ &~` and unary `- + ~` on fixed arrays, enumerated arrays and `#simd` vectors, and compound assignment (M7). Some element types, and expressions of more than 4096 scalar operations, are unsupported. |
-| Structs (`#packed`, `#raw_union`, `#align`, `#min_field_align`, `#max_field_align`, `using` fields, `#subtype`), unions (`#no_nil`, `#shared_nil`), enums, bit_sets | supported. `#align` up to 4096 since M7 (above that unsupported). Enums and bit_sets with endian-specific bases since M7, with a few refusals (atomics on big-endian enums, big-endian enums in `"c"` signatures). Bit_sets wider than 64 bits beyond copies are unsupported. |
-| `bit_field` | supported (M7), including `using` bit_fields in structs, conversions and the `type_field_bit_*` intrinsics. Big-endian fields or backings are unsupported. |
-| `#soa` | `#soa[N]T`, `#soa[]T` and `#soa[dynamic]T`, with upstream's layout: indexing, field access, `len`/`cap`, `for` by value, slicing, `append_soa`/`make_soa`/`delete_soa`/`clear_soa`, `soa_zip`/`soa_unzip`, polymorphic patterns (M7). `#soa` pointers, `for &v in`, `#soa[dynamic; N]T`, `#soa_split` and `#soa` compound literals are unsupported. |
-| Matrices | unsupported |
-| Procedures: Odin and C calling conventions, multiple results, named results, default values, variadics, `#c_vararg`, procedure groups, procedure values, nested procedures (Odin has no closures), `x->f(..)` selector calls (M7) | supported. Some calling conventions, `#must_tail` and bodies of procedures with `#c_vararg` parameters are unsupported. |
-| Parametric polymorphism: `$T`, `$N`, polymorphic records, `where` clauses, specialisation, `#simd[$N]$E` patterns (M7), procedure-type specializations (M7) | supported. Procedures as constant polymorphic parameters and polymorphic `deferred_*` are unsupported. |
-| Control flow: `if`, `for` (including ranges, strings, maps, enumerated arrays and, since M7, enum types), `switch` (including type switches and, since M7, enum ranges in `case`), `defer`, labels, `fallthrough`, `or_return`, `or_else` (multi-value and diverging forms since M7), `or_break`, `or_continue` | supported |
-| Declarations | order-independent constants and types inside blocks and statement-level `when` branches (M7); foreign variables (M7, not thread-local) |
-| `when`, `#config`, `-define`, `#defined`, `#assert`, `#panic`, build tags and file suffixes | supported |
-| Type information, `any`, `typeid`, reflection through `core:reflect` | supported |
-| `@(init)`, `@(fini)`, `@(disabled)`, `@(private)`, `@(export)`, `@(link_name)`, `@(require_results)`, `@(thread_local)` | supported |
-| `#load`, `#load_directory`, `#exists`, `#load_hash`, `#hash`, `#location` | supported (M7), with upstream's path rules. `-sandbox-root`, the `system:` collection, non-regular files and files over 256 MiB are refused. |
-| Atomics | loads, stores, exchange, compare-exchange, arithmetic and bitwise read-modify-write, fences, all six orderings, on 1- to 8-byte types; `cpu_relax` (M7). 16-byte atomics are unsupported. |
-| Other intrinsics (M7) | `alloca` (native backend), `read_cycle_counter`, `read_cycle_counter_frequency`, `simd_shuffle`, `swizzle`, `simd_extract`/`simd_replace` with a variable index, `prefetch_*`, `likely`/`unlikely`, `type_has_field`, `type_field_type`, `type_merge`, `type_base_type`, `offset_of_by_string`, `expand_values`/`**x`, `c_va_list` with `c_va_end`, `c_va_copy` and scalar `c_va_arg` |
-| SIMD | `#simd` arithmetic, shuffles and lane-wise casts are supported. 38 of upstream's `simd_*` intrinsics, `#simd` parameters of `"c"` procedures and NEON intrinsics are unsupported. |
-| Objective-C, inline `asm`, `syscall` | unsupported |
-| `foreign import` of system libraries, frameworks, `.a`, `.o` and `.dylib` files | supported |
+| Scalars: integers up to 128 bits, floats, booleans, runes, endian-specific integers and floats | Supported. Unsupported: `f16` in some intrinsics, some 128-bit conversions, some operations on 128-bit endian-specific integers, and unary `-`/`+` on endian-specific values. |
+| Complex and quaternion values | Arithmetic, `complex()`/`quaternion()`, `conj` and `abs` are supported. Unsupported: imaginary literals (`2i`, `3k`), `conj` of untyped constants, and element-wise `conj` on arrays. |
+| Strings, `cstring`, `string16` | Supported. |
+| Arrays, slices, dynamic arrays, maps, enumerated arrays | Supported, including `[dynamic; N]T`, dynamic array and map literals, and map keys of comparable struct, union and array types. Map keys of some other types (for example `cstring`) are unsupported. |
+| Array programming | `+ - * / % %% & \| ~ &~`, unary `- + ~` and compound assignment on fixed arrays, enumerated arrays and `#simd` vectors. Unsupported: some element types, and expressions of more than 4096 scalar operations. |
+| Structs (`#packed`, `#raw_union`, `#align` up to 4096, `#min_field_align`, `#max_field_align`, `using` fields, `#subtype`), unions (`#no_nil`, `#shared_nil`), enums | Supported. Names promoted twice by `using` fields are rejected as upstream (M7.5). |
+| bit_sets | Supported, including bit_sets wider than 64 bits with an array underlying type such as `[4]u64` (M7.5). Unsupported: `switch` on a bit_set value, `#reverse for` over a bit_set, and big-endian backings wider than 64 bits. |
+| `bit_field` | Supported, including `using` bit_fields and the `type_field_bit_*` intrinsics. Big-endian fields or backings are unsupported. |
+| `#soa` | `#soa[N]T`, `#soa[]T`, `#soa[dynamic]T` and `#soa[dynamic; N]T` (M7.5), with upstream's layout. Indexing, fields, `len`/`cap`, `for` by value and by reference (M7.5), slicing, `#soa` pointers (M7.5), the `*_soa` procedures, `soa_zip`/`soa_unzip`, and `#soa` array literals. Unsupported: `#soa_split`, literals of `#soa` slices and dynamic arrays, and a field of a constant `#soa` array used as a constant. |
+| SIMD | All 71 `simd_*` intrinsics (M7.5), `#simd` operators, shuffles, casts and swizzles. NEON instructions are used for 16-byte vectors where one fits. `#simd` parameters and results of `"c"` procedures are supported (M7.5), as are `fused_mul_add` and `sqrt` on vectors. The AArch64 intrinsics `core:simd/arm`, `core:hash` and `core:crypto` use are supported. Unsupported: arithmetic on `f16` lanes and other `llvm.*` intrinsics. [docs/SIMD.md](../SIMD.md) has the matrix. |
+| Matrices | Unsupported. |
+| Procedures: Odin and C calling conventions, multiple results, named results, default values, variadics, `#c_vararg`, procedure groups, procedure values, nested procedures (Odin has no closures), `x->f(..)` selector calls | Supported. Unsupported: some calling conventions, `#must_tail`, and bodies of procedures with `#c_vararg` parameters. |
+| Parametric polymorphism: `$T`, `$N`, polymorphic records, `where` clauses, specialisation, `#simd[$N]$E` patterns, procedure-type specializations, constant aggregate arguments (M7.5) | Supported. Unsupported: procedures as constant polymorphic parameters, and polymorphic `deferred_*`. |
+| Control flow: `if`, `for` (ranges, strings, maps, enumerated arrays, enum types, `#unroll(N)`), `switch` (including type switches and enum ranges), `defer`, labels, `fallthrough`, `or_return`, `or_else`, `or_break`, `or_continue` | Supported. Assignments evaluate targets' addresses before values, as upstream (fixed in M7.5). |
+| Declarations | Order-independent constants and types in blocks, foreign variables, and constants of union types (M7.5). Unsupported: the `using` statement, and thread-local foreign variables. |
+| `when`, `#config`, `-define`, `#defined`, `#assert`, `#panic`, build tags and file suffixes | Supported. |
+| Type information, `any`, `typeid`, reflection through `core:reflect` | Supported. |
+| `@(init)`, `@(fini)`, `@(disabled)`, `@(private)` and `#+private` (enforced across packages since M7.5), `@(export)`, `@(link_name)`, `@(require_results)`, `@(thread_local)` | Supported. |
+| `#load`, `#load_directory`, `#exists`, `#load_hash`, `#hash`, `#location` | Supported, with upstream's path rules. Refused: `-sandbox-root`, the `system:` collection, non-regular files and files over 256 MiB. |
+| Atomics | Loads, stores, exchange, compare-exchange, and arithmetic and bitwise read-modify-write, on 1- to 8-byte types, with all six orderings. Fences and `cpu_relax`. 16-byte atomics are unsupported. |
+| Other intrinsics | `alloca`, the cycle counter, `simd_shuffle`, `swizzle`, `prefetch_*`, `likely`/`unlikely`, the `type_*` intrinsics, including `type_enum_is_contiguous`, `type_core_type` and `type_elem_type` (M7.5), 128-bit `overflow_*` (M7.5), `expand_values`, and `c_va_list` with scalar `c_va_arg`. |
+| Objective-C, inline `asm`, `syscall` | Unsupported. |
+| `foreign import` of system libraries, frameworks, `.a`, `.o` and `.dylib` files | Supported. |
 
-## Standard library (M7)
+## Standard library
 
-A program builds when the declarations it actually reaches are supported. The survey below is stricter: `vili check DIR --runtime` checks every declaration of the package, against `odin check DIR -no-entry-point`. The exit status decides, and crashes and time-outs have their own categories. Script: `m7/scripts/stdlib_survey.sh`; results: `m7/results/stdlib/survey-final.tsv` (and `survey-start.tsv` for the start of M7).
+A program builds when the declarations it actually reaches are supported. The survey below is stricter. `vili check DIR --runtime` checks every declaration of the package, against `odin check DIR -no-entry-point`. The exit status decides, and crashes and time-outs have their own categories.
+- Script: `m7/scripts/stdlib_survey.sh`, unchanged since M7.
+- Results: `m7.5/results/stdlib/survey-final.tsv`; M7's are in `m7/results/stdlib/`.
 
-| Category | Start of M7 | End of M7 |
-|---|---:|---:|
-| ok with both compilers | 74 | 202 |
-| unsupported in Vili, ok in official | 183 | 55 |
-| fail with both (deprecated packages, tool `main` redeclarations, Linux-only `uring`) | 13 | 14 |
-| unsupported in Vili, failing in official too | 2 | 1 |
-| Vili error where official is ok (wrong rejection) | 0 | 0 |
+| Category | alpha.2 | M7 | M7.5 (alpha.3) |
+|---|---:|---:|---:|
+| ok with both compilers | 74 | 202 | **235** |
+| unsupported in Vili, ok in official | 183 | 55 | 22 |
+| fail with both (deprecated packages, tool `main` redeclarations, Linux-only `uring`) | 13 | 14 | 14 |
+| unsupported in Vili, failing in official too | 2 | 1 | 1 |
+| Vili error where official is ok (wrong rejection) | 0 | 0 | 0 |
 
-The M5.5 survey script classified the same starting point as 74 ok, 176 unsupported and 22 rejected by official. The M7 script is stricter (see its header), so the categories other than ok differ.
+The alpha.2 column is M7's script run at the start of M7.
 
-Whole-package checks that pass at the end of M7 include `fmt`, `strings`, `bytes`, `strconv`, `os`, `mem`, `mem/virtual`, `sync`, `sync/chan`, `thread`, `time`, `net`, `nbio`, `log`, `flags`, `reflect`, `encoding/json`, `encoding/cbor`, `encoding/xml`, `image`, `image/bmp`, `math/rand`, `c/libc`, `sys/posix`, `odin/parser`, and 47 of the 65 `crypto` directories. A passing whole-package check means the package type-checks; it does not mean every procedure was run.
+**Passing whole-package checks** include:
+- `fmt`, `strings`, `bytes`, `strconv`, `os`, `mem`, `mem/virtual`, `log`, `flags`, `reflect`;
+- `sync`, `sync/chan`, `thread`, `time`, `net`, `nbio`;
+- `encoding/json`, `encoding/cbor`, `encoding/xml`;
+- `image`, `image/png`, `image/jpeg`, `math/rand`;
+- `c/libc`, `sys/posix`, `odin/parser`;
+- `simd`, `hash`, `compress/*`, `archive/*`, and all 65 `crypto` directories.
 
-The 55 remaining unsupported directories stop at, most often:
-- `#simd` parameters of `"c"` procedures (29 directories: `core:simd/arm`, and through it `compress/*`, `archive/*`, `encoding/uuid/legacy` and the hardware paths of `crypto/*`);
-- Objective-C (8: the `sys/darwin` framework packages and `sys/info`);
-- `intrinsics.syscall` (3: `sys/darwin`, and through it `testing` and `terminal`);
-- other SIMD intrinsics (`simd`, `image/png`, `image/jpeg`), matrices (`math/linalg/glsl`, `hlsl`), `f16` intrinsics (`math`, `math/cmplx`), and single items in `bufio`, `hash`, `math/big`, `math/linalg`, `encoding/uuid`, `sys/llvm`, `sys/orca`, `text/scanner`.
+A passing check means the package type-checks. It does not mean every procedure was run.
 
-Test packages that import the unmodified `core:testing` build and run under `vili test` (ols's and markdown-preview's), although the whole-package check of `core:testing` stops at `intrinsics.syscall`: those programs reach only its libc-based paths.
+**The 22 unsupported directories stop at:**
+- matrices: `math/linalg` (`outer_product`), `math/linalg/glsl`, `hlsl`;
+- Objective-C: the `sys/darwin` framework packages and `sys/info`;
+- `intrinsics.syscall`: `sys/darwin`, and through it `testing` and `terminal`;
+- `f16` arithmetic and `llvm.sin.f16`: `math`, `math/cmplx`;
+- `llvm.aarch64.neon.cls`: `simd/arm`;
+- single items in `bufio`, `encoding/uuid`, `math/big`, `sys/llvm` and `sys/orca`.
 
-## Upstream tests and real projects (alpha.2)
+**`core:testing`.** Test packages that import the unmodified `core:testing` build and run under `vili test`, among them ols's, markdown-preview's and upstream's `tests/core`. This holds even though the whole-package check of `core:testing` stops at `intrinsics.syscall`: those programs reach only its libc-based paths.
 
-Run 6 of `m5.5/scripts/realworld.sh`, on the alpha.1 release candidate after the final hardening pass, and re-run for 0.1.0-alpha.2 (M6.5 final verification, 2026-12-19) with byte-identical results (`m6.5/results/verification/realworld.tsv`). Projects are pinned and unmodified: ols `d2d09b5`, karl2d `0f9f6a3`, odin-http `5e301be`, markdown-preview `8d17653`. Full results: `m5.5/results/realworld/realworld-run6-final.tsv`; analysis: `m5.5/report/REALWORLD.md`. M7 re-ran this evaluation at its end; the summary above has the M7 results, and the table below stays as the alpha.2 record.
+## Upstream tests and projects (375 targets)
 
-| Project | Targets | same | compiles | checks | tests-same | vili-rejects | vili-accepts | vili-unsupported | vili-option | n/a |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| karl2d | 32 | 0 | 0 | 0 | 0 | 0 | 0 | 31 | 0 | 1 |
-| odin-http | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 5 | 0 | 2 |
-| ols | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 |
-| markdown-preview | 9 | 0 | 0 | 2 | 0 | 0 | 0 | 5 | 0 | 2 |
-| Odin examples | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 2 |
-| Odin tests/core | 63 | 0 | 0 | 0 | 6 | 0 | 0 | 56 | 0 | 1 |
-| Odin tests/internal | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
-| Odin tests/issues | 258 | 2 | 11 | 12 | 42 | 5 | 0 | 56 | 24 | 106 |
-| **total** | **375** | **2** | **11** | **14** | **48** | **5** | **0** | **157** | **24** | **114** |
+`m7.5/scripts/realworld.sh` runs these 375 targets with both compilers:
+- upstream's examples, `tests/core`, `tests/internal` and `tests/issues`;
+- the four projects.
 
-Categories: agreement is `same`, `compiles` (both build; interactive programs are not run), `checks` and `tests-same`. `vili-rejects` is a wrong rejection and `vili-accepts` a missing diagnostic. `vili-unsupported` and `vili-option` name a feature or option Vili does not implement. `n/a` means the official compiler rejects the target too.
+The targets are `m5.5/results/realworld/targets.tsv`, unchanged since alpha.1. Before M7.5's runs, the script was reviewed for harness errors and six were fixed; its header lists them. One fix affects the counts: official's failed-test count had been recorded as 0 in every test target. Results on the release candidate: `m7.5/results/realworld/realworld-m75-run3.tsv`.
 
-Of the five `tests/issues` wrong rejections above, M7 fixed two (7430 and 7502, local types used before their declaration); 7260, 7566 and `type_info_variant_shim` remain.
+| Group | Targets | same | compiles | checks | tests-same | tests-differ | vili-rejects | vili-ice | vili-accepts | vili-unsupported | vili-option | n/a |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| karl2d | 32 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 31 | 0 | 1 |
+| odin-http | 7 | 0 | 4 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 |
+| ols | 2 | 0 | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| markdown-preview | 9 | 0 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 |
+| Odin examples | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 2 |
+| Odin tests/core | 63 | 0 | 0 | 0 | 46 | 0 | 0 | 0 | 0 | 16 | 0 | 1 |
+| Odin tests/internal | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
+| Odin tests/issues | 258 | 4 | 13 | 16 | 63 | 0 | 0 | 0 | 2 | 32 | 27 | 101 |
+| **total** | **375** | **4** | **18** | **24** | **110** | **0** | **0** | **0** | **2** | **81** | **27** | **109** |
 
-## Command line (M7)
+**Notes on the M7.5 results:**
+- **Missing diagnostics (2):** `test_issue_soa_column_escape` needs escape analysis, and `test_issue_atomic_access` needs the atomic-access analysis. Vili has neither.
+- **Unsupported features (81):**
+  - matrices: all 31 karl2d targets, `tests/core/encoding/cbor` and `tests/internal`;
+  - in `tests/core`: maps with `cstring` keys (`encoding/json`, `flags`), imaginary literals (`fmt`, `strconv`), the `using` statement (`runtime`), non-constant `static` initializers (`os`, `path/filepath`), Objective-C (`sys/darwin`, `sys/info`), and single items in `c/libc`, `encoding/uuid`, `math/big`, `math/ease` and `slice`;
+  - `examples/demo` stops at local procedure groups;
+  - the rest are `tests/issues` programs, each stopping at one named feature.
+- **Unsupported options (27):** other targets and build modes, and options Vili does not implement (`-lifetime-markers`, `-integer-division-by-zero:`, `-path-prefix-map:`), and several input packages.
+
+Categories:
+- **Agreement:** `same`, `compiles` (both build; interactive programs and servers are not run), `checks` and `tests-same`.
+- **`tests-same` and assets:** some upstream test packages need downloaded assets that the repository does not include. Their tests fail identically under both compilers, and still count as `tests-same`.
+- **Defects in Vili:** `vili-rejects` is a wrong rejection, and `vili-accepts` a missing diagnostic.
+- **Missing features:** `vili-unsupported` and `vili-option` name a feature or option Vili does not implement.
+- **`n/a`:** the official compiler rejects the target too.
+
+**History:**
+- alpha.2: 48 `tests-same`, 2 `same`, 11 `compiles`, 14 `checks`, 5 wrong rejections, 157 unsupported, 24 options (`m5.5/results/realworld/realworld-run6-final.tsv`).
+- M7: 123 agree, 15 wrong rejections, 3 internal errors (`m7/results/realworld/realworld-m7-final.tsv`).
+
+## Command line
 
 | Option | State |
 |---|---|
-| `build`, `run`, `check`, `test`, `version`, `-out:`, `-file`, `-collection:`, `-define:`, `-disable-assert`, `-no-entry-point`, `-extra-linker-flags:`, `-no-bounds-check` | supported |
-| `-dynamic-literals`, `-no-dynamic-literals`, `-export-dependencies:make\|json`, `-export-dependencies-file:` | supported (M7). Dependency export applies to `build`, `run` and `test`, as upstream. |
-| `-o:*`, `-debug`, `-vet*`, `-strict-style`, `-microarch:`, `-thread-count:`, `-use-separate-modules`, `-ignore-unused-defineables` | accepted with no effect (some warn) |
-| `-target:` other than `darwin_arm64`, `-build-mode:` other than `exe` (including `static` and `shared`), `-sandbox-root` | refused |
-| `-all-packages`, `-workspace`, `-overlay`, `-path-prefix-map:`, `-integer-division-by-zero:`, `-lifetime-markers`, `-ignore-warnings` and other options | refused as unknown |
+| `build`, `run`, `check`, `test`, `version`, `-out:`, `-file`, `-collection:`, `-define:`, `-disable-assert`, `-no-entry-point`, `-extra-linker-flags:`, `-no-bounds-check` | Supported. |
+| `-dynamic-literals`, `-no-dynamic-literals`, `-export-dependencies:make\|json`, `-export-dependencies-file:` | Supported. Dependency export applies to `build`, `run` and `test`, as upstream. |
+| `-o:*`, `-debug`, `-vet*`, `-strict-style`, `-microarch:`, `-thread-count:`, `-use-separate-modules`, `-ignore-unused-defineables` | Accepted with no effect (some warn). |
+| `-target:` other than `darwin_arm64`, `-build-mode:` other than `exe` (including `static` and `shared`), `-sandbox-root`, several input packages | Refused. |
+| `-all-packages`, `-workspace`, `-overlay`, `-path-prefix-map:`, `-integer-division-by-zero:`, `-lifetime-markers`, `-ignore-warnings` and other options | Refused as unknown. |
