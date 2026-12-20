@@ -161,8 +161,17 @@ impl<'a> Checker<'a> {
             if !self.prog.check_all && self.prog.library.get(pkg).copied().unwrap_or(false) {
                 // Library packages: only the roots (`@(init)`, `@(fini)`, `@(require)`,
                 // `@(export)`) are resolved now; the rest when the program reaches them.
+                // File-private roots too (M7.5: `@(init, private="file")` procedures of
+                // library packages never ran; core:image/jpeg's `init_zigzag_masks` left its
+                // table zero and progressive JPEGs decoded wrongly).
                 let mut syms: Vec<SymId> = self.pkg_scopes[pkg].values().copied().collect();
+                for fi in 0..self.file_scopes.len() {
+                    if self.file.file_pkg.get(fi).is_some_and(|&p| p as usize == pkg) {
+                        syms.extend(self.file_scopes[fi].values().copied());
+                    }
+                }
                 syms.sort();
+                syms.dedup();
                 for s in syms {
                     if self.is_root_decl(s)? {
                         self.resolve_sym(s)?;
@@ -450,7 +459,7 @@ impl<'a> Checker<'a> {
         let op = self.expr(cond, Some(TypeId::BOOL))?;
         match op.val {
             Some(ConstVal::Bool(b)) if op.ty.is_boolean() => Ok(b),
-            _ => err(at(cond.span), Category::InvalidOp, format!("Non-constant boolean 'when' condition: '{}'", self.text(cond))),
+            _ => self.not_constant(cond, cond.span, Category::InvalidOp, format!("Non-constant boolean 'when' condition: '{}'", self.text(cond))),
         }
     }
 
@@ -467,6 +476,9 @@ impl<'a> Checker<'a> {
         match d {
             Decl::Const { name, attrs, .. } | Decl::Proc { name, attrs, .. } => {
                 let id = self.declare_at(name, SymKind::Pending(di), self.is_file_private(attrs))?;
+                if self.is_not_exported(attrs) {
+                    self.not_exported.insert(id);
+                }
                 if self.has_builtin_attr(attrs) {
                     // `@(builtin)` (runtime): visible in every package, like a predeclared name.
                     self.scopes[0].insert(name.sym, id);
@@ -474,8 +486,12 @@ impl<'a> Checker<'a> {
             }
             Decl::Var { names, attrs, .. } => {
                 let fp = self.is_file_private(attrs);
+                let hidden = self.is_not_exported(attrs);
                 for nm in self.ls(*names) {
-                    self.declare_at(nm, SymKind::Pending(di), fp)?;
+                    let id = self.declare_at(nm, SymKind::Pending(di), fp)?;
+                    if hidden {
+                        self.not_exported.insert(id);
+                    }
                 }
             }
             Decl::ForeignImport { name, paths, exprs, attrs } => {
@@ -613,7 +629,10 @@ impl<'a> Checker<'a> {
     ) -> PResult<()> {
         match item {
             ForeignItem::Proc { name, attrs, .. } | ForeignItem::Var { name, attrs, .. } => {
-                self.declare_at(name, SymKind::Pending(FOREIGN), self.is_file_private(attrs))?;
+                let id = self.declare_at(name, SymKind::Pending(FOREIGN), self.is_file_private(attrs))?;
+                if self.is_not_exported(attrs) {
+                    self.not_exported.insert(id);
+                }
                 foreign_procs.push((di, path));
             }
             ForeignItem::When { .. } => whens.push((di, path)),
@@ -908,8 +927,9 @@ impl<'a> Checker<'a> {
                             cv = None;
                         }
                         // A constant real part of a complex or quaternion value (M5.5): built
-                        // at startup.
-                        if cv.is_some() && t.is_complex_like() {
+                        // at startup. A constant in an `any` (M7.5; was an internal error):
+                        // written by the static initializer when it can be.
+                        if cv.is_some() && (t.is_complex_like() || t.core() == Core::Any) {
                             cv = None;
                         }
                         if cv.is_none() && !is_nil && init_expr.is_none() {
@@ -1002,6 +1022,23 @@ impl<'a> Checker<'a> {
             if let Some(k) = self.const_compound(value, t) {
                 return Ok(k);
             }
+            // A conversion of a constant to a union, `UC :: U(7)` (M7.5 final audit: refused as
+            // not constant; upstream keeps it constant): kept as its expression, which
+            // lowering evaluates where the constant is used.
+            let v = strip_parens(self.file, value);
+            if t.core() == Core::Union
+                && let ExprKind::Call { args, .. } = v.kind
+                && matches!(self.out.call(v.id), Some(CallTarget::Convert(_)))
+                && let [a] = self.ls(args)
+                && self.out.const_of(strip_parens(self.file, self.ex(*a)).id).is_some()
+            {
+                return Ok(SymKind::ConstExpr { ty: t, expr: v.id, inst: self.out.inst.get() });
+            }
+            // A value stored in an `any` is not constant upstream (M7.5: was reported as
+            // unsupported).
+            if self.compound_stores_any(strip_parens(self.file, value)) {
+                return err(at(value.span), Category::InvalidOp, format!("'{}' is not a compile-time known constant", self.text(value)));
+            }
             // A compound literal Vili cannot hold as a constant (procedure values, union
             // conversions of fields): a missing feature, not an error in the program (M5.5).
             if matches!(strip_parens(self.file, value).kind, ExprKind::Compound { .. }) {
@@ -1011,7 +1048,7 @@ impl<'a> Checker<'a> {
                     "this constant compound literal (with procedure values or union conversions) is not supported by Vili yet",
                 );
             }
-            return err(at(value.span), Category::TypeMismatch, "Expected a constant value for this constant declaration");
+            return self.not_constant(value, value.span, Category::TypeMismatch, "Expected a constant value for this constant declaration".into());
         }
         let t = match declared {
             Some(t) => {
@@ -1020,6 +1057,12 @@ impl<'a> Checker<'a> {
             }
             None => op.ty,
         };
+        // A constant of a union type, `UC : U : 7` (M7.5 final audit: an internal error in
+        // lowering, which makes scalar constants only): kept as its expression, whose type is
+        // the variant the checker chose, and converted to the union where it is used.
+        if t.core() == Core::Union {
+            return Ok(SymKind::ConstExpr { ty: t, expr: strip_parens(self.file, value).id, inst: self.out.inst.get() });
+        }
         let val = self.out.const_of(value.id).cloned().or(op.val).unwrap();
         Ok(SymKind::Const { ty: t, val })
     }
@@ -1050,6 +1093,15 @@ impl<'a> Checker<'a> {
     pub(super) fn static_foldable(&self, e: &Expr, t: TypeId) -> bool {
         let e = strip_parens(self.file, e);
         if let Some(v) = self.out.const_of(e.id) {
+            // A constant stored in an `any` (M7.5): written as a static of the value's
+            // default type (`StaticInit::fill`), except complex and quaternion values.
+            if t.core() == Core::Any {
+                let vt = self.out.ty(e.id);
+                let vt = if vt.is_untyped() { vt.default_type() } else { vt };
+                return !vt.is_complex_like()
+                    && !matches!(vt.core(), Core::Any | Core::Union)
+                    && (!matches!(v, ConstVal::Str(_)) || matches!(vt.core(), Core::String | Core::Cstring));
+            }
             return match v {
                 ConstVal::Str(_) => matches!(t.core(), Core::String | Core::Cstring),
                 // A complex or quaternion value is built at run time from its real part (M5.5).
@@ -1061,15 +1113,22 @@ impl<'a> Checker<'a> {
                 Some(SymKind::Nil) => self.out.tt.has_nil(t) && !matches!(t.core(), Core::Union | Core::Any),
                 // Not a literal of a `using` subtype (`C: Tile : Ground{..}`; M5.5 hardening:
                 // its fields were written with the subtype's indices into `t`'s layout).
+                // The constant's own value must be serializable too (M7.5: `infos := INFOS`
+                // with `INFOS :: []Info{..}` reached the static writer with a slice literal,
+                // an internal error; it is now initialized at startup).
                 Some(&SymKind::ConstExpr { ty, expr, inst }) => {
                     let saved = self.out.inst.replace(inst);
                     let et = self.out.ty(expr);
+                    let ok = ty == t && self.out.tt.identical(et, t) && self.static_foldable(self.ex(expr), t);
                     self.out.inst.set(saved);
-                    ty == t && self.out.tt.identical(et, t)
+                    ok
                 }
                 Some(SymKind::Proc(p)) => t.core() == Core::Proc && !self.out.procs[*p].poly,
                 _ => false,
             },
+            // A procedure literal inside a compound literal is a constant upstream
+            // (`check_is_operand_compound_lit_constant`; M7.5: `tests/core/text/edit`).
+            ExprKind::Proc(_) => t.core() == Core::Proc && self.out.proc_lits.get(&self.out.key(e.id.0)).is_some_and(|&p| !self.out.procs[p].poly),
             // The literal's own type, not a `using` subtype of `t` (M5.5 hardening).
             ExprKind::Compound { .. } if !self.out.tt.identical(self.out.ty(e.id), t) => false,
             ExprKind::Compound { elems, .. } => {
@@ -1077,6 +1136,12 @@ impl<'a> Checker<'a> {
                     ExprKind::FieldValue { value, .. } => self.ex(value),
                     _ => self.ex(el),
                 };
+                if let Some(TypeKind::Struct(st)) = self.base_kind(t)
+                    && let Some(soa) = st.soa
+                {
+                    // An `#soa[N]T` literal (M7.5): elements of `T`, as an array literal.
+                    return soa.kind == crate::types::SoaKind::Fixed && self.ls(elems).iter().all(|&el| self.static_foldable(value(el), soa.elem));
+                }
                 match self.base_kind(t) {
                     Some(TypeKind::Struct(st)) => self
                         .ls(elems)
@@ -1092,17 +1157,61 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The type element `el` of a compound literal of kind `lit` is stored as.
+    fn compound_elem_ty(&self, lit: Option<&TypeKind>, el: ExprId) -> Option<TypeId> {
+        match lit {
+            // An `#soa[N]T` literal's elements are `T`s.
+            Some(TypeKind::Struct(st)) if let Some(soa) = st.soa => Some(soa.elem),
+            Some(TypeKind::Struct(st)) => self.out.field_elems.get(&self.out.key(el.0)).and_then(|&i| st.fields.get(i as usize)).map(|f| f.ty),
+            Some(
+                TypeKind::Array { elem, .. }
+                | TypeKind::Slice(elem)
+                | TypeKind::DynArray(elem)
+                | TypeKind::EnumArray { elem, .. }
+                | TypeKind::Simd { elem, .. },
+            ) => Some(*elem),
+            _ => None,
+        }
+    }
+
+    /// Does the compound literal `e`, or one nested in it, store a value other than `nil`
+    /// in an `any`? Such a literal is never constant upstream.
+    fn compound_stores_any(&self, e: &Expr) -> bool {
+        let ExprKind::Compound { elems, .. } = e.kind else { return false };
+        let lit = self.base_kind(self.out.ty(e.id));
+        self.ls(elems).iter().any(|&el| {
+            let mut x = self.ex(el);
+            if let ExprKind::FieldValue { value, .. } = x.kind {
+                x = self.ex(value);
+            }
+            let x = strip_parens(self.file, x);
+            let is_nil = matches!(x.kind, ExprKind::Ident(_) | ExprKind::Selector { .. })
+                && self.out.ident(x.id).is_some_and(|s| matches!(self.out.syms[s].kind, SymKind::Nil));
+            !is_nil && self.compound_elem_ty(lit.as_ref(), el).is_some_and(|t| t.core() == Core::Any) || self.compound_stores_any(x)
+        })
+    }
+
     /// Is `e` a compound literal whose elements are all constants?
     pub(super) fn is_const_compound(&self, e: &Expr) -> bool {
         let ExprKind::Compound { elems, .. } = e.kind else { return false };
+        let lit = self.base_kind(self.out.ty(e.id));
         self.ls(elems).iter().all(|&el| {
             let mut x = self.ex(el);
             if let ExprKind::FieldValue { value, .. } = x.kind {
                 x = self.ex(value);
             }
             let x = strip_parens(self.file, x);
+            let is_nil = matches!(x.kind, ExprKind::Ident(_) | ExprKind::Selector { .. })
+                && self.out.ident(x.id).is_some_and(|s| matches!(self.out.syms[s].kind, SymKind::Nil));
+            // An element stored in an `any` is never constant, `nil` aside (upstream
+            // `check_is_operand_compound_lit_constant`; M7.5: Vili accepted
+            // `P :: [2]Pair{{"a", 1}}` with an `any` field).
+            if !is_nil && self.compound_elem_ty(lit.as_ref(), el).is_some_and(|t| t.core() == Core::Any) {
+                return false;
+            }
             self.out.const_of(x.id).is_some()
                 || self.is_const_compound(x)
+                || matches!(x.kind, ExprKind::Proc(_))
                 || matches!(x.kind, ExprKind::Ident(_) | ExprKind::Selector { .. })
                     && self.out.ident(x.id).is_some_and(|s| match self.out.syms[s].kind {
                         SymKind::ConstExpr { .. } | SymKind::Nil => true,
@@ -1199,9 +1308,15 @@ impl<'a> Checker<'a> {
         // M5: a foreign `llvm.*` name is an LLVM intrinsic, not a symbol. The scalar math
         // ones that LLVM lowers to a libm call or to one exact instruction call libm here;
         // any other is refused when a program reaches its declaration.
+        // M7.5: a few AArch64 ones (`core:hash`) expand inline (`TargetOp`).
+        let mut target_op = None;
         let libm = match a.link_name.as_deref().filter(|l| foreign && l.starts_with("llvm.")) {
             Some(l) => match llvm_libm_name(l) {
                 Some(n) => Some(n),
+                None if crate::check::intrinsics::llvm_target_op(l).is_some() => {
+                    target_op = crate::check::intrinsics::llvm_target_op(l);
+                    None
+                }
                 None => {
                     return err(
                         at(name.span),
@@ -1214,7 +1329,7 @@ impl<'a> Checker<'a> {
         };
         // Upstream's "none" convention passes every argument directly; for the scalar
         // signatures of the libm-mapped intrinsics that is the C convention.
-        let named = |n: &str| if n == "none" && libm.is_some() { Some(Cc::C) } else { cc_named(n) };
+        let named = |n: &str| if n == "none" && (libm.is_some() || target_op.is_some()) { Some(Cc::C) } else { cc_named(n) };
         let default = match block.and_then(|b| b.default_cc.as_deref()) {
             Some(n) => named(n).ok_or_else(|| Diag::new(lit.span, Category::Unsupported, format!("calling convention {n:?} is not supported by Vili yet")))?,
             None if foreign => Cc::C,
@@ -1234,6 +1349,7 @@ impl<'a> Checker<'a> {
             (prefix.is_some() || suffix.is_some()).then(|| format!("{}{}{}", prefix.unwrap_or(""), self.nm(name), suffix.unwrap_or("")))
         });
         if !self.instantiating && !foreign && self.lit_is_poly(lit) {
+            self.constant_params(lit)?;
             let pid = self.poly_template(name, lit, decl, cc);
             // Its instances are disabled too (upstream `check_polymorphic_params`).
             self.out.procs[pid].disabled = a.disabled;
@@ -1243,6 +1359,16 @@ impl<'a> Checker<'a> {
         let SigInfo { params, names, results, result_names, c_vararg, c_vararg_elem, defaults, variadic, ty } = sig;
         if a.disabled && !results.is_empty() {
             return err(at(name.span), Category::InvalidOp, "Procedure with the 'disabled' attribute may not have any return values");
+        }
+        if let Some(op) = target_op
+            && !self.target_op_signature(op, &params, &results)
+        {
+            let l = a.link_name.as_deref().unwrap_or_default();
+            return err(
+                at(name.span),
+                Category::Unsupported,
+                format!("the LLVM intrinsic '{l}' (foreign procedure '{}') with this signature is not supported by Vili yet", self.nm(name)),
+            );
         }
         if foreign {
             let ln = link_name.clone().unwrap_or_else(|| self.nm(name).to_string());
@@ -1279,6 +1405,9 @@ impl<'a> Checker<'a> {
             None => link_name.unwrap_or_else(|| format!("{pkg_name}.{pname}")),
         };
         self.out.procs.push(ProcInfo {
+            target_op,
+            features: a.enable_target_feature.clone(),
+            force_inline: lit.inline == Some(true),
             name: pname.to_string(),
             link_name: link,
             cc,
@@ -1556,9 +1685,11 @@ impl<'a> Checker<'a> {
             odin_variadic: variadic.is_some(),
             names: Some(std::rc::Rc::new(pnames)),
         }));
-        if cc == Cc::C && params.iter().chain(&results).any(|t| t.core() == Core::Simd) {
-            // Upstream passes vectors in SIMD registers; Vili keeps them in memory.
-            return err(at(lit.span), Category::Unsupported, "#simd parameters and results of \"c\" procedures are not supported by Vili yet");
+        if cc == Cc::C && results.iter().any(|&t| t.core() == Core::Simd && self.out.tt.size_of(t).is_ok_and(|s| s < 8)) {
+            // M7.5: vectors of 8 or 16 bytes travel in SIMD registers and larger ones by
+            // address (`abi::hva`). Upstream returns a narrower vector in v0 as LLVM
+            // legalizes it, which Vili does not model.
+            return err(at(lit.span), Category::Unsupported, "#simd results of fewer than 8 bytes of \"c\" procedures are not supported by Vili yet");
         }
         // Upstream passes an enum with a big-endian base in its byte order; Vili keeps such
         // values native outside memory (M7).
@@ -1573,10 +1704,50 @@ impl<'a> Checker<'a> {
     }
 
     /// A polymorphic template: no signature until instantiated.
+    /// Upstream `check_constant_parameter_value`: the type of a constant parameter (`$p: T`
+    /// with `T` not itself polymorphic) must be a constant type, even when nothing calls the
+    /// procedure (M7.5: a struct type was accepted).
+    fn constant_params(&mut self, lit: &ProcLit) -> PResult<()> {
+        // The names the parameters declare polymorphically (`$T`, `Box($T)`): a later
+        // parameter's type may use them, and is checked once they are bound (M7.5,
+        // tests/issues/test_issue_poly_proc_dollar_param: `box: Box($T), $f: proc(^T) -> i32`
+        // was "Undeclared name: T" at the template).
+        let mut declared: Vec<Sym> = Vec::new();
+        for p in &lit.params {
+            if p.has(pflag::POLY_CONST) {
+                declared.push(p.name.sym);
+            }
+            if let Some(t) = p.ty {
+                self.poly_names(self.ex(t), &mut declared);
+            }
+        }
+        for p in &lit.params {
+            let Some(t) = p.ty else { continue };
+            let te = self.ex(t);
+            if !p.has(pflag::POLY_CONST) || self.has_poly(te) || matches!(strip_parens(self.file, te).kind, ExprKind::TypeidType(_)) {
+                continue;
+            }
+            let ty = match self.resolve_type(te) {
+                Ok(ty) => ty,
+                Err(d) if d.cat == Category::Undeclared && declared.iter().any(|&n| d.msg == format!("Undeclared name: {}", self.sym_str(n))) => continue,
+                Err(d) => return Err(d),
+            };
+            if ty != TypeId::TYPEID && !self.is_constant_type(ty) {
+                // At the `$` that starts the parameter, as upstream.
+                let span = Span::new(p.name.span.lo.saturating_sub(1) as usize, p.name.span.hi as usize);
+                return err(at(span), Category::TypeMismatch, format!("A parameter must be a valid constant type, got {}", self.tname(ty)));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn poly_template(&mut self, name: &Name, lit: &ProcLit, decl: Option<usize>, cc: Cc) -> usize {
         let pkg_name = self.nm(&self.file.packages.get(self.cur_pkg).map_or(self.file.package, |p| p.name)).to_string();
         let pname = self.nm(name).to_string();
         self.out.procs.push(ProcInfo {
+            target_op: None,
+            features: None,
+            force_inline: lit.inline == Some(true),
             name: pname.clone(),
             link_name: format!("{pkg_name}.{pname}"),
             cc,

@@ -32,6 +32,9 @@ pub enum Ty {
     F32,
     F64,
     Ptr,
+    /// A 128-bit vector (M7.5): only bits; each vector instruction names how it reads the
+    /// lanes (`Lanes`). Loaded and stored as 16 bytes; it is passed in a SIMD register.
+    V128,
 }
 
 impl Ty {
@@ -41,7 +44,12 @@ impl Ty {
             Ty::I16 => 16,
             Ty::I32 | Ty::F32 => 32,
             Ty::I64 | Ty::F64 | Ty::Ptr => 64,
+            Ty::V128 => 128,
         }
+    }
+    /// Is it held in a SIMD&FP register (`F32`, `F64`, `V128`)?
+    pub fn is_simd_reg(self) -> bool {
+        matches!(self, Ty::F32 | Ty::F64 | Ty::V128)
     }
     pub fn bytes(self) -> u32 {
         self.bits() / 8
@@ -61,8 +69,155 @@ impl Ty {
             Ty::F32 => "f32",
             Ty::F64 => "f64",
             Ty::Ptr => "ptr",
+            Ty::V128 => "v128",
         }
     }
+}
+
+/// How a vector instruction reads a `V128` (M7.5): the lanes' type and count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Lanes {
+    I8x16,
+    I16x8,
+    I32x4,
+    I64x2,
+    F32x4,
+    F64x2,
+}
+
+impl Lanes {
+    /// The scalar type of one lane.
+    pub fn lane(self) -> Ty {
+        match self {
+            Lanes::I8x16 => Ty::I8,
+            Lanes::I16x8 => Ty::I16,
+            Lanes::I32x4 => Ty::I32,
+            Lanes::I64x2 => Ty::I64,
+            Lanes::F32x4 => Ty::F32,
+            Lanes::F64x2 => Ty::F64,
+        }
+    }
+    pub fn count(self) -> u32 {
+        128 / self.lane().bits()
+    }
+    pub fn is_float(self) -> bool {
+        matches!(self, Lanes::F32x4 | Lanes::F64x2)
+    }
+    /// The lanes of `n` elements of `ty`, when they fill 128 bits.
+    pub fn of(ty: Ty, n: u32) -> Option<Lanes> {
+        let l = match ty {
+            Ty::I8 => Lanes::I8x16,
+            Ty::I16 => Lanes::I16x8,
+            Ty::I32 => Lanes::I32x4,
+            Ty::I64 => Lanes::I64x2,
+            Ty::F32 => Lanes::F32x4,
+            Ty::F64 => Lanes::F64x2,
+            _ => return None,
+        };
+        (l.count() == n).then_some(l)
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Lanes::I8x16 => "i8x16",
+            Lanes::I16x8 => "i16x8",
+            Lanes::I32x4 => "i32x4",
+            Lanes::I64x2 => "i64x2",
+            Lanes::F32x4 => "f32x4",
+            Lanes::F64x2 => "f64x2",
+        }
+    }
+}
+
+/// A lane-wise vector operation (M7.5). Integer lanes wrap. `Min`/`Max` are Odin's
+/// `simd_min`/`simd_max`: `a < b ? a : b` and `a > b ? a : b` per lane (for floats an
+/// ordered compare, so a NaN in `a` or `b` gives `b`); `SMin`.. compare integer lanes as
+/// signed, `UMin`.. as unsigned. `AndNot` is `a & ~b`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VecOp {
+    Add,
+    Sub,
+    /// Not for `I64x2` (verified).
+    Mul,
+    /// Float lanes only.
+    Div,
+    And,
+    Or,
+    Xor,
+    AndNot,
+    SMin,
+    SMax,
+    UMin,
+    UMax,
+    /// Float lanes only.
+    FMin,
+    /// Float lanes only.
+    FMax,
+    /// Saturating integer arithmetic (M7.5: `simd_saturating_add`/`_sub`); integer lanes.
+    SAddSat,
+    UAddSat,
+    SSubSat,
+    USubSat,
+    /// Shift each lane of `a` by the signed low byte of the same lane of `b` (M7.5, NEON
+    /// `ushl`/`sshl`): left when non-negative, right (logical for `Ushl`, arithmetic for
+    /// `Sshl`) when negative. A left or logical right shift by the lane width or more gives
+    /// 0; an arithmetic right shift by that much gives the sign fill. Integer lanes.
+    Ushl,
+    Sshl,
+}
+
+impl VecOp {
+    pub fn name(self) -> &'static str {
+        match self {
+            VecOp::Add => "add",
+            VecOp::Sub => "sub",
+            VecOp::Mul => "mul",
+            VecOp::Div => "div",
+            VecOp::And => "and",
+            VecOp::Or => "or",
+            VecOp::Xor => "xor",
+            VecOp::AndNot => "andnot",
+            VecOp::SMin => "smin",
+            VecOp::SMax => "smax",
+            VecOp::UMin => "umin",
+            VecOp::UMax => "umax",
+            VecOp::FMin => "fmin",
+            VecOp::FMax => "fmax",
+            VecOp::SAddSat => "sqadd",
+            VecOp::UAddSat => "uqadd",
+            VecOp::SSubSat => "sqsub",
+            VecOp::USubSat => "uqsub",
+            VecOp::Ushl => "ushl",
+            VecOp::Sshl => "sshl",
+        }
+    }
+    /// Is it valid for these lanes?
+    pub fn allows(self, l: Lanes) -> bool {
+        match self {
+            VecOp::Add | VecOp::Sub | VecOp::And | VecOp::Or | VecOp::Xor | VecOp::AndNot => true,
+            VecOp::Mul => l != Lanes::I64x2,
+            VecOp::Div | VecOp::FMin | VecOp::FMax => l.is_float(),
+            VecOp::SMin | VecOp::SMax | VecOp::UMin | VecOp::UMax => !l.is_float() && l != Lanes::I64x2,
+            VecOp::SAddSat | VecOp::UAddSat | VecOp::SSubSat | VecOp::USubSat | VecOp::Ushl | VecOp::Sshl => !l.is_float(),
+        }
+    }
+}
+
+/// A lane-wise vector unary operation (M7.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VecUn {
+    /// Wrapping integer negation, or float sign flip.
+    Neg,
+    /// Bitwise complement.
+    Not,
+}
+
+/// A lane-wise comparison (M7.5): each result lane is all ones when it holds, else zero.
+/// Integer lanes use `IntCC`'s signedness; float lanes use `FloatCC` (`Ne` unordered, the
+/// others ordered).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VecCC {
+    Int(IntCC),
+    Float(FloatCC),
 }
 
 macro_rules! id_type {
@@ -238,6 +393,12 @@ pub enum UnOp {
     Bswap,
     /// Square root (IEEE, round to nearest).
     FSqrt,
+    /// Round to an integral value towards +inf, -inf, zero, or to nearest with ties to even
+    /// (M7.5, the lanes of `simd_ceil/floor/trunc/nearest`; NaN stays NaN).
+    FCeil,
+    FFloor,
+    FTrunc,
+    FNearest,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -285,6 +446,16 @@ pub enum CastOp {
     FToSInt,
     /// As `FToSInt`, saturating to the unsigned range (negatives → 0).
     FToUInt,
+}
+
+/// AArch64 encodings shared by both backends (M7.5, MR-25: the Cranelift backend repeated
+/// the native encoder's constants).
+pub mod aarch64 {
+    /// `mrs x0, CNTVCT_EL0`: [`super::InstKind::ReadCycleCounter`] (OR in the destination
+    /// register number).
+    pub const MRS_CNTVCT_EL0: u32 = 0xd53b_e040;
+    /// `mrs x0, CNTFRQ_EL0`: `ReadCycleCounter { frequency: true }`.
+    pub const MRS_CNTFRQ_EL0: u32 = 0xd53b_e000;
 }
 
 /// The memory ordering of an atomic operation (upstream `Atomic_Memory_Order`; M7). Consume
@@ -537,6 +708,45 @@ pub enum InstKind {
     Alloca {
         size: ValueId,
         align: u32,
+    },
+    // ---- vectors (M7.5). Operands and results are `V128` unless stated.
+    /// `op` lane by lane.
+    VBin {
+        op: VecOp,
+        lanes: Lanes,
+        a: ValueId,
+        b: ValueId,
+    },
+    VUn {
+        op: VecUn,
+        lanes: Lanes,
+        a: ValueId,
+    },
+    /// Each lane all ones where `cc` holds, else zero.
+    VCmp {
+        cc: VecCC,
+        lanes: Lanes,
+        a: ValueId,
+        b: ValueId,
+    },
+    /// Every lane set to the scalar `a` (of type `lanes.lane()`).
+    VSplat {
+        lanes: Lanes,
+        a: ValueId,
+    },
+    /// `v` with lane `lane` set to the scalar `a` (of type `lanes.lane()`; M7.5: 16-byte
+    /// `#simd` literals built in a register).
+    VInsert {
+        lanes: Lanes,
+        v: ValueId,
+        lane: u8,
+        a: ValueId,
+    },
+    /// Bitwise select: `(mask & a) | (~mask & b)`.
+    VSelect {
+        mask: ValueId,
+        a: ValueId,
+        b: ValueId,
     },
 }
 

@@ -7,7 +7,42 @@ use super::*;
 use crate::types::TypeKind;
 
 impl<'a> Checker<'a> {
+    /// Fail if a call to a procedure with a `deferred_*` attribute was checked since `mark`
+    /// (a length of `deferred_calls`) within `e`: such a call is not allowed where it may
+    /// not be evaluated, since its deferred procedure runs at the end of the scope anyway
+    /// (M7.5, upstream issues 5105 and 5569). `place` completes the message.
+    /// An inlined call of a procedure that enables target features: the calling procedure
+    /// must enable each of them (M7.5, upstream `check_call_expr`: LLVM does not inline a
+    /// callee with a superset of the caller's features).
+    fn inlined_features(&mut self, e: &Expr, pid: usize, site: Option<bool>) -> PResult<()> {
+        let p = &self.out.procs[pid];
+        if !site.unwrap_or(p.force_inline) {
+            return Ok(());
+        }
+        let Some(features) = p.features.clone().filter(|f| !f.is_empty()) else { return Ok(()) };
+        let Some(cur) = self.cur_proc else {
+            return err(at(e.span), Category::InvalidOp, "Calling a '#force_inline' procedure that enables target features is not allowed at file scope");
+        };
+        let scope = self.out.procs[cur].features.clone().unwrap_or_default();
+        if let Some(missing) = features.split(',').find(|f| !scope.split(',').any(|s| s == *f)) {
+            return err(
+                at(e.span),
+                Category::InvalidOp,
+                format!("Inlined procedure enables target feature '{missing}', this requires the calling procedure to at least enable the same feature"),
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn no_deferred_call(&self, mark: usize, e: &Expr, place: &str) -> PResult<()> {
+        if self.deferred_calls[mark..].iter().any(|&p| e.span.lo <= p && p < e.span.hi) {
+            return err(at(e.span), Category::InvalidOp, format!("Procedure calls that have an associated deferred procedure are not allowed {place}"));
+        }
+        Ok(())
+    }
+
     pub(super) fn call(&mut self, e: &Expr, callee: &Expr, args: &'a [ExprId], hint: Option<TypeId>) -> PResult<Operand> {
+        let site_inline = self.inline_call.take();
         let cop = self.expr(callee, None)?;
         match cop.kind {
             OpKind::TypeExpr(t) => {
@@ -39,6 +74,10 @@ impl<'a> Checker<'a> {
             Some(Err(pids)) => self.resolve_group(callee, &pids, args)?,
             None => return self.indirect_call(e, callee, cop.ty, args),
         };
+        if self.out.procs[pid].deferred.is_some() {
+            self.deferred_calls.push(e.span.lo);
+        }
+        self.inlined_features(e, pid, site_inline)?;
         // `@(disabled=true)`: the call is checked but dropped, its arguments unevaluated,
         // and the procedure is not reached through it; a polymorphic one is not
         // instantiated (upstream `check_entity_decl`/`lb_build_call_expr`; M5.5).
@@ -143,7 +182,8 @@ impl<'a> Checker<'a> {
             // member's parameter with the call.
             // So does an untyped compound literal (M7, core:archive `extract_current(it, to,
             // {password = ..})`; upstream `arg_is_deferrable_untyped_expr`).
-            if matches!(strip_parens(self.file, xe).kind, ExprKind::ImplicitSel(_) | ExprKind::Compound { ty: None, .. }) {
+            // M7.5 (tests/core/compress): a ternary of those too, as upstream.
+            if self.deferrable_untyped(xe) {
                 gargs.push(GroupArg { name, spread, info: ArgInfo { ty: TypeId::INVALID, val: None, is_type: false, span: xe.span, expr: x } });
                 continue;
             }
@@ -550,6 +590,8 @@ impl<'a> Checker<'a> {
                     // and `cap` of a dynamic array.
                     Some(TypeKind::Struct(crate::types::StructType { soa: Some(s), .. })) => match s.kind {
                         crate::types::SoaKind::Fixed => Ok(untyped(s.count)),
+                        // `#soa[dynamic; N]T` (M7.5): `cap` is `N`.
+                        crate::types::SoaKind::FixedDynamic if b == Builtin::Cap => Ok(untyped(s.count)),
                         crate::types::SoaKind::Slice if b == Builtin::Cap => {
                             err(at(e.span), Category::InvalidOp, format!("Invalid argument for '{name}': '{}' of type '{}'", self.text(a0), self.tname(o.ty)))
                         }
@@ -597,15 +639,8 @@ impl<'a> Checker<'a> {
                 if o.ty.core() != Core::BitSet {
                     return err(at(a0.span), Category::InvalidOp, format!("Expected a bit_set for 'card', got '{}'", self.tname(o.ty)));
                 }
-                if self.out.tt.is_wide_bit_set(o.ty) {
-                    return err(
-                        at(a0.span),
-                        Category::Unsupported,
-                        "operations on bit_sets of more than 64 bits are not supported by Vili yet (only copies, transmutes and 'for in')",
-                    );
-                }
                 if let Some(ConstVal::Int(v)) = &o.val {
-                    let n = v.to_i128().map_or(0, |v| (v as u128 as u64).count_ones());
+                    let n = v.count_ones();
                     return Ok(Operand::value(int, Some(ConstVal::Int(BigInt::from_i128(n as i128)))));
                 }
                 let _ = e;

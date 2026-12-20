@@ -132,6 +132,8 @@ impl TypeTable {
             }
             TypeKind::Pointer(_) | TypeKind::MultiPointer(_) | TypeKind::Proc(_) => Layout { size: PTR_SIZE, align: PTR_SIZE },
             TypeKind::Slice(_) => Layout { size: 2 * INT_SIZE, align: INT_SIZE },
+            // `{data: ^S, index: int}` (upstream `lb_type`, `Type_SoaPointer`).
+            TypeKind::SoaPointer(_) => Layout { size: PTR_SIZE + INT_SIZE, align: PTR_SIZE },
             // Upstream: `Raw_Dynamic_Array` (data, len, cap, allocator) and `Raw_Map`
             // (data, len, allocator).
             TypeKind::DynArray(_) => Layout { size: 3 * INT_SIZE + 2 * PTR_SIZE, align: PTR_SIZE },

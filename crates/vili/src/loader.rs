@@ -87,67 +87,309 @@ impl LoadOptions {
 /// The entry point of the test runner `vili test` generates (M5.5).
 pub const TEST_ENTRY: &str = "__vili_test_main";
 
-/// Names of the `@(test)` procedures among the top-level declarations of a parsed package.
-fn test_procs(f: &File) -> Vec<String> {
-    let mut v = Vec::new();
-    for &di in &f.top {
-        if let Decl::Proc { name, attrs, lit } = &f.decls[di as usize]
-            && attrs.iter().any(|a| f.str(a.name.sym) == "test")
-            && lit.body.is_some()
-        {
-            v.push(f.str(name.sym).to_string());
+/// The file name of the generated runner (not a `.odin` name, so no source file has it).
+pub const TEST_RUNNER_FILE: &str = "(vili test runner)";
+
+/// The `@(test)` procedures among the top-level declarations of a parsed package, each
+/// with whether it is declared in a file-scope `when` branch (M7.5: those were not found;
+/// tests/core/crypto declares four in `when !testing.INLINE`). Which branch is taken is
+/// known only once the package is checked, so the runner refers to such a test only when
+/// `#defined`.
+fn test_procs(f: &File) -> Vec<(String, bool)> {
+    fn walk(f: &File, decls: &[u32], in_when: bool, v: &mut Vec<(String, bool)>) {
+        for &di in decls {
+            match &f.decls[di as usize] {
+                Decl::Proc { name, attrs, lit } if attrs.iter().any(|a| f.str(a.name.sym) == "test") && lit.body.is_some() => {
+                    let n = f.str(name.sym).to_string();
+                    match v.iter_mut().find(|(m, _)| *m == n) {
+                        // Declared in both branches of a `when`, or also outside one.
+                        Some(e) => e.1 &= in_when,
+                        None => v.push((n, in_when)),
+                    }
+                }
+                Decl::When { then_, else_, .. } => {
+                    walk(f, then_, true, v);
+                    walk(f, else_, true, v);
+                }
+                _ => {}
+            }
         }
     }
+    let mut v = Vec::new();
+    walk(f, &f.top, false, &mut v);
     v
 }
 
-/// The source of `vili test`'s runner, added to the tested package (M5.5). It runs each
-/// `@(test)` procedure in order on one thread with a fresh `testing.T`, counts errors logged
-/// through `context.logger` (as upstream's `test_logger_proc` does), runs the test's
-/// cleanups, and exits with status 1 if any test failed. As under `odin test`, `ODIN_TEST`
-/// is true, so the runtime defines no `main`: the runner's own C `main` does what the
-/// runtime's does (arguments, context, `_startup_runtime`) and runs the tests (M5.5
-/// hardening; upstream `lb_create_main_procedure`). It is not upstream's runner
-/// (`core:testing/runner.odin`, which needs threads, atomics and signal handling): see
-/// the documentation for the differences.
-fn test_runner_source(pkg: &str, tests: &[String]) -> String {
-    let mut s = format!(
-        "package {pkg}\n\nimport __vili_testing \"core:testing\"\nimport __vili_fmt \"core:fmt\"\nimport __vili_runtime \"base:runtime\"\nimport __vili_intrinsics \"base:intrinsics\"\n\n\
-         foreign import __vili_libc \"system:System\"\n\
-         @(private=\"file\")\nforeign __vili_libc {{\n\t@(link_name=\"exit\") __vili_exit :: proc \"c\" (status: i32) -> ! ---\n}}\n\n\
-         @(private=\"file\")\n__vili_test_logger :: proc(data: rawptr, level: __vili_runtime.Logger_Level, text: string, options: __vili_runtime.Logger_Options, location := #caller_location) {{\n\
-         \tt := cast(^__vili_testing.T)data\n\
-         \tif level >= .Error {{\n\t\tt.error_count += 1\n\t}}\n\
-         \t__vili_fmt.eprintfln(\"[%v] %v(%v:%v): %v\", level, location.file_path, location.line, location.column, text)\n}}\n\n\
-         @(private=\"file\")\n__vili_run_test :: proc(name: string, p: proc(^__vili_testing.T)) -> bool {{\n\
-         \tt: __vili_testing.T\n\
-         \tcontext.logger = __vili_runtime.Logger{{__vili_test_logger, &t, .Info, {{}}}}\n\
-         \tp(&t)\n\
-         \tfor i := len(t.cleanups) - 1; i >= 0; i -= 1 {{\n\t\tc := t.cleanups[i]\n\t\tcontext = c.ctx\n\t\tc.procedure(c.user_data)\n\t}}\n\
-         \tdelete(t.cleanups)\n\
-         \tok := t.error_count == 0\n\
-         \t__vili_fmt.printfln(\"[vili test] %v.%v ... %v\", \"{pkg}\", name, ok ? \"ok\" : \"FAILED\")\n\
-         \treturn ok\n}}\n\n\
-         @(private=\"file\", link_name=\"main\", linkage=\"strong\", require)\n\
-         __vili_test_c_main :: proc \"c\" (argc: i32, argv: [^]cstring) -> i32 {{\n\
-         \t__vili_runtime.args__ = argv[:argc]\n\
-         \tcontext = __vili_runtime.default_context()\n\
-         \t#force_no_inline __vili_runtime._startup_runtime()\n\
-         \t__vili_intrinsics.__entry_point()\n\
-         \t#force_no_inline __vili_runtime._cleanup_runtime()\n\
-         \treturn 0\n}}\n\n\
-         {TEST_ENTRY} :: proc() {{\n\tfailed := 0\n\t__vili_fmt.printfln(\"[vili test] running %v test(s) of package %v\", {n}, \"{pkg}\")\n",
-        n = tests.len()
-    );
-    for t in tests {
-        s.push_str(&format!("\tif !__vili_run_test(\"{t}\", {t}) {{\n\t\tfailed += 1\n\t}}\n"));
+/// The source of `vili test`'s runner, added to the tested package (M5.5; M7.5 rework).
+/// It is not upstream's runner (`core:testing/runner.odin`, which runs tests on a thread
+/// pool and recovers from signals with per-thread handlers); it keeps upstream's
+/// per-test behaviour where Vili can:
+/// - each `@(test)` procedure gets a fresh `testing.T`, a logger that counts errors (as
+///   upstream's `test_logger_proc`), a random generator seeded with the run's seed, a freed
+///   temporary allocator, and (M7.5) upstream's per-test allocator: a tracking allocator
+///   over a rollback stack when `ODIN_TEST_TRACK_MEMORY` (default true), so
+///   `testing.expect_leaks` works and leaks and bad frees are reported after the test
+///   (as warnings, or as failures with `ODIN_TEST_FAIL_ON_BAD_MEMORY`);
+/// - (M7.5) each test runs in its own forked process, so a panic, failed assertion or
+///   signal fails that test and the run continues; `testing.expect_assert` and
+///   `expect_signal` are honoured by signal handlers in that process, with upstream's
+///   matching rules (`signal_handler_libc.odin`);
+/// - (M7.5) `ODIN_TEST_NAMES` selects tests (`name` or `package.name`, comma-separated);
+///   `ODIN_TEST_LOG_LEVEL` sets the lowest level logged;
+/// - tests run one at a time, in source order; the summary counts passed and failed tests,
+///   and the exit status is 1 if any failed.
+///
+/// As under `odin test`, `ODIN_TEST` is true, so the runtime defines no `main`: the
+/// runner's own C `main` does what the runtime's does (arguments, context,
+/// `_startup_runtime`) and runs the tests (M5.5 hardening; upstream
+/// `lb_create_main_procedure`).
+fn test_runner_source(pkg: &str, tests: &[(String, bool)]) -> String {
+    let mut table = String::new();
+    for (t, in_when) in tests {
+        if *in_when {
+            table.push_str(&format!("\t{{\"{t}\", {t} when #defined({t}) else nil}},\n"));
+        } else {
+            table.push_str(&format!("\t{{\"{t}\", {t}}},\n"));
+        }
     }
-    s.push_str(&format!(
-        "\t__vili_fmt.printfln(\"[vili test] %v passed, %v failed\", {n} - failed, failed)\n\t__vili_exit(failed > 0 ? 1 : 0)\n}}\n",
-        n = tests.len()
-    ));
-    s
+    TEST_RUNNER_TEMPLATE.replace("@PKG@", pkg).replace("@N@", &tests.len().to_string()).replace("@TESTS@", &table)
 }
+
+/// The runner (see [`test_runner_source`]); `@PKG@`, `@N@` and `@TESTS@` are filled in.
+/// It reads `core:testing`'s package-private configuration and expected-failure state,
+/// which upstream's runner, part of that package, uses; the checker lets this file (and
+/// no source file) do so.
+const TEST_RUNNER_TEMPLATE: &str = r#"package @PKG@
+
+import __vili_testing "core:testing"
+import __vili_fmt "core:fmt"
+import __vili_mem "core:mem"
+import __vili_rand "core:math/rand"
+import __vili_runtime "base:runtime"
+import __vili_intrinsics "base:intrinsics"
+
+foreign import __vili_libc "system:System"
+@(private="file")
+foreign __vili_libc {
+	@(link_name="exit") __vili_exit :: proc "c" (status: i32) -> ! ---
+	@(link_name="_exit") __vili_exit_now :: proc "c" (status: i32) -> ! ---
+	@(link_name="fork") __vili_fork :: proc "c" () -> i32 ---
+	@(link_name="waitpid") __vili_waitpid :: proc "c" (pid: i32, status: ^i32, options: i32) -> i32 ---
+	@(link_name="signal") __vili_signal :: proc "c" (sig: i32, handler: proc "c" (i32)) -> rawptr ---
+	@(link_name="write") __vili_write :: proc "c" (fd: i32, buf: rawptr, n: uint) -> int ---
+	@(link_name="fflush") __vili_fflush :: proc "c" (f: rawptr) -> i32 ---
+}
+
+@(private="file")
+__vili_tests := [@N@]struct{name: string, p: proc(^__vili_testing.T)}{
+@TESTS@}
+
+// Exit statuses of a test's process.
+@(private="file") __VILI_PASSED :: 0
+@(private="file") __VILI_FAILED :: 1
+@(private="file") __VILI_STOPPED :: 2
+
+@(private="file")
+__vili_test_logger :: proc(data: rawptr, level: __vili_runtime.Logger_Level, text: string, options: __vili_runtime.Logger_Options, location := #caller_location) {
+	t := cast(^__vili_testing.T)data
+	if level >= .Error {
+		t.error_count += 1
+	}
+	__vili_fmt.eprintfln("[%v] %v(%v:%v): %v", level, location.file_path, location.line, location.column, text)
+}
+
+@(private="file")
+__vili_puts :: proc "contextless" (s: string) {
+	__vili_write(2, raw_data(s), len(s))
+}
+
+// A signal in a test's process (upstream `stop_test_callback`): the test passes if it
+// expected this signal, or the assertion that raised it.
+@(private="file")
+__vili_stop :: proc "c" (sig: i32) {
+	expected := &__vili_testing.local_test_expected_failures
+	raised := &__vili_testing.local_test_assertion_raised
+	passed := false
+	if raised.location != {} {
+		for i in 0 ..< expected.location_count {
+			if expected.locations[i] == raised.location {
+				passed = true
+			}
+		}
+	}
+	if raised.message != "" {
+		for i in 0 ..< expected.message_count {
+			if expected.messages[i] == raised.message {
+				passed = true
+			}
+		}
+	}
+	if expected.signal == sig {
+		passed = true
+	}
+	if !passed {
+		buf: [24]u8
+		n := len(buf)
+		for v := sig; ; v /= 10 {
+			n -= 1
+			buf[n] = u8('0' + v % 10)
+			if v < 10 {
+				break
+			}
+		}
+		__vili_puts("[vili test] the test was stopped by signal ")
+		__vili_puts(string(buf[n:]))
+		__vili_puts("\n")
+	}
+	__vili_exit_now(passed ? __VILI_PASSED : __VILI_STOPPED)
+}
+
+// Run one test in this process; returns whether it passed.
+@(private="file")
+__vili_run_one :: proc(name: string, p: proc(^__vili_testing.T), seed: u64) -> bool {
+	t: __vili_testing.T
+	t.seed = seed
+	context.assertion_failure_proc = __vili_testing.test_assertion_failure_proc
+	context.logger = __vili_runtime.Logger{__vili_test_logger, &t, __vili_testing.get_log_level(), {}}
+	rng: __vili_rand.Xoshiro256_Random_State
+	context.random_generator = {__vili_rand.xoshiro256_random_generator_proc, &rng}
+	__vili_rand.reset(seed)
+	stack: __vili_mem.Rollback_Stack
+	if err := __vili_mem.rollback_stack_init(&stack, __vili_testing.PER_THREAD_MEMORY); err != nil {
+		__vili_fmt.eprintfln("[vili test] could not allocate the test's memory: %v", err)
+		return false
+	}
+	tracker: __vili_mem.Tracking_Allocator
+	when __vili_testing.TRACKING_MEMORY {
+		__vili_mem.tracking_allocator_init(&tracker, __vili_mem.rollback_stack_allocator(&stack))
+		tracker.bad_free_callback = __vili_mem.tracking_allocator_bad_free_callback_add_to_array
+		context.allocator = __vili_mem.tracking_allocator(&tracker)
+	} else {
+		context.allocator = __vili_mem.rollback_stack_allocator(&stack)
+	}
+	free_all(context.temp_allocator)
+	p(&t)
+	expected := &__vili_testing.local_test_expected_failures
+	if expected.signal != 0 || expected.message_count + expected.location_count > 0 {
+		__vili_fmt.eprintfln("[vili test] `@PKG@.%v` returned without the assertion or signal it expected.", name)
+		t.error_count += 1
+	}
+	for i := len(t.cleanups) - 1; i >= 0; i -= 1 {
+		c := t.cleanups[i]
+		context = c.ctx
+		c.procedure(c.user_data)
+	}
+	delete(t.cleanups)
+	when __vili_testing.TRACKING_MEMORY {
+		leaks := len(tracker.allocation_map)
+		bad_frees := len(tracker.bad_free_array)
+		if leaks + bad_frees > 0 || __vili_testing.ALWAYS_REPORT_MEMORY {
+			level := "Warning"
+			when __vili_testing.FAIL_ON_BAD_MEMORY {
+				level = "Error"
+				t.error_count += leaks + bad_frees
+			}
+			__vili_fmt.eprintfln("[%v] memory of `@PKG@.%v`: %v leak(s), %v bad free(s); %v of %v bytes still allocated, peak %v, %v frees of %v allocations",
+				level, name, leaks, bad_frees, tracker.current_memory_allocated, tracker.total_memory_allocated,
+				tracker.peak_memory_allocated, tracker.total_free_count, tracker.total_allocation_count)
+			for ptr, entry in tracker.allocation_map {
+				__vili_fmt.eprintfln("        +++ leak %v bytes @ %p [%v:%v:%v()]", entry.size, ptr, entry.location.file_path, entry.location.line, entry.location.procedure)
+			}
+			for entry in tracker.bad_free_array {
+				__vili_fmt.eprintfln("        +++ bad free @ %p [%v:%v:%v()]", entry.memory, entry.location.file_path, entry.location.line, entry.location.procedure)
+			}
+		}
+	}
+	return t.error_count == 0
+}
+
+// Run one test in a child process (M7.5): its crash or failed assertion ends only that
+// process. If `fork` fails the test runs in this process.
+@(private="file")
+__vili_run_test :: proc(name: string, p: proc(^__vili_testing.T), seed: u64) -> bool {
+	__vili_fflush(nil)
+	pid := __vili_fork()
+	if pid == 0 {
+		for sig in ([?]i32{4, 5, 8, 10, 11}) { // SIGILL, SIGTRAP, SIGFPE, SIGBUS, SIGSEGV
+			__vili_signal(sig, __vili_stop)
+		}
+		ok := __vili_run_one(name, p, seed)
+		__vili_fflush(nil)
+		__vili_exit_now(ok ? __VILI_PASSED : __VILI_FAILED)
+	}
+	ok: bool
+	if pid < 0 {
+		ok = __vili_run_one(name, p, seed)
+	} else {
+		status: i32
+		for __vili_waitpid(pid, &status, 0) < 0 {}
+		if status & 0x7f == 0 {
+			ok = (status >> 8) & 0xff == __VILI_PASSED
+		} else {
+			__vili_fmt.eprintfln("[vili test] the test's process was terminated by signal %v", status & 0x7f)
+		}
+	}
+	__vili_fmt.printfln("[vili test] %v.%v ... %v", "@PKG@", name, ok ? "ok" : "FAILED")
+	return ok
+}
+
+@(private="file", link_name="main", linkage="strong", require)
+__vili_test_c_main :: proc "c" (argc: i32, argv: [^]cstring) -> i32 {
+	__vili_runtime.args__ = argv[:argc]
+	context = __vili_runtime.default_context()
+	#force_no_inline __vili_runtime._startup_runtime()
+	__vili_intrinsics.__entry_point()
+	#force_no_inline __vili_runtime._cleanup_runtime()
+	return 0
+}
+
+// Whether test `name` is selected by `ODIN_TEST_NAMES` (upstream: `name` or `pkg.name`).
+@(private="file")
+__vili_selected :: proc(name: string) -> bool {
+	list := __vili_testing.TEST_NAMES
+	if list == "" {
+		return true
+	}
+	start := 0
+	for i in 0 ..= len(list) {
+		if i == len(list) || list[i] == ',' {
+			sel := list[start:i]
+			start = i + 1
+			PREFIX :: "@PKG@."
+			if sel == name || len(sel) > len(PREFIX) && sel[:len(PREFIX)] == PREFIX && sel[len(PREFIX):] == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+__vili_test_main :: proc() {
+	seed := __vili_testing.SHARED_RANDOM_SEED
+	if seed == 0 {
+		seed = u64(__vili_intrinsics.read_cycle_counter())
+	}
+	n := 0
+	for test in __vili_tests {
+		if test.p != nil && __vili_selected(test.name) {
+			n += 1
+		}
+	}
+	if n == 0 {
+		__vili_fmt.eprintfln("[vili test] no test of package @PKG@ is selected by ODIN_TEST_NAMES=%q", __vili_testing.TEST_NAMES)
+		__vili_exit(1)
+	}
+	__vili_fmt.printfln("[vili test] running %v test(s) of package %v", n, "@PKG@")
+	failed := 0
+	for test in __vili_tests {
+		if test.p != nil && __vili_selected(test.name) && !__vili_run_test(test.name, test.p, seed) {
+			failed += 1
+		}
+	}
+	__vili_fmt.printfln("[vili test] %v passed, %v failed", n - failed, failed)
+	__vili_exit(failed > 0 ? 1 : 0)
+}
+"#;
 
 /// Where the Odin libraries (`base`, `core`, ...) are: `ODIN_ROOT` from the environment;
 /// else `lib/vili/odin` next to the executable's `bin` directory (the release layout,
@@ -429,7 +671,7 @@ impl Loader {
                 return Err(io_err(path, "no '@(test)' procedures in the package"));
             }
             let pkg_name = texts.iter().find_map(|(_, t)| package_name_of(t)).unwrap_or_else(|| "main".into());
-            texts.push((canon.join("(vili test runner)"), test_runner_source(&pkg_name, &tests)));
+            texts.push((canon.join(TEST_RUNNER_FILE), test_runner_source(&pkg_name, &tests)));
         }
         let mut starts = Vec::new();
         for (p, t) in texts {

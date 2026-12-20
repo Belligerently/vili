@@ -85,6 +85,8 @@ pub enum Mem {
     X,
     S,
     D,
+    /// A 128-bit SIMD&FP register (M7.5).
+    Q,
 }
 
 impl Mem {
@@ -94,6 +96,7 @@ impl Mem {
             Mem::H => 2,
             Mem::W | Mem::S => 4,
             Mem::X | Mem::D => 8,
+            Mem::Q => 16,
         }
     }
 }
@@ -505,6 +508,8 @@ fn ls_base(op: Ls) -> Result<u32, EncError> {
         Ls::Ldr(Mem::S) => 0xbc40_0000,
         Ls::Str(Mem::D) => 0xfc00_0000,
         Ls::Ldr(Mem::D) => 0xfc40_0000,
+        Ls::Str(Mem::Q) => 0x3c80_0000,
+        Ls::Ldr(Mem::Q) => 0x3cc0_0000,
         _ => return bad(format!("invalid load/store {op:?}")),
     })
 }
@@ -523,8 +528,8 @@ pub enum Rt {
 }
 fn rt_field(op: Ls, rt: Rt) -> R {
     match (ls_mem(op), rt) {
-        (Mem::S | Mem::D, Rt::V(v)) => vr(v),
-        (Mem::S | Mem::D, Rt::X(_)) => bad("FP load/store needs an FP register"),
+        (Mem::S | Mem::D | Mem::Q, Rt::V(v)) => vr(v),
+        (Mem::S | Mem::D | Mem::Q, Rt::X(_)) => bad("FP load/store needs an FP register"),
         (_, Rt::X(x)) => zr(x),
         (_, Rt::V(_)) => bad("integer load/store needs a general register"),
     }
@@ -679,7 +684,7 @@ pub const ISB: u32 = 0xd503_3fdf;
 /// `readcyclecounter`), or with `frequency` `mrs xd, CNTFRQ_EL0`
 /// (`read_cycle_counter_frequency`).
 pub fn mrs_counter(frequency: bool, rd: X) -> R {
-    Ok(if frequency { 0xd53b_e000 } else { 0xd53b_e040 } | zr(rd)?)
+    Ok(if frequency { oir::aarch64::MRS_CNTFRQ_EL0 } else { oir::aarch64::MRS_CNTVCT_EL0 } | zr(rd)?)
 }
 
 /// `adrp rd, page` with a page displacement (in 4 KiB pages, ±1 Mi pages).
@@ -718,6 +723,11 @@ pub fn fneg(f: Fsz, vd: V, vn: V) -> R {
 }
 pub fn fsqrt(f: Fsz, vd: V, vn: V) -> R {
     Ok(0x1e21_c000 | ft(f) | vr(vn)? << 5 | vr(vd)?)
+}
+/// `frintn`/`frintp`/`frintm`/`frintz` (`rmode` 0, 1, 2, 3): round to an integral value
+/// (M7.5).
+pub fn frint(rmode: u32, f: Fsz, vd: V, vn: V) -> R {
+    Ok(0x1e24_4000 | rmode << 15 | ft(f) | vr(vn)? << 5 | vr(vd)?)
 }
 /// `fcvt` between single and double (`from` -> the other width).
 pub fn fcvt(from: Fsz, vd: V, vn: V) -> R {
@@ -803,6 +813,175 @@ pub fn fmov_imm(f: Fsz, vd: V, value: f64) -> R {
         return bad(format!("{value} is not encodable as an 8-bit FP immediate"));
     };
     Ok(0x1e20_1000 | ft(f) | imm8 << 13 | vr(vd)?)
+}
+
+// ---------------------------------------------------------------- vectors (M7.5)
+
+/// The lane size of a 128-bit vector instruction: `.16b`, `.8h`, `.4s`, `.2d`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Vsz {
+    B,
+    H,
+    S,
+    D,
+}
+
+impl Vsz {
+    fn size(self) -> u32 {
+        match self {
+            Vsz::B => 0,
+            Vsz::H => 1,
+            Vsz::S => 2,
+            Vsz::D => 3,
+        }
+    }
+}
+
+/// Three-register 128-bit vector operations (`Q = 1`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum V3 {
+    Add,
+    Sub,
+    /// Not `.2d`.
+    Mul,
+    And,
+    /// `a & ~b`.
+    Bic,
+    Orr,
+    Eor,
+    /// `d = (d & n) | (~d & m)`.
+    Bsl,
+    Smin,
+    Smax,
+    Umin,
+    Umax,
+    /// Saturating add and subtract (M7.5), all integer sizes.
+    Sqadd,
+    Uqadd,
+    Sqsub,
+    Uqsub,
+    /// Shift by the signed low byte of each lane of `vm` (M7.5).
+    Ushl,
+    Sshl,
+    Cmeq,
+    /// Signed `>`.
+    Cmgt,
+    /// Signed `>=`.
+    Cmge,
+    /// Unsigned `>`.
+    Cmhi,
+    /// Unsigned `>=`.
+    Cmhs,
+    // Float: only `.4s` and `.2d`.
+    Fadd,
+    Fsub,
+    Fmul,
+    Fdiv,
+    Fcmeq,
+    Fcmge,
+    Fcmgt,
+}
+
+/// `op vd.T, vn.T, vm.T` (128-bit).
+pub fn v3(op: V3, t: Vsz, vd: V, vn: V, vm: V) -> R {
+    let float = matches!(op, V3::Fadd | V3::Fsub | V3::Fmul | V3::Fdiv | V3::Fcmeq | V3::Fcmge | V3::Fcmgt);
+    if float && !matches!(t, Vsz::S | Vsz::D) {
+        return bad(format!("{op:?} needs .4s or .2d lanes"));
+    }
+    if matches!(op, V3::Mul | V3::Smin | V3::Smax | V3::Umin | V3::Umax) && t == Vsz::D {
+        return bad(format!("{op:?} has no .2d form"));
+    }
+    let base = match op {
+        V3::Add => 0x4e20_8400,
+        V3::Sub => 0x6e20_8400,
+        V3::Mul => 0x4e20_9c00,
+        V3::Smin => 0x4e20_6c00,
+        V3::Smax => 0x4e20_6400,
+        V3::Umin => 0x6e20_6c00,
+        V3::Umax => 0x6e20_6400,
+        V3::Sqadd => 0x4e20_0c00,
+        V3::Uqadd => 0x6e20_0c00,
+        V3::Sqsub => 0x4e20_2c00,
+        V3::Uqsub => 0x6e20_2c00,
+        V3::Ushl => 0x6e20_4400,
+        V3::Sshl => 0x4e20_4400,
+        V3::Cmeq => 0x6e20_8c00,
+        V3::Cmgt => 0x4e20_3400,
+        V3::Cmge => 0x4e20_3c00,
+        V3::Cmhi => 0x6e20_3400,
+        V3::Cmhs => 0x6e20_3c00,
+        V3::And => 0x4e20_1c00,
+        V3::Bic => 0x4e60_1c00,
+        V3::Orr => 0x4ea0_1c00,
+        V3::Eor => 0x6e20_1c00,
+        V3::Bsl => 0x6e60_1c00,
+        V3::Fadd => 0x4e20_d400,
+        V3::Fsub => 0x4ea0_d400,
+        V3::Fmul => 0x6e20_dc00,
+        V3::Fdiv => 0x6e20_fc00,
+        V3::Fcmeq => 0x4e20_e400,
+        V3::Fcmge => 0x6e20_e400,
+        V3::Fcmgt => 0x6ea0_e400,
+    };
+    let size = match op {
+        V3::And | V3::Bic | V3::Orr | V3::Eor | V3::Bsl => 0,
+        _ if float => (t == Vsz::D) as u32,
+        _ => t.size(),
+    };
+    Ok(base | size << 22 | vr(vm)? << 16 | vr(vn)? << 5 | vr(vd)?)
+}
+
+/// `mov vd.16b, vn.16b`.
+pub fn vmov(vd: V, vn: V) -> R {
+    v3(V3::Orr, Vsz::B, vd, vn, vn)
+}
+
+/// `not vd.16b, vn.16b`.
+pub fn vnot(vd: V, vn: V) -> R {
+    Ok(0x6e20_5800 | vr(vn)? << 5 | vr(vd)?)
+}
+
+/// `neg vd.T, vn.T` (integer lanes).
+pub fn vneg(t: Vsz, vd: V, vn: V) -> R {
+    Ok(0x6e20_b800 | t.size() << 22 | vr(vn)? << 5 | vr(vd)?)
+}
+
+/// `fneg vd.T, vn.T` (`.4s` or `.2d`).
+pub fn vfneg(t: Vsz, vd: V, vn: V) -> R {
+    if !matches!(t, Vsz::S | Vsz::D) {
+        return bad("fneg needs .4s or .2d lanes");
+    }
+    Ok(0x6ea0_f800 | ((t == Vsz::D) as u32) << 22 | vr(vn)? << 5 | vr(vd)?)
+}
+
+fn imm5(t: Vsz) -> u32 {
+    1 << t.size()
+}
+
+/// `dup vd.T, wn/xn`: every lane from a general register.
+pub fn dup_gp(t: Vsz, vd: V, rn: X) -> R {
+    Ok(0x4e00_0c00 | imm5(t) << 16 | zr(rn)? << 5 | vr(vd)?)
+}
+
+/// `ins vd.T[k], wn/xn` (M7.5): lane `k` from a general register.
+pub fn ins_gp(t: Vsz, vd: V, k: u8, rn: X) -> R {
+    if u32::from(k) >= 16 >> t.size() {
+        return bad(format!("lane {k} out of range"));
+    }
+    Ok(0x4e00_1c00 | (u32::from(k) << (t.size() + 1) | imm5(t)) << 16 | zr(rn)? << 5 | vr(vd)?)
+}
+
+/// `ins vd.T[k], vn.T[0]` (M7.5): lane `k` from lane 0 of `vn`.
+pub fn ins_elem0(t: Vsz, vd: V, k: u8, vn: V) -> R {
+    if u32::from(k) >= 16 >> t.size() {
+        return bad(format!("lane {k} out of range"));
+    }
+    Ok(0x6e00_0400 | (u32::from(k) << (t.size() + 1) | imm5(t)) << 16 | vr(vn)? << 5 | vr(vd)?)
+}
+
+/// `dup vd.T, vn.T[0]`: every lane from lane 0 of `vn` (a float scalar's register).
+pub fn dup_elem0(t: Vsz, vd: V, vn: V) -> R {
+    Ok(0x4e00_0400 | imm5(t) << 16 | vr(vn)? << 5 | vr(vd)?)
 }
 
 #[cfg(test)]
@@ -1035,6 +1214,80 @@ mod tests {
         assert_eq!(dmb_ish(true).unwrap(), 0xd503_39bf);
         assert!(ldar(16, x(0), x(1)).is_err());
         assert!(lse(Lse::Add, 8, false, false, X::Sp, x(0), x(1)).is_err());
+    }
+
+    /// NEON encodings (M7.5), checked with the clang assembler (`clang -c -arch arm64`,
+    /// then `otool -t`).
+    #[test]
+    fn vectors() {
+        let v = V;
+        let want: [(R, u32); 58] = [
+            (frint(0, Fsz::D, v(1), v(2)), 0x1e64_4041),
+            (frint(1, Fsz::D, v(3), v(4)), 0x1e64_c083),
+            (frint(2, Fsz::S, v(5), v(6)), 0x1e25_40c5),
+            (frint(3, Fsz::S, v(7), v(29)), 0x1e25_c3a7),
+            (frint(3, Fsz::D, v(0), v(31)), 0x1e65_c3e0),
+            (v3(V3::Add, Vsz::B, v(1), v(2), v(3)), 0x4e23_8441),
+            (v3(V3::Add, Vsz::D, v(1), v(2), v(3)), 0x4ee3_8441),
+            (v3(V3::Sub, Vsz::H, v(4), v(5), v(6)), 0x6e66_84a4),
+            (v3(V3::Mul, Vsz::S, v(7), v(8), v(9)), 0x4ea9_9d07),
+            (v3(V3::Smin, Vsz::H, v(1), v(2), v(3)), 0x4e63_6c41),
+            (v3(V3::Smax, Vsz::B, v(1), v(2), v(3)), 0x4e23_6441),
+            (v3(V3::Umin, Vsz::S, v(1), v(2), v(3)), 0x6ea3_6c41),
+            (v3(V3::Umax, Vsz::B, v(31), v(30), v(29)), 0x6e3d_67df),
+            // Apple Clang 21 (`clang -c`, `otool -t`).
+            (v3(V3::Sqadd, Vsz::H, v(1), v(2), v(3)), 0x4e63_0c41),
+            (v3(V3::Uqadd, Vsz::B, v(1), v(2), v(3)), 0x6e23_0c41),
+            (v3(V3::Sqsub, Vsz::S, v(1), v(2), v(3)), 0x4ea3_2c41),
+            (v3(V3::Uqsub, Vsz::D, v(31), v(30), v(29)), 0x6efd_2fdf),
+            (v3(V3::Ushl, Vsz::S, v(1), v(2), v(3)), 0x6ea3_4441),
+            (ins_gp(Vsz::S, v(1), 2, X::R(3)), 0x4e14_1c61),
+            (ins_gp(Vsz::B, v(1), 15, X::R(3)), 0x4e1f_1c61),
+            (ins_gp(Vsz::D, v(1), 1, X::R(3)), 0x4e18_1c61),
+            (ins_gp(Vsz::H, v(1), 5, X::R(3)), 0x4e16_1c61),
+            (ins_elem0(Vsz::S, v(1), 3, v(2)), 0x6e1c_0441),
+            (ins_elem0(Vsz::D, v(1), 1, v(2)), 0x6e18_0441),
+            (v3(V3::Sshl, Vsz::B, v(1), v(2), v(3)), 0x4e23_4441),
+            (v3(V3::Cmeq, Vsz::D, v(1), v(2), v(3)), 0x6ee3_8c41),
+            (v3(V3::Cmgt, Vsz::S, v(1), v(2), v(3)), 0x4ea3_3441),
+            (v3(V3::Cmge, Vsz::H, v(1), v(2), v(3)), 0x4e63_3c41),
+            (v3(V3::Cmhi, Vsz::B, v(1), v(2), v(3)), 0x6e23_3441),
+            (v3(V3::Cmhs, Vsz::D, v(1), v(2), v(3)), 0x6ee3_3c41),
+            (v3(V3::And, Vsz::S, v(1), v(2), v(3)), 0x4e23_1c41),
+            (v3(V3::Bic, Vsz::B, v(1), v(2), v(3)), 0x4e63_1c41),
+            (v3(V3::Orr, Vsz::B, v(1), v(2), v(3)), 0x4ea3_1c41),
+            (v3(V3::Eor, Vsz::B, v(1), v(2), v(3)), 0x6e23_1c41),
+            (v3(V3::Bsl, Vsz::B, v(1), v(2), v(3)), 0x6e63_1c41),
+            (v3(V3::Fadd, Vsz::S, v(1), v(2), v(3)), 0x4e23_d441),
+            (v3(V3::Fadd, Vsz::D, v(1), v(2), v(3)), 0x4e63_d441),
+            (v3(V3::Fsub, Vsz::S, v(1), v(2), v(3)), 0x4ea3_d441),
+            (v3(V3::Fmul, Vsz::D, v(1), v(2), v(3)), 0x6e63_dc41),
+            (v3(V3::Fdiv, Vsz::S, v(1), v(2), v(3)), 0x6e23_fc41),
+            (v3(V3::Fcmeq, Vsz::D, v(1), v(2), v(3)), 0x4e63_e441),
+            (v3(V3::Fcmge, Vsz::S, v(1), v(2), v(3)), 0x6e23_e441),
+            (v3(V3::Fcmgt, Vsz::D, v(1), v(2), v(3)), 0x6ee3_e441),
+            (vmov(v(1), v(2)), 0x4ea2_1c41),
+            (vnot(v(1), v(2)), 0x6e20_5841),
+            (vneg(Vsz::H, v(1), v(2)), 0x6e60_b841),
+            (vfneg(Vsz::D, v(1), v(2)), 0x6ee0_f841),
+            (vfneg(Vsz::S, v(1), v(2)), 0x6ea0_f841),
+            (dup_gp(Vsz::B, v(1), X::R(2)), 0x4e01_0c41),
+            (dup_gp(Vsz::H, v(1), X::R(2)), 0x4e02_0c41),
+            (dup_gp(Vsz::S, v(1), X::R(2)), 0x4e04_0c41),
+            (dup_gp(Vsz::D, v(1), X::R(2)), 0x4e08_0c41),
+            (dup_elem0(Vsz::S, v(1), v(2)), 0x4e04_0441),
+            (dup_elem0(Vsz::D, v(1), v(2)), 0x4e08_0441),
+            (ls_uimm(Ls::Ldr(Mem::Q), Rt::V(v(1)), X::Sp, 32), 0x3dc0_0be1),
+            (ls_uimm(Ls::Str(Mem::Q), Rt::V(v(31)), X::R(2), 65520), 0x3dbf_fc5f),
+            (ls_simm9(Ls::Ldr(Mem::Q), Rt::V(v(1)), X::R(3), -16), 0x3cdf_0061),
+            (ls_simm9(Ls::Str(Mem::Q), Rt::V(v(2)), X::R(4), 8), 0x3c80_8082),
+        ];
+        for (k, (got, w)) in want.into_iter().enumerate() {
+            assert_eq!(got.unwrap(), w, "case {k}");
+        }
+        assert!(v3(V3::Mul, Vsz::D, v(1), v(2), v(3)).is_err());
+        assert!(v3(V3::Fadd, Vsz::H, v(1), v(2), v(3)).is_err());
+        assert!(ls_uimm(Ls::Ldr(Mem::Q), Rt::V(v(1)), X::Sp, 8).is_err());
     }
 
     #[test]

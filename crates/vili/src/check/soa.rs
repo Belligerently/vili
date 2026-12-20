@@ -46,7 +46,7 @@ impl<'a> Checker<'a> {
         let mut fields: Vec<Field> = Vec::with_capacity(cols.len() + 3);
         for (name, ft, tag) in cols {
             let ct = match kind {
-                SoaKind::Fixed => self.out.tt.intern(TypeKind::Array { len: count, elem: ft }),
+                SoaKind::Fixed | SoaKind::FixedDynamic => self.out.tt.intern(TypeKind::Array { len: count, elem: ft }),
                 _ => self.out.tt.intern(TypeKind::MultiPointer(ft)),
             };
             let sym = self.out.tt.names.intern(&name);
@@ -66,7 +66,7 @@ impl<'a> Checker<'a> {
         }
         let st = StructType {
             fields: fields.into(),
-            soa: Some(SoaInfo { kind, elem, count: if kind == SoaKind::Fixed { count } else { 0 } }),
+            soa: Some(SoaInfo { kind, elem, count: if matches!(kind, SoaKind::Fixed | SoaKind::FixedDynamic) { count } else { 0 } }),
             ..Default::default()
         };
         Ok(self.out.tt.intern(TypeKind::Struct(st)))
@@ -80,10 +80,19 @@ impl<'a> Checker<'a> {
                 return err(at(e.span), Category::InvalidOp, "#soa fixed length arrays must specify their length and cannot use ?");
             }
             ExprKind::SliceType(elem) => (SoaKind::Slice, 0, elem),
-            ExprKind::DynArrayType(elem) => (SoaKind::Dynamic, 0, elem),
-            ExprKind::FixedDynArrayType { .. } => {
-                return err(at(e.span), Category::Unsupported, "'#soa[dynamic; N]' types are not supported by Vili yet");
+            // `#soa ^S` (M7.5, upstream `Ast_PointerType` under `#soa`): an element of the
+            // `#soa` array type `S`.
+            ExprKind::PointerType(inner) => {
+                let ie = self.ex(inner);
+                let st = self.resolve_type(ie)?;
+                if self.soa_of(st).is_none() {
+                    return err(at(e.span), Category::InvalidOp, "#soa pointers require an #soa record type as the element");
+                }
+                return Ok(self.out.tt.soa_pointer(st));
             }
+            ExprKind::DynArrayType(elem) => (SoaKind::Dynamic, 0, elem),
+            // M7.5 (core:fmt and core:runtime tests).
+            ExprKind::FixedDynArrayType { cap, elem } => (SoaKind::FixedDynamic, self.const_count(self.ex(cap), "#soa array capacity")?, elem),
             _ => return err(at(e.span), Category::InvalidOp, "#soa only applies to array, slice and dynamic array types"),
         };
         let ee = self.ex(elem);

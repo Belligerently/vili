@@ -13,7 +13,7 @@ pub mod enc;
 mod func;
 mod macho;
 
-pub use func::Mode;
+pub use func::{Mode, ParamLoc, param_locations};
 
 /// Compile a verified OIR module to the bytes of a Mach-O relocatable object.
 pub fn compile(m: &oir::verify::Verified, mode: Mode) -> Result<Vec<u8>, String> {
@@ -62,6 +62,7 @@ pub fn compile_with_stats(m: &oir::verify::Verified, mode: Mode) -> Result<(Vec<
         operands: Vec::new(),
         slots: Vec::new(),
     };
+    let verify_opt = cfg!(debug_assertions) || std::env::var_os("VILI_VERIFY_OPT").is_some_and(|v| v == "1");
     let mut w = macho::Writer::new(m);
     let (mut codegen_ns, mut object_ns, mut text_bytes, mut evictions) = (0u64, 0u64, 0u64, 0u64);
     for f in &m.funcs {
@@ -69,6 +70,12 @@ pub fn compile_with_stats(m: &oir::verify::Verified, mode: Mode) -> Result<(Vec<
         let c = if mode == Mode::Fast {
             oir::opt::copy_func(&mut work, f);
             oir::opt::optimize(m, &mut work, &mut osc);
+            // M7.5 (INVARIANTS §9 item 1): the optimized function is verified before it is
+            // compiled in debug builds, and in release builds with VILI_VERIFY_OPT=1.
+            if verify_opt && let Err(errs) = oir::verify::verify_func_of(m, &work) {
+                let list: Vec<String> = errs.iter().map(|e| e.to_string()).collect();
+                return Err(format!("internal error: oir::opt produced invalid OIR for @{}:\n{}", f.name, list.join("\n")));
+            }
             func::compile(m, &work, mode, &mut scratch)?
         } else {
             func::compile(m, f, mode, &mut scratch)?

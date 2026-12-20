@@ -88,6 +88,23 @@ pub struct BitFieldMember {
     pub tag: Option<Box<str>>,
 }
 
+/// A step of a conversion through `using` fields ([`TypeTable::subtype_path`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubStep {
+    /// The field of this index of the struct at the current address.
+    Field(usize),
+    /// Follow the pointer at the current address (the source value itself, first).
+    Deref,
+}
+
+/// [`TypeTable::subtype_path`]: the steps, and whether the result is the address reached
+/// (`dst` a pointer to the field) rather than the field's value.
+#[derive(Clone, Debug)]
+pub struct SubtypePath {
+    pub steps: Vec<SubStep>,
+    pub addr: bool,
+}
+
 /// The kind, element and length of an `#soa` array (M7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SoaInfo {
@@ -103,6 +120,8 @@ pub enum SoaKind {
     Fixed = 1,
     Slice = 2,
     Dynamic = 3,
+    /// `#soa[dynamic; N]T` (M7.5): the columns inline as in `#soa[N]T`, then a length.
+    FixedDynamic = 4,
 }
 
 impl SoaInfo {
@@ -111,7 +130,7 @@ impl SoaInfo {
         fields
             - match self.kind {
                 SoaKind::Fixed => 0,
-                SoaKind::Slice => 1,
+                SoaKind::Slice | SoaKind::FixedDynamic => 1,
                 SoaKind::Dynamic => 3,
             }
     }
@@ -198,6 +217,9 @@ pub enum TypeKind {
         len: u64,
         elem: TypeId,
     },
+    /// `#soa^S` for an `#soa` array type `S` (M7.5, upstream `Type_SoaPointer`): the address
+    /// of an `#soa` array value and an index, `{data: ^S, index: int}`.
+    SoaPointer(TypeId),
     /// `[Enum]T` and `#sparse [Enum]T` (M5): `len` elements, element `k` for the enum value
     /// `min + k` (upstream `Type_EnumeratedArray`).
     EnumArray {
@@ -228,6 +250,7 @@ impl TypeKind {
             TypeKind::Simd { .. } => Core::Simd,
             TypeKind::EnumArray { .. } => Core::EnumArray,
             TypeKind::BitField(_) => Core::BitField,
+            TypeKind::SoaPointer(_) => Core::SoaPointer,
         }
     }
 }
@@ -323,6 +346,7 @@ impl TypeTable {
             TypeKind::Predeclared | TypeKind::Named { .. } => kind.clone(),
             TypeKind::Pointer(t) => TypeKind::Pointer(e(t)),
             TypeKind::MultiPointer(t) => TypeKind::MultiPointer(e(t)),
+            TypeKind::SoaPointer(t) => TypeKind::SoaPointer(e(t)),
             TypeKind::Array { len, elem } => TypeKind::Array { len: *len, elem: e(elem) },
             TypeKind::Slice(t) => TypeKind::Slice(e(t)),
             TypeKind::DynArray(t) => TypeKind::DynArray(e(t)),
@@ -363,6 +387,9 @@ impl TypeTable {
             _ => None,
         }
     }
+    pub fn soa_pointer(&mut self, soa: TypeId) -> TypeId {
+        self.intern(TypeKind::SoaPointer(soa))
+    }
     pub fn pointer(&mut self, elem: TypeId) -> TypeId {
         self.intern(TypeKind::Pointer(elem))
     }
@@ -392,6 +419,25 @@ impl TypeTable {
         match &mut self.kinds[named.index()] {
             TypeKind::Named { base: b, .. } => *b = Some(base),
             k => panic!("set_base on {k:?}"),
+        }
+    }
+
+    /// The integer type an enum is backed by; `None` for a type that is not an enum (M7.5,
+    /// MR-22: the checker, lowering and bit_field lowering each derived it).
+    pub fn enum_base(&self, t: TypeId) -> Option<TypeId> {
+        match self.kind(self.base(t)?) {
+            TypeKind::Enum(e) => Some(e.base),
+            _ => None,
+        }
+    }
+
+    /// The length and element type of an array, enumerated array or `#simd` vector: the
+    /// shape element-wise operations work on (M7.5, MR-14: the checker and lowering each
+    /// had this match).
+    pub fn vector_shape(&self, t: TypeId) -> Option<(u64, TypeId)> {
+        match *self.kind(self.base(t)?) {
+            TypeKind::Array { len, elem } | TypeKind::Simd { len, elem } | TypeKind::EnumArray { len, elem, .. } => Some((len, elem)),
+            _ => None,
         }
     }
 
@@ -448,22 +494,10 @@ impl TypeTable {
             }
             // nil to anything nillable.
             (Core::UntypedNil, _) => self.has_nil(to),
-            // Through `using` fields (upstream `check_is_assignable_to_using_subtype`):
-            // a struct to the type of one of its `using` fields, a pointer likewise.
-            (Core::Struct, _) => self.using_path(from, to).is_some(),
-            (Core::Pointer, Core::Pointer)
-                if matches!((self.base(from).map(|b| self.kind(b)), self.base(to).map(|b| self.kind(b))),
-                    (Some(TypeKind::Pointer(a)), Some(TypeKind::Pointer(b))) if self.using_path(*a, *b).is_some()) =>
-            {
-                true
-            }
-            // A pointer to a struct to the type of one of its `using` fields itself (upstream
-            // compares the field's type with `dst` after `type_deref(src)`; M5.5: `^Chan(T)`
-            // to `^Raw_Chan` through `#subtype impl: ^Raw_Chan`, `core:testing`).
-            (Core::Pointer, _) => match self.base(from).map(|b| self.kind(b)) {
-                Some(TypeKind::Pointer(a)) => self.using_path(*a, to).is_some(),
-                _ => false,
-            },
+            // Through `using` fields (upstream `check_is_assignable_to_using_subtype`; M5.5:
+            // `^Chan(T)` to `^Raw_Chan` through `#subtype impl: ^Raw_Chan`; M7.5: through
+            // `using` pointer fields, see `subtype_path`).
+            (Core::Struct | Core::Pointer, _) => self.subtype_path(from, to).is_some(),
             _ => false,
         }
     }
@@ -482,19 +516,44 @@ impl TypeTable {
         }
     }
 
-    /// A `bit_set` of more than 64 bits (M5): a 16-byte memory value, like a 128-bit
-    /// integer.
+    /// A `bit_set` of more than 64 bits (M5), or one backed by an array of integers
+    /// (M7.5): a memory value, operated on a word at a time (`lower/bitsets.rs`).
     pub fn is_wide_bit_set(&self, t: TypeId) -> bool {
         if t.core() != Core::BitSet {
             return false;
         }
         match self.kind(self.base(t).unwrap_or(t)) {
             TypeKind::BitSet { lo, hi, underlying, .. } => match underlying {
-                Some(u) => u.native().int_ty().is_some_and(|i| i.is_wide()),
+                Some(u) => u.native().int_ty().is_some_and(|i| i.is_wide()) || matches!(self.kind(self.base(*u).unwrap_or(*u)), TypeKind::Array { .. }),
                 None => hi - lo >= 64,
             },
             _ => false,
         }
+    }
+
+    /// Upstream `exact_bit_set_all_set_mask` (M7.5): the bits a member can set, which `~x`
+    /// keeps (`mask &~ x`). For a set of an enum spanning the whole range, each value's bit;
+    /// for a range, every bit of it; otherwise all bits. At most `bits` bits.
+    pub fn bit_set_mask(&self, t: TypeId, bits: u64) -> crate::bignum::BigInt {
+        use crate::bignum::BigInt;
+        let all = BigInt::from_i128(1).shl(bits).sub(&BigInt::from_i128(1));
+        let TypeKind::BitSet { elem, lo, hi, underlying } = self.kind(self.base(t).unwrap_or(t)) else { return all };
+        let (lo, hi) = (*lo as i128, *hi as i128);
+        let e = self.base(*elem).unwrap_or(*elem);
+        let mask = match self.kind(e) {
+            TypeKind::Enum(en) => {
+                let min = en.fields.iter().map(|f| f.1).min().unwrap_or(0);
+                let max = en.fields.iter().map(|f| f.1).max().unwrap_or(0);
+                if (min == lo || underlying.is_some()) && max == hi {
+                    let base = if underlying.is_some() { lo.min(0) } else { lo };
+                    en.fields.iter().fold(BigInt::zero(), |m, f| m.bitwise(&BigInt::from_i128(1).shl((f.1 - base) as u64), |a, b| a | b))
+                } else {
+                    return all;
+                }
+            }
+            _ => BigInt::from_i128(1).shl((hi - lo + 1) as u64).sub(&BigInt::from_i128(1)),
+        };
+        mask.bitwise(&all, |a, b| a & b)
     }
 
     /// Upstream `is_type_comparable`, for the types Vili supports.
@@ -502,7 +561,13 @@ impl TypeTable {
         let b = self.base(t).unwrap_or(t);
         match self.kind(b) {
             TypeKind::Predeclared => !matches!(b, TypeId::ANY | TypeId::UNTYPED_NIL),
-            TypeKind::Pointer(_) | TypeKind::MultiPointer(_) | TypeKind::Proc(_) | TypeKind::BitSet { .. } | TypeKind::Simd { .. } | TypeKind::Enum(_) => true,
+            TypeKind::Pointer(_)
+            | TypeKind::MultiPointer(_)
+            | TypeKind::SoaPointer(_)
+            | TypeKind::Proc(_)
+            | TypeKind::BitSet { .. }
+            | TypeKind::Simd { .. }
+            | TypeKind::Enum(_) => true,
             TypeKind::Array { elem, .. } | TypeKind::EnumArray { elem, .. } => self.comparable(*elem),
             // Upstream: as its backing type.
             TypeKind::BitField(bf) => self.comparable(bf.backing),
@@ -525,7 +590,13 @@ impl TypeTable {
             TypeKind::Predeclared => {
                 matches!(b.core(), Core::Int(_) | Core::EndianInt(..) | Core::Bool | Core::B8 | Core::B16 | Core::B32 | Core::B64 | Core::Rawptr | Core::Typeid)
             }
-            TypeKind::Pointer(_) | TypeKind::MultiPointer(_) | TypeKind::Proc(_) | TypeKind::BitSet { .. } | TypeKind::Enum(_) | TypeKind::BitField(_) => true,
+            TypeKind::Pointer(_)
+            | TypeKind::MultiPointer(_)
+            | TypeKind::SoaPointer(_)
+            | TypeKind::Proc(_)
+            | TypeKind::BitSet { .. }
+            | TypeKind::Enum(_)
+            | TypeKind::BitField(_) => true,
             TypeKind::Array { elem, .. } | TypeKind::Simd { elem, .. } | TypeKind::EnumArray { elem, .. } => self.simple_compare(*elem),
             // An `#soa` array's columns can have padding between them (upstream).
             TypeKind::Struct(StructType { soa: Some(_), .. }) => false,
@@ -579,6 +650,8 @@ impl TypeTable {
         false
     }
 
+    /// A `using` path through value fields only: field indices from `src` to a field of type
+    /// `dst`.
     pub fn using_path(&self, src: TypeId, dst: TypeId) -> Option<Vec<usize>> {
         let Some(TypeKind::Struct(s)) = self.base(src).map(|b| self.kind(b)) else { return None };
         for (i, f) in s.fields.iter().enumerate() {
@@ -596,6 +669,49 @@ impl TypeTable {
         None
     }
 
+    /// The conversion of a `src` value to `dst` through `using`/`#subtype` fields, as
+    /// upstream `check_is_assignable_to_using_subtype` (M7.5, upstream test 2039): each
+    /// level's fields in order, a field of type `dst` first; once a pointer has been followed
+    /// (`src` itself or a `using` field of pointer type), a field of type `T` also converts
+    /// to `dst` = `^T`, as its address.
+    pub fn subtype_path(&self, src: TypeId, dst: TypeId) -> Option<SubtypePath> {
+        self.subtype_rec(src, dst, false)
+    }
+
+    fn subtype_rec(&self, src: TypeId, dst: TypeId, mut src_is_ptr: bool) -> Option<SubtypePath> {
+        let mut steps = Vec::new();
+        let mut s = src;
+        if let Some(TypeKind::Pointer(p)) = self.base(src).map(|b| self.kind(b)) {
+            s = *p;
+            src_is_ptr = true;
+            steps.push(SubStep::Deref);
+        }
+        let Some(TypeKind::Struct(st)) = self.base(s).map(|b| self.kind(b)) else { return None };
+        let dst_elem = match self.base(dst).map(|b| self.kind(b)) {
+            Some(TypeKind::Pointer(d)) => Some(*d),
+            _ => None,
+        };
+        for (i, f) in st.fields.iter().enumerate() {
+            if !f.using && !f.subtype {
+                continue;
+            }
+            if self.identical(f.ty, dst) {
+                steps.push(SubStep::Field(i));
+                return Some(SubtypePath { steps, addr: false });
+            }
+            if src_is_ptr && dst_elem.is_some_and(|d| self.identical(f.ty, d)) {
+                steps.push(SubStep::Field(i));
+                return Some(SubtypePath { steps, addr: true });
+            }
+            if let Some(rest) = self.subtype_rec(f.ty, dst, src_is_ptr) {
+                steps.push(SubStep::Field(i));
+                steps.extend(rest.steps);
+                return Some(SubtypePath { steps, addr: rest.addr });
+            }
+        }
+        None
+    }
+
     /// How many `using` levels an implicit conversion of a `from` value to `to` goes through
     /// (upstream `check_is_assignable_to_using_subtype`'s level; 0 when it does not). M7:
     /// procedure groups prefer the nearer level, as upstream's distance `4 + level` does.
@@ -604,12 +720,8 @@ impl TypeTable {
             Some(TypeKind::Pointer(a)) => Some(*a),
             _ => None,
         };
-        let path = match (ptr(from), ptr(to)) {
-            (Some(a), Some(b)) => self.using_path(a, b).or_else(|| self.using_path(a, to)),
-            (Some(a), None) => self.using_path(a, to),
-            (None, _) => self.using_path(from, to),
-        };
-        path.map_or(0, |p| p.len() as u32)
+        let _ = ptr;
+        self.subtype_path(from, to).map_or(0, |p| p.steps.iter().filter(|s| matches!(s, SubStep::Field(_))).count() as u32)
     }
 
     /// The byte offset of the `using` field `using_path(src, dst)` leads to.
@@ -628,7 +740,7 @@ impl TypeTable {
     /// an `#soa` slice or dynamic array (M7).
     pub fn has_nil(&self, t: TypeId) -> bool {
         Self::nillable(t.core())
-            || matches!(self.kind(self.base(t).unwrap_or(t)), TypeKind::Struct(StructType { soa: Some(s), .. }) if s.kind != SoaKind::Fixed)
+            || matches!(self.kind(self.base(t).unwrap_or(t)), TypeKind::Struct(StructType { soa: Some(s), .. }) if matches!(s.kind, SoaKind::Slice | SoaKind::Dynamic))
     }
 
     pub fn nillable(c: Core) -> bool {
@@ -638,6 +750,7 @@ impl TypeTable {
             c,
             Core::Pointer
                 | Core::MultiPointer
+                | Core::SoaPointer
                 | Core::Rawptr
                 | Core::Cstring
                 | Core::Cstring16
@@ -748,6 +861,11 @@ impl TypeTable {
                 s.push_str("[^]");
                 self.write_name(*e, s);
             }
+            // Upstream `write_type_to_string`.
+            TypeKind::SoaPointer(e) => {
+                s.push_str("#soa ^");
+                self.write_name(*e, s);
+            }
             TypeKind::Array { len, elem } => {
                 let _ = write!(s, "[{len}]");
                 self.write_name(*elem, s);
@@ -790,6 +908,7 @@ impl TypeTable {
                     }
                     SoaKind::Slice => s.push_str("#soa[]"),
                     SoaKind::Dynamic => s.push_str("#soa[dynamic]"),
+                    SoaKind::FixedDynamic => s.push_str(&format!("#soa[dynamic; {}]", soa.count)),
                 }
                 self.write_name(soa.elem, s);
             }

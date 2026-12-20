@@ -42,8 +42,22 @@ impl<'a> Checker<'a> {
                 let o = self.expr(xe, inner_hint)?;
                 self.expect_value(xe, &o)?;
                 let compound = matches!(inner.kind, ExprKind::Compound { .. });
+                // `&s[i]` (M7.5, upstream `alloc_type_soa_pointer`): an `#soa` pointer, the
+                // array's address and the index.
                 if self.is_soa_index(inner) {
-                    return err(at(e.span), Category::Unsupported, "#soa pointers ('&s[i]' of an #soa array) are not supported by Vili yet");
+                    let ExprKind::Index { x: sx, .. } = inner.kind else { unreachable!("an #soa index") };
+                    let st = self.out.types[sx.0 as usize];
+                    let st = match self.base_kind(st) {
+                        Some(TypeKind::Pointer(p)) => p,
+                        _ => st,
+                    };
+                    return Ok(Operand::value(self.out.tt.soa_pointer(st), None));
+                }
+                if let ExprKind::Ident(_) = inner.kind
+                    && let Some(sid) = self.out.ident(inner.id)
+                    && let Some(&st) = self.out.soa_ref_vars.get(&sid)
+                {
+                    return Ok(Operand::value(self.out.tt.soa_pointer(st), None));
                 }
                 // `&m[k]` (M5, upstream `Addressing_MapIndex`): a pointer to the value, or
                 // nil when the key is absent; nothing is inserted.
@@ -104,6 +118,8 @@ impl<'a> Checker<'a> {
                 self.expect_value(xe, &o)?;
                 match self.base_kind(o.ty) {
                     Some(TypeKind::Pointer(elem)) => Ok(Operand::place(elem)),
+                    // `p^` of an `#soa` pointer (M7.5): the element, gathered from the columns.
+                    Some(TypeKind::SoaPointer(st)) => Ok(Operand::place(self.soa_of(st).expect("an #soa type").0.elem)),
                     _ => err(at(xe.span), Category::InvalidOp, format!("Cannot dereference '{}' of type '{}'", self.text(xe), self.tname(o.ty))),
                 }
             }
@@ -113,7 +129,15 @@ impl<'a> Checker<'a> {
                 if let Some(s) = self.package_selector(self.ex(x), &name)? {
                     return self.sym_operand(e, s, self.nm(&name));
                 }
-                self.selector(e, self.ex(x), name, hint)
+                let mut op = self.selector(e, self.ex(x), name, hint)?;
+                // A field of a constant struct literal is a constant (M7.5, `constagg`).
+                if op.val.is_none()
+                    && matches!(op.kind, OpKind::Value)
+                    && let Some(&Selection::Field { index, deref: false }) = self.out.selections.get(&self.out.key(e.id.0))
+                {
+                    self.fold_const_part(e, self.ex(x), index as i128, &mut op)?;
+                }
+                Ok(op)
             }
             // `x->f` (M7, upstream `check_selector_call_expr`): the procedure-valued field
             // `x.f`, called with `x` (or `x^`, `&x`) first.
@@ -146,24 +170,24 @@ impl<'a> Checker<'a> {
                 let Some(pt) = hint else { return Ok(o) };
                 // As upstream: `x` if it is assignable, else `x^`, else `&x` (addressable).
                 if self.out.tt.identical(o.ty, pt) || self.implicitly(o.ty, pt) {
-                    self.out.arrow_args.insert(self.out.key(e.id.0), 0);
+                    self.out.arrow_args.insert(self.out.key(e.id.0), ArrowArg::Value);
                     return Ok(o);
                 }
                 if let Some(TypeKind::Pointer(inner)) = self.base_kind(o.ty)
                     && (self.out.tt.identical(inner, pt) || self.implicitly(inner, pt))
                 {
-                    self.out.arrow_args.insert(self.out.key(e.id.0), 1);
+                    self.out.arrow_args.insert(self.out.key(e.id.0), ArrowArg::Deref);
                     return Ok(Operand { ty: inner, val: None, kind: OpKind::Value, addr: true });
                 }
                 let pp = self.out.tt.pointer(o.ty);
                 if o.addr && (self.out.tt.identical(pp, pt) || self.implicitly(pp, pt)) {
                     self.note_addr_taken(strip_parens(self.file, xe));
-                    self.out.arrow_args.insert(self.out.key(e.id.0), 2);
+                    self.out.arrow_args.insert(self.out.key(e.id.0), ArrowArg::AddrOf);
                     // The receiver itself: evaluated by address for the callee too.
-                    self.out.arrow_args.insert(self.out.key(x.0), 3);
+                    self.out.arrow_args.insert(self.out.key(x.0), ArrowArg::ReceiverByAddr);
                     return Ok(Operand::value(pp, None));
                 }
-                self.out.arrow_args.insert(self.out.key(e.id.0), 0);
+                self.out.arrow_args.insert(self.out.key(e.id.0), ArrowArg::Value);
                 Ok(o)
             }
             ExprKind::ImplicitSel(name) => {
@@ -187,6 +211,16 @@ impl<'a> Checker<'a> {
                 let xe = self.ex(x);
                 let o = self.expr(xe, None)?;
                 self.expect_value(xe, &o)?;
+                // Upstream `check_type_assertion` (M7.5): not of a constant, which includes
+                // a union element of a constant aggregate.
+                // A union constant is held as its expression (`UC :: U(7)`, M7.5 final audit).
+                let union_const = self
+                    .out
+                    .ident(strip_parens(self.file, xe).id)
+                    .is_some_and(|s| matches!(self.out.syms[s].kind, SymKind::ConstExpr { ty, .. } if ty.core() == Core::Union));
+                if o.val.is_some() || union_const || self.const_variant_elems.contains(&self.out.key(strip_parens(self.file, xe).id.0)) {
+                    return err(at(xe.span), Category::InvalidOp, format!("A type assertion cannot be applied to a constant expression: '{}'", self.text(xe)));
+                }
                 // Through one pointer to a union or `any` (upstream `type_deref`; M5.5).
                 let o = match self.base_kind(o.ty) {
                     Some(TypeKind::Pointer(inner)) if matches!(inner.core(), Core::Union | Core::Any) => {
@@ -246,6 +280,12 @@ impl<'a> Checker<'a> {
                 }
                 let te = self.ex(ty);
                 let t = self.resolve_type(te)?;
+                // The lowering reads a by-value `.(Type_Info_X)` through the `^Type_Info_X`.
+                if let Some(p) = self.variant_shim(o.ty, t) {
+                    self.need_type_info(o.ty);
+                    self.need_type_info(p);
+                    return Ok(Operand::value(t, None));
+                }
                 if !self.union_variants(o.ty).contains(&t) {
                     return err(
                         at(te.span),
@@ -282,10 +322,13 @@ impl<'a> Checker<'a> {
                 // of the same internal byte order stays a constant, reinterpreted in the
                 // target's signedness (M5.5: `core:sys/kqueue`). To a `bit_set` it is a
                 // constant too (see `const_compound`).
+                // M7.5: to a `bit_set` in an expression too (`~transmute(Set)u8(..)`), its
+                // bits as an unsigned value.
+                let to_set = t.core() == Core::BitSet;
                 if let Some(ConstVal::Int(v)) = &o.val
                     && from.native().is_integer()
-                    && t.native().is_integer()
-                    && from.is_big_endian() == t.is_big_endian()
+                    && (t.native().is_integer() || to_set)
+                    && from.is_big_endian() == if to_set { self.out.tt.swapped_in_memory(t) } else { t.is_big_endian() }
                 {
                     let bits = ts * 8;
                     let m = BigInt::from_u128(1).shl(bits);
@@ -293,7 +336,7 @@ impl<'a> Checker<'a> {
                     if w.is_neg() {
                         w = w.add(&m);
                     }
-                    if t.native().signed() && w.bits() == bits {
+                    if !to_set && t.native().signed() && w.bits() == bits {
                         w = w.sub(&m);
                     }
                     return Ok(Operand::value(t, Some(ConstVal::Int(w))));
@@ -406,7 +449,7 @@ impl<'a> Checker<'a> {
     fn using_raw_unions(&self, t: TypeId, name: &str) -> Vec<TypeId> {
         let sym = self.out.tt.names.lookup(name);
         let mut level: Vec<(TypeId, Vec<TypeId>)> = vec![(t, Vec::new())];
-        for _ in 0..16 {
+        for _ in 0..super::limits::MAX_USING_DEPTH {
             let mut next = Vec::new();
             for (st, path) in level {
                 let Some(TypeKind::Struct(s)) = self.base_kind(st) else { continue };
@@ -442,7 +485,7 @@ impl<'a> Checker<'a> {
 
     fn using_bit_field_in(&mut self, st: TypeId, name: &str, span: Span, depth: u32) -> PResult<Option<(u64, TypeId, u32)>> {
         let Some(TypeKind::Struct(s)) = self.base_kind(st) else { return Ok(None) };
-        if depth > 16 {
+        if depth > super::limits::MAX_USING_DEPTH {
             return Ok(None);
         }
         let sym = self.out.tt.names.lookup(name);
@@ -464,7 +507,7 @@ impl<'a> Checker<'a> {
     }
 
     fn index(&mut self, e: &Expr, x: &Expr, i: &Expr) -> PResult<Operand> {
-        let r = self.index_of(e, x, i)?;
+        let mut r = self.index_of(e, x, i)?;
         // A constant (a string, a constant compound literal, `#load(.., []T)`) takes only a
         // constant index (upstream `check_index_expr`; M7: Vili accepted a variable one).
         let base = strip_parens(self.file, x);
@@ -474,6 +517,16 @@ impl<'a> Checker<'a> {
         if constant && self.out.const_of(strip_parens(self.file, i).id).is_none() {
             return err(at(x.span), Category::InvalidOp, format!("Cannot index a constant '{}' with a variable index", self.text(x)));
         }
+        // An element of a constant aggregate is a constant (M7.5, `constagg`).
+        if r.val.is_none()
+            && let Some(ConstVal::Int(iv)) = self.out.const_of(strip_parens(self.file, i).id)
+            && let Some(mut k) = iv.to_i128()
+        {
+            if let Some(TypeKind::EnumArray { min, .. }) = self.base_kind(self.out.ty(x.id)) {
+                k -= min;
+            }
+            self.fold_const_part(e, x, k, &mut r)?;
+        }
         Ok(r)
     }
 
@@ -482,6 +535,19 @@ impl<'a> Checker<'a> {
         self.record_check_loc(i.id.0, i.span.lo);
         let o = self.expr(x, None)?;
         self.expect_value(x, &o)?;
+        // `p[j]` of an `#soa` pointer to an array element (M7.5, upstream
+        // `check_index_expr` on `Type_SoaPointer`): lane `j`, in its column.
+        if let Some(TypeKind::SoaPointer(st)) = self.base_kind(o.ty)
+            && let Some(TypeKind::Array { len, elem }) = self.soa_of(st).and_then(|(s, _)| self.base_kind(s.elem))
+        {
+            let iv = self.index_operand_in(i, false)?;
+            if let Some(iv) = iv
+                && iv as u128 >= len as u128
+            {
+                return err(at(i.span), Category::InvalidOp, format!("Index {iv} is out of bounds range 0..<{len}"));
+            }
+            return Ok(Operand::place(elem));
+        }
         // Upstream indexes through a pointer (`type_deref`).
         let (t, via_ptr) = match self.base_kind(o.ty) {
             // M7 (odin-http `cookies: ^string`): a string too.
@@ -508,6 +574,8 @@ impl<'a> Checker<'a> {
         // `#soa[N]T` when addressable).
         if let Some((soa, _)) = self.soa_of(t) {
             let fixed = soa.kind == crate::types::SoaKind::Fixed;
+            // `#soa[dynamic; N]T` holds its columns inline, as `#soa[N]T` (M7.5).
+            let inline = fixed || soa.kind == crate::types::SoaKind::FixedDynamic;
             let iv = self.index_operand_in(i, false)?;
             if fixed
                 && let Some(iv) = iv
@@ -515,7 +583,7 @@ impl<'a> Checker<'a> {
             {
                 return err(at(i.span), Category::InvalidOp, format!("Index {iv} is out of bounds range 0..<{}", soa.count));
             }
-            return Ok(Operand { ty: soa.elem, val: None, kind: OpKind::Value, addr: !fixed || o.addr || via_ptr });
+            return Ok(Operand { ty: soa.elem, val: None, kind: OpKind::Value, addr: !inline || o.addr || via_ptr });
         }
         // `string16` (M5): its `u16` code units, not addressable.
         if t.core() == Core::String16 {
@@ -646,11 +714,11 @@ impl<'a> Checker<'a> {
         }
         // Any `#soa` array slices to an `#soa` slice (M7, upstream `check_slice_expr`).
         if let Some((soa, _)) = self.soa_of(t) {
-            if soa.kind == crate::types::SoaKind::Fixed {
+            if matches!(soa.kind, crate::types::SoaKind::Fixed | crate::types::SoaKind::FixedDynamic) {
                 if !o.addr && !via_ptr {
                     return err(at(x.span), Category::NotAssignable, format!("Cannot slice array '{}', value is not addressable", self.text(x)));
                 }
-                if bounds.iter().flatten().any(|&b| b > soa.count as i128) {
+                if soa.kind == crate::types::SoaKind::Fixed && bounds.iter().flatten().any(|&b| b > soa.count as i128) {
                     return err(at(e.span), Category::InvalidOp, format!("Slice index out of bounds range 0..={}", soa.count));
                 }
                 self.note_addr_taken(strip_parens(self.file, x));
@@ -700,7 +768,7 @@ impl<'a> Checker<'a> {
 
     /// The variants of union `u` (recursively) that are enums with a member `name`.
     fn implicit_union_candidates(&self, u: TypeId, name: &Name, found: &mut Vec<TypeId>, depth: u32) {
-        if depth > 16 {
+        if depth > super::limits::MAX_USING_DEPTH {
             return;
         }
         let fname = self.nm(name);
@@ -827,6 +895,7 @@ impl<'a> Checker<'a> {
                 return Ok(match b {
                     super::poly::Binding::Type(bt) => Operand { ty: bt, val: None, kind: OpKind::TypeExpr(bt), addr: false },
                     super::poly::Binding::Const(ct, v) => Operand::value(ct, Some(v)),
+                    super::poly::Binding::Agg(..) => unreachable!("a record instance with an aggregate binding"),
                 });
             }
             OpKind::TypeExpr(t) => {
@@ -840,6 +909,24 @@ impl<'a> Checker<'a> {
             }
             _ => (o.ty, false),
         };
+        // A field of the element an `#soa` pointer points to (M7.5): within its column,
+        // always assignable. The selection is that of the element's field (`deref` false);
+        // the lowering finds the column through the pointer.
+        let o = match self.base_kind(st) {
+            Some(TypeKind::SoaPointer(s)) => {
+                let elem = self.soa_of(s).expect("an #soa type").0.elem;
+                self.out.soa_ptr_sels.insert(self.out.key(e.id.0));
+                return self.selector_on(e, x, Operand { ty: elem, val: None, kind: OpKind::Value, addr: true }, elem, false, name, hint);
+            }
+            _ => o,
+        };
+        self.selector_on(e, x, o, st, deref, name, hint)
+    }
+
+    /// The selector `x.name` on the value `o` of `x`, whose fields are those of `st`
+    /// (`deref` when `x` is a pointer to it).
+    #[allow(clippy::too_many_arguments)]
+    fn selector_on(&mut self, e: &Expr, x: &Expr, o: Operand, st: TypeId, deref: bool, name: Name, hint: Option<TypeId>) -> PResult<Operand> {
         let fname = self.nm(&name).to_string();
         // A field of a `bit_field` (M7): assignable when `x` is, never addressable.
         if let Some(TypeKind::BitField(bf)) = self.base_kind(st) {
@@ -875,7 +962,8 @@ impl<'a> Checker<'a> {
                     && soa.kind != crate::types::SoaKind::Fixed
                     && (index as usize) < soa.columns(fields.len()) =>
             {
-                let Some(TypeKind::MultiPointer(ct)) = self.base_kind(fty) else { unreachable!("an #soa column is a multi-pointer") };
+                // Inline (`[N]T`) in `#soa[dynamic; N]T` (M7.5).
+                let Some(TypeKind::MultiPointer(ct) | TypeKind::Array { elem: ct, .. }) = self.base_kind(fty) else { unreachable!("an #soa column") };
                 let sl = self.out.tt.intern(TypeKind::Slice(ct));
                 self.out.selections.insert(self.out.key(e.id.0), Selection::SoaColumn { index, deref });
                 Ok(Operand::value(sl, None))
@@ -1049,6 +1137,84 @@ impl<'a> Checker<'a> {
         Ok(Operand::value(t, None))
     }
 
+    /// Whether the literal element `ve` is a call that may give several values.
+    fn several_values(&self, ve: &Expr) -> bool {
+        let inner = strip_parens(self.file, ve);
+        matches!(inner.kind, ExprKind::Call { callee, .. } if self.may_have_several_results(self.ex(callee))) && self.optional_results(inner).is_none()
+    }
+
+    /// The number of elements positional literal elements give: a call with several results
+    /// one per result (M7.5, R-78). Such a call is checked here, and again by the literal.
+    fn positional_count(&mut self, elems: &[ExprId]) -> PResult<u64> {
+        let mut n = 0u64;
+        for &el in elems {
+            let ve = self.ex(el);
+            if !matches!(ve.kind, ExprKind::FieldValue { .. })
+                && self.several_values(ve)
+                && let OpKind::Tuple(ts) = &self.expr(ve, None)?.kind
+            {
+                n += ts.len() as u64;
+                continue;
+            }
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    /// Check the positional elements of an array-like literal of element type `elem`, with
+    /// at most `max` elements: a call with several results gives one element per result
+    /// (M7.5, R-78; upstream `check_compound_literal`, tests/internal
+    /// test_compound_lit_multi_value). When the literal has such a call, each element's
+    /// first index is in `field_elems`, and a call's count in `field_ranges`. Returns the
+    /// number of elements.
+    fn positional_elems(&mut self, elems: &[ExprId], elem: TypeId, max: Option<u64>, what: &str) -> PResult<u64> {
+        let mut k = 0u64;
+        let mut starts = Vec::with_capacity(elems.len());
+        let mut any_multi = false;
+        for &el in elems {
+            let ve = self.ex(el);
+            if let Some(m) = max
+                && k >= m
+            {
+                return err(at(ve.span), Category::InvalidOp, format!("Index {m} is out of bounds (0..<{m}) for array literal"));
+            }
+            let several = self.several_values(ve);
+            let vo = self.expr(ve, if several { None } else { Some(elem) })?;
+            if let OpKind::Tuple(ts) = &vo.kind {
+                for &from in ts.iter() {
+                    if !(self.out.tt.identical(from, elem) || self.implicitly(from, elem)) {
+                        return err(
+                            at(ve.span),
+                            Category::TypeMismatch,
+                            format!("Cannot assign value '{}' of type '{}' to '{}' in {what}", self.text(ve), self.tname(from), self.tname(elem)),
+                        );
+                    }
+                }
+                if let Some(m) = max
+                    && k + ts.len() as u64 > m
+                {
+                    return err(at(ve.span), Category::InvalidOp, format!("Index {m} is out of bounds (0..<{m}) for array literal"));
+                }
+                any_multi = true;
+                self.out.multi_elems.insert(self.out.key(el.0));
+                self.out.field_ranges.insert(self.out.key(el.0), ts.len() as u32);
+                starts.push((el, k));
+                k += ts.len() as u64;
+                continue;
+            }
+            self.expect_value_for(ve, &vo, elem)?;
+            self.convert(ve, &vo, elem, what)?;
+            starts.push((el, k));
+            k += 1;
+        }
+        if any_multi {
+            for (el, i) in starts {
+                self.out.field_elems.insert(self.out.key(el.0), i as u32);
+            }
+        }
+        Ok(k)
+    }
+
     fn compound(&mut self, e: &Expr, ty: Option<ExprId>, elems: &'a [ExprId], hint: Option<TypeId>) -> PResult<Operand> {
         let named: Vec<bool> = elems.iter().map(|&x| matches!(self.ex(x).kind, ExprKind::FieldValue { .. })).collect();
         if named.iter().any(|&n| n) && !named.iter().all(|&n| n) {
@@ -1061,7 +1227,7 @@ impl<'a> Checker<'a> {
                     // M7 (core:log `Level_Headers`): with indexed elements the length is the
                     // highest index set plus one (upstream `is_to_be_determined_array_count`).
                     // The indices are checked again, with the bounds, by the array literal.
-                    let mut n = elems.len() as u64;
+                    let mut n = self.positional_count(elems)?;
                     if named.iter().any(|&n| n) {
                         n = 0;
                         for &el in elems {
@@ -1090,6 +1256,23 @@ impl<'a> Checker<'a> {
         };
         if t.core() == Core::Any {
             return self.any_literal(e, t, elems, &named);
+        }
+        // `#soa[N]T{..}` (M7.5, upstream `check_compound_literal` for an `#soa` struct): its
+        // elements are those of a `[N]T` literal, stored into the columns.
+        if let Some((soa, _)) = self.soa_of(t) {
+            // `{}` is the zero value of any `#soa` array (M7.5: `return {}, err` in
+            // base:runtime `make_soa_dynamic_array_len_cap`).
+            if !elems.is_empty() && !matches!(soa.kind, crate::types::SoaKind::Fixed | crate::types::SoaKind::FixedDynamic) {
+                return err(at(e.span), Category::Unsupported, "compound literals of #soa slices and dynamic arrays are not supported by Vili yet");
+            }
+            // `#soa[dynamic; N]T{..}` as `[dynamic; N]T{..}` (M7.5): fewer elements than `N`.
+            let at_ = if soa.kind == crate::types::SoaKind::FixedDynamic {
+                self.out.tt.intern(TypeKind::FixedDynArray { cap: soa.count, elem: soa.elem })
+            } else {
+                self.out.tt.array(soa.count, soa.elem)
+            };
+            self.compound(e, None, elems, Some(at_))?;
+            return Ok(Operand::value(t, None));
         }
         match self.base_kind(t) {
             // `bit_field` literals (M7, upstream `check_compound_literal`): `field = value`
@@ -1383,19 +1566,12 @@ impl<'a> Checker<'a> {
                         }
                     }
                 } else {
-                    if elems.len() as u64 > len {
+                    if elems.len() as u64 > len && matches!(k, TypeKind::FixedDynArray { .. }) {
                         // Upstream reports the element and, first by position, the literal.
-                        if matches!(k, TypeKind::FixedDynArray { .. }) {
-                            return err(
-                                at(e.span),
-                                Category::InvalidOp,
-                                format!("Expected a maximum of {len} values for this fixed capacity dynamic array, got {}", elems.len()),
-                            );
-                        }
                         return err(
-                            at(self.ex(elems[len as usize]).span),
+                            at(e.span),
                             Category::InvalidOp,
-                            format!("Index {len} is out of bounds (0..<{len}) for array literal"),
+                            format!("Expected a maximum of {len} values for this fixed capacity dynamic array, got {}", elems.len()),
                         );
                     }
                     // Positional elements must fill a fixed array; an enumerated array takes
@@ -1409,14 +1585,9 @@ impl<'a> Checker<'a> {
                         };
                         return err(at(e.span), Category::InvalidOp, msg);
                     }
-                    if matches!(k, TypeKind::Array { .. }) && !elems.is_empty() && (elems.len() as u64) < len {
-                        return err(at(e.span), Category::ArgCount, format!("Expected {len} values for this array literal, got {}", elems.len()));
-                    }
-                    for &el in elems {
-                        let ve = self.ex(el);
-                        let vo = self.expr(ve, Some(elem))?;
-                        self.expect_value_for(ve, &vo, elem)?;
-                        self.convert(ve, &vo, elem, "array literal")?;
+                    let n = self.positional_elems(elems, elem, Some(len), "array literal")?;
+                    if matches!(k, TypeKind::Array { .. }) && !elems.is_empty() && n < len {
+                        return err(at(e.span), Category::ArgCount, format!("Expected {len} values for this array literal, got {n}"));
                     }
                 }
                 if dynamic {
@@ -1430,24 +1601,14 @@ impl<'a> Checker<'a> {
                 if named.first().copied().unwrap_or(false) {
                     return err(at(e.span), Category::Unsupported, "slice literals with indexed elements are not supported by Vili");
                 }
-                for &el in elems {
-                    let ve = self.ex(el);
-                    let vo = self.expr(ve, Some(elem))?;
-                    self.expect_value_for(ve, &vo, elem)?;
-                    self.convert(ve, &vo, elem, "slice literal")?;
-                }
+                self.positional_elems(elems, elem, None, "slice literal")?;
                 Ok(Operand::value(t, None))
             }
-            Some(TypeKind::BitSet { .. }) if !elems.is_empty() && self.out.tt.is_wide_bit_set(t) => err(
-                at(e.span),
-                Category::Unsupported,
-                "operations on bit_sets of more than 64 bits are not supported by Vili yet (only copies, transmutes and 'for in')",
-            ),
             Some(TypeKind::BitSet { elem, lo, hi, .. }) => {
                 if named.first().copied().unwrap_or(false) {
                     return err(at(e.span), Category::Syntax, "'field = value' is not allowed in a bit_set literal");
                 }
-                let mut mask: Option<u64> = Some(0);
+                let mut mask: Option<BigInt> = Some(BigInt::zero());
                 for &el in elems {
                     let ve = self.ex(el);
                     let vo = self.expr(ve, Some(elem))?;
@@ -1459,12 +1620,12 @@ impl<'a> Checker<'a> {
                             if v < lo as i128 || v > hi as i128 {
                                 return err(at(ve.span), Category::InvalidOp, format!("Bit field value out of bounds, {v} not in the range {lo}..={hi}"));
                             }
-                            mask = mask.map(|m| m | 1u64 << (v - lo as i128));
+                            mask = mask.map(|m| m.bitwise(&BigInt::from_i128(1).shl((v - lo as i128) as u64), |a, b| a | b));
                         }
                         _ => mask = None,
                     }
                 }
-                Ok(Operand::value(t, mask.map(|m| ConstVal::Int(BigInt::from_i128(m as i128)))))
+                Ok(Operand::value(t, mask.map(ConstVal::Int)))
             }
             // Upstream: an empty literal of any other type is its zero value (`T{}` in
             // generic code with `T = int`).

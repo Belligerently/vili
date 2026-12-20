@@ -345,6 +345,26 @@ impl BigInt {
         }
         Some(if self.neg { m.wrapping_neg() } else { m })
     }
+    /// The low `n` bytes in two's complement, little-endian (M7.5: bit_sets wider than
+    /// 128 bits, `bit_set[E; [4]u64]`).
+    pub fn le_bytes(&self, n: usize) -> Vec<u8> {
+        let mut mag: Vec<u8> = self.mag.iter().flat_map(|w| w.to_le_bytes()).collect();
+        mag.resize(n.max(mag.len()), 0);
+        if self.neg {
+            let mut carry = true;
+            for b in mag.iter_mut() {
+                let (s, c) = (!*b).overflowing_add(carry as u8);
+                *b = s;
+                carry = c;
+            }
+        }
+        mag.truncate(n);
+        mag
+    }
+    /// The number of one bits of a non-negative value.
+    pub fn count_ones(&self) -> u64 {
+        self.mag.iter().map(|w| w.count_ones() as u64).sum()
+    }
     pub fn to_i128(&self) -> Option<i128> {
         if self.bits() > 128 {
             return None;

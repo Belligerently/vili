@@ -107,6 +107,13 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn or_else(&mut self, e: &Expr, x: ExprId, y: ExprId, hint: Option<TypeId>) -> PResult<Operand> {
+        let mark = self.deferred_calls.len();
+        let r = self.or_else_inner(e, x, y, hint)?;
+        self.no_deferred_call(mark, self.ex(y), "on the right-hand side of 'or_else'")?;
+        Ok(r)
+    }
+
+    fn or_else_inner(&mut self, e: &Expr, x: ExprId, y: ExprId, hint: Option<TypeId>) -> PResult<Operand> {
         let xe = self.ex(x);
         if matches!(xe.kind, ExprKind::Directive { name, .. } if self.nm(&name) == "load") {
             return self.load_or_else(e, xe, y, hint);
@@ -144,13 +151,18 @@ impl<'a> Checker<'a> {
     }
 
     /// Does `e` never return (a call of a diverging procedure)?
-    pub(super) fn is_diverging(&self, e: &Expr) -> bool {
+    pub(super) fn is_diverging(&mut self, e: &Expr) -> bool {
         let e = strip_parens(self.file, e);
-        match self.out.call(e.id) {
+        let d = match self.out.call(e.id) {
             Some(CallTarget::Proc(p)) => self.out.procs[p].diverging,
             Some(CallTarget::Builtin(Builtin::Intr(super::intrinsics::Intr::Trap))) => true,
             _ => false,
+        };
+        // Lowering reads the checker's answer instead of deriving it again (M7.5, MR-13).
+        if d {
+            self.out.diverging_exprs.insert(self.out.key(e.id.0));
         }
+        d
     }
 
     pub(super) fn or_branch(&mut self, e: &Expr, x: ExprId, is_continue: bool, label: Option<Name>) -> PResult<Operand> {

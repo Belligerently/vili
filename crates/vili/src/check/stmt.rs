@@ -470,12 +470,16 @@ impl<'a> Checker<'a> {
                         match (*item, tag_ty) {
                             (CaseItem::Single(e), Some(t)) => {
                                 let e = self.ex(e);
+                                let mark = self.deferred_calls.len();
                                 let op = self.expr(e, Some(t))?;
+                                self.no_deferred_call(mark, e, "within case clauses")?;
                                 self.convert(e, &op, t, "case")?;
                                 self.seen_case(&mut seen, e, t, op.ty)?;
                             }
                             (CaseItem::Single(e), None) => {
+                                let mark = self.deferred_calls.len();
                                 self.condition(self.ex(e), "case")?;
+                                self.no_deferred_call(mark, self.ex(e), "within case clauses")?;
                             }
                             // `case .A ..= .B` (M7, upstream `add_to_seen_map`): every value in
                             // the range counts as seen (duplicates and unhandled cases).
@@ -491,11 +495,11 @@ impl<'a> Checker<'a> {
                                         _ => return err(at(e.span), Category::InvalidOp, "Expected a constant enum value in a case range"),
                                     }
                                 }
-                                if ends[1] - ends[0] > 1 << 16 {
+                                if ends[1] - ends[0] > super::limits::MAX_ENUM_CASE_RANGE {
                                     return err(
                                         at(self.ex(lo).span),
                                         Category::Unsupported,
-                                        "an enum case range of more than 65536 values is not supported by Vili",
+                                        format!("an enum case range of more than {} values is not supported by Vili", super::limits::MAX_ENUM_CASE_RANGE),
                                     );
                                 }
                                 let end = if inclusive { ends[1] } else { ends[1] - 1 };
@@ -647,7 +651,31 @@ impl<'a> Checker<'a> {
             // `#unroll for` (M5): upstream unrolls the loop, but its variables are ordinary
             // (immutable) variables, so running it as a loop is observably the same. The
             // iterated range or value must be known at compile time, as upstream requires.
-            StmtKind::Unroll(inner) => {
+            StmtKind::Unroll(inner, count) => {
+                // `#unroll(N)` (M7.5, upstream `check_unroll_range_stmt`): a constant integer
+                // in 1..=1024; it also allows a slice or a dynamic array.
+                let mut counted = false;
+                if let Some(c) = count {
+                    let ce = self.ex(c);
+                    let o = self.expr(ce, None)?;
+                    let v = match &o.val {
+                        Some(ConstVal::Int(v)) if o.ty.native().is_integer() || o.ty == TypeId::UNTYPED_INT => v.to_i128(),
+                        _ => None,
+                    };
+                    let Some(v) = v else {
+                        return err(at(ce.span), Category::TypeMismatch, format!("Expected a constant integer for #unroll, got '{}'", self.text(ce)));
+                    };
+                    if v < 1 {
+                        return err(at(ce.span), Category::InvalidOp, format!("Expected a constant integer >= 1 for #unroll, got {v}"));
+                    }
+                    if v > 1024 {
+                        return err(at(ce.span), Category::InvalidOp, format!("Too large of a value for #unroll, got {v}, expected <= 1024"));
+                    }
+                    if o.ty.is_untyped() {
+                        self.set_final(ce, TypeId::int(IntTy::Int), o.val.clone());
+                    }
+                    counted = true;
+                }
                 let st = self.st(inner);
                 self.stmt(st)?;
                 match st.kind {
@@ -660,8 +688,22 @@ impl<'a> Checker<'a> {
                     StmtKind::ForIn { x, reverse: false, .. } => {
                         let xe = self.ex(x);
                         let t = self.out.ty(xe.id);
+                        if counted {
+                            let what = match self.base_kind(t) {
+                                Some(crate::types::TypeKind::EnumArray { .. }) => Some("enumerated arrays"),
+                                _ if matches!(t.core(), Core::String | Core::String16 | Core::UntypedString) => Some("strings"),
+                                _ => None,
+                            };
+                            if let (Some(what), Some(c)) = (what, count) {
+                                let n = self.out.const_of(c).and_then(|v| if let ConstVal::Int(v) = v { v.to_i128() } else { None }).unwrap_or(0);
+                                return err(at(s.span), Category::InvalidOp, format!("#unroll({n}) does not support {what}"));
+                            }
+                        }
                         let ok = match self.base_kind(t) {
                             Some(crate::types::TypeKind::Array { .. } | crate::types::TypeKind::EnumArray { .. }) => true,
+                            Some(crate::types::TypeKind::Slice(_) | crate::types::TypeKind::DynArray(_) | crate::types::TypeKind::FixedDynArray { .. }) => {
+                                counted
+                            }
                             _ => t.core() == Core::String && self.out.const_of(x).is_some(),
                         };
                         if !ok {
@@ -682,7 +724,12 @@ impl<'a> Checker<'a> {
                     StmtKind::LocalDecl(i) => self.local_foreign_block(&self.file.local_decls[i as usize], self.ls(attrs)),
                     StmtKind::Var { names, ty, values } => self.local_static(self.ls(attrs), names, ty, values, inner.span),
                     // Hints only (`@(cold) inner :: proc ...`).
-                    StmtKind::Const { .. } if self.attrs_ignorable(self.ls(attrs)) => self.stmt(inner),
+                    StmtKind::Const { .. } if self.attrs_ignorable(self.ls(attrs)) => {
+                        self.pending_features = self.attrs(self.ls(attrs))?.enable_target_feature;
+                        let r = self.stmt(inner);
+                        self.pending_features = None;
+                        r
+                    }
                     _ => err(at(s.span), Category::Unsupported, "attributes on local declarations are not supported by Vili yet"),
                 }
             }
@@ -690,17 +737,13 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Does a (foldable) static initializer use a procedure as a value?
-    fn mentions_proc_value(&self, e: &Expr) -> bool {
+    /// Is a static initializer a procedure itself (a value upstream, not a constant)?
+    fn is_proc_value(&self, e: &Expr) -> bool {
         let e = strip_parens(self.file, e);
         match e.kind {
             ExprKind::Ident(_) | ExprKind::Selector { .. } => {
                 matches!(self.out.ident(e.id).map(|s| &self.out.syms[s].kind), Some(SymKind::Proc(_)))
             }
-            ExprKind::Compound { elems, .. } => self.ls(elems).iter().any(|&el| match self.ex(el).kind {
-                ExprKind::FieldValue { value, .. } => self.mentions_proc_value(self.ex(value)),
-                _ => self.mentions_proc_value(self.ex(el)),
-            }),
             ExprKind::Proc(_) => true,
             _ => false,
         }
@@ -736,16 +779,23 @@ impl<'a> Checker<'a> {
                         None => self.default_type_of(v, &op)?,
                     };
                     self.convert(v, &op, t, "variable declaration")?;
-                    let cv = self.out.const_of(v.id).cloned();
+                    let mut cv = self.out.const_of(v.id).cloned();
+                    // A constant in an `any` (M7.5; was an internal error): written by the
+                    // static initializer.
+                    let in_any = cv.is_some() && t.core() == Core::Any;
+                    if in_any {
+                        cv = None;
+                    }
                     if cv.is_none() && !matches!(self.sym_kind_of(v), Some(SymKind::Nil)) {
-                        if self.mentions_proc_value(v) {
-                            // A procedure is a value, not a constant, upstream.
+                        if self.is_proc_value(v) {
+                            // A procedure is a value, not a constant, upstream; inside a
+                            // compound literal it is a constant element (M7.5).
                             return err(at(nm.span), Category::InvalidOp, "A static variable declaration with a default value must be constant");
                         }
                         if !self.static_foldable(v, t) {
                             // Upstream requires a constant (`Addressing_Constant`). Only a
                             // compound literal can be constant there without Vili folding it.
-                            if !matches!(strip_parens(self.file, v).kind, ExprKind::Compound { .. }) {
+                            if !in_any && !matches!(strip_parens(self.file, v).kind, ExprKind::Compound { .. }) {
                                 return err(at(nm.span), Category::InvalidOp, "A static variable declaration with a default value must be constant");
                             }
                             return err(at(v.span), Category::Unsupported, "static local initializers that are not constant are not supported by Vili yet");
@@ -1229,6 +1279,13 @@ impl<'a> Checker<'a> {
             {
                 (inner, true)
             }
+            // `for v in p` of an `#soa` pointer to an array element (M7.5, upstream
+            // auto-deref): its lanes.
+            Some(crate::types::TypeKind::SoaPointer(st))
+                if self.soa_of(st).is_some_and(|(s, _)| matches!(self.base_kind(s.elem), Some(crate::types::TypeKind::Array { .. }))) =>
+            {
+                (self.soa_of(st).expect("an #soa type").0.elem, true)
+            }
             _ => (o.ty, o.addr),
         };
         if reverse && self.map_parts(ty).is_some() {
@@ -1268,15 +1325,19 @@ impl<'a> Checker<'a> {
         }
         // The second variable: the index (`int`), or an enumerated array's enum.
         let mut index_ty = TypeId::int(IntTy::Int);
+        let mut soa_ref = None;
         let elem = match self.base_kind(ty) {
             // An `#soa` array (M7): each element gathered from the columns, by value.
             Some(crate::types::TypeKind::Struct(crate::types::StructType { soa: Some(soa), .. })) => {
+                // By reference (M7.5): an `#soa` pointer to each element (upstream
+                // `alloc_type_soa_pointer`). Only an `#soa[N]T` must be addressable: the
+                // others hold pointers to their columns.
                 if by_ref {
-                    return err(
-                        at(names[0].span),
-                        Category::Unsupported,
-                        "iterating an #soa array by reference ('for &v in s', an #soa pointer) is not supported by Vili yet",
-                    );
+                    if matches!(soa.kind, crate::types::SoaKind::Fixed | crate::types::SoaKind::FixedDynamic) && !addr {
+                        let n = &names[0];
+                        return err(at(n.span), Category::NotAssignable, format!("The element variable '{}' cannot be made addressable", self.nm(n)));
+                    }
+                    soa_ref = Some(ty);
                 }
                 soa.elem
             }
@@ -1371,8 +1432,15 @@ impl<'a> Checker<'a> {
         }
         self.scopes.push(Scope::default());
         for (k, n) in names.iter().enumerate() {
+            // An `#soa` pointer loop variable (M7.5) is an ordinary value; its element's fields
+            // are assigned through it.
             let (ty, mutable) = if k == 0 { (elem, by_ref) } else { (index_ty, false) };
             let sid = self.declare(n, SymKind::Var { ty, storage: Storage::Local, mutable, is_param: false })?;
+            if k == 0
+                && let Some(st) = soa_ref
+            {
+                self.out.soa_ref_vars.insert(sid, st);
+            }
             self.out.decl_syms.insert(self.out.key(n.span.lo), sid);
         }
         self.breakables.push(Breakable { label: label.map(|l| l.sym), kind: BreakKind::Loop });
@@ -1416,6 +1484,7 @@ impl<'a> Checker<'a> {
                 }
             }
             let mut single = None;
+            let mut single_ty = None;
             for item in items {
                 let CaseItem::Single(te) = *item else {
                     return err(at(cl.span), Category::Syntax, "Ranges are not allowed in a type switch");
@@ -1431,13 +1500,23 @@ impl<'a> Checker<'a> {
                     None
                 } else {
                     let t = self.resolve_type(te)?;
+                    // The item's type is the tag it tests (`^Type_Info_X` for a by-value case
+                    // on `Type_Info.variant`); a single item's clause binds `t`, which the
+                    // lowering reads through the pointer when the two differ.
+                    let mut tag = t;
                     if is_any {
                         self.need_type_info(t);
                     } else if !variants.contains(&t) {
-                        return err(at(te.span), Category::TypeMismatch, format!("Invalid type for this type switch '{}'", self.tname(t)));
+                        match self.variant_shim(o.ty, t) {
+                            Some(p) => tag = p,
+                            None => return err(at(te.span), Category::TypeMismatch, format!("Invalid type for this type switch '{}'", self.tname(t))),
+                        }
                     }
-                    self.set_final(te, t, None);
-                    Some(t)
+                    self.set_final(te, tag, None);
+                    if items.len() == 1 {
+                        single_ty = Some(t);
+                    }
+                    Some(tag)
                 };
                 if seen.contains(&t) {
                     return err(at(te.span), Category::InvalidOp, "Duplicate type case in a type switch");
@@ -1445,7 +1524,7 @@ impl<'a> Checker<'a> {
                 seen.push(t);
                 single = if items.len() == 1 { t } else { None };
             }
-            clause_tys.push(single.unwrap_or(o.ty));
+            clause_tys.push(single.and(single_ty).unwrap_or(o.ty));
         }
         if !partial && !is_any {
             let missing: Vec<String> = variants.iter().filter(|v| !seen.contains(&Some(**v))).map(|&v| self.tname(v)).collect();

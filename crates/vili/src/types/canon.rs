@@ -180,6 +180,10 @@ impl TypeTable {
                 s.push_str("[^]");
                 self.write_canonical(*e, s);
             }
+            TypeKind::SoaPointer(e) => {
+                s.push_str("#soa^");
+                self.write_canonical(*e, s);
+            }
             TypeKind::Array { len, elem } => {
                 let _ = write!(s, "[{len}]");
                 self.write_canonical(*elem, s);
@@ -289,6 +293,7 @@ impl TypeTable {
                     }
                     super::table::SoaKind::Slice => s.push_str("#soa[]"),
                     super::table::SoaKind::Dynamic => s.push_str("#soa[dynamic]"),
+                    super::table::SoaKind::FixedDynamic => s.push_str(&format!("#soa[dynamic; {}]", soa.count)),
                 }
                 self.write_canonical(soa.elem, s);
             }

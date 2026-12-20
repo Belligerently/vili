@@ -126,10 +126,9 @@ impl<'a> Lower<'a> {
     fn map_addr(&mut self, x: &'a Expr, mt: TypeId) -> ValueId {
         let xs = self.strip(x);
         if !self.is_map_index(xs) {
-            match self.place(x) {
-                Place::Var(var) => return self.var_addr(var),
-                Place::Mem(p) => return p,
-                Place::Discard | Place::Map { .. } | Place::Swizzle { .. } | Place::Soa { .. } | Place::BitField { .. } => {}
+            let p = self.place(x);
+            if let Some(a) = self.place_addr(p) {
+                return a;
             }
         }
         let v = self.val(x);
@@ -423,7 +422,7 @@ impl<'a> Lower<'a> {
                 };
                 Self::scalar(self.runtime_call(hk.runtime_proc().expect("a runtime hasher"), args)[0].0)
             }
-            Helper::Equal(k) if matches!(k.core(), Core::Struct | Core::Union | Core::Array) => {
+            Helper::Equal(k) if matches!(k.core(), Core::Struct | Core::Union | Core::Array | Core::EnumArray) => {
                 let p1 = self.local_get(LocalId(self.lowered.params[1].1), Ty::Ptr);
                 return self.equal_proc_body(k, p0, p1);
             }
@@ -484,7 +483,7 @@ impl<'a> Lower<'a> {
                 let s = self.local_get(sl, Ty::I64);
                 self.b.terminate(Term::Ret(Some(s)));
             }
-            Some(TypeKind::Array { len, elem }) => {
+            Some(TypeKind::Array { len, elem } | TypeKind::EnumArray { len, elem, .. }) => {
                 let es = self.size(elem);
                 let z = self.iconst(Ty::I64, 0);
                 let il = self.local_of(z);

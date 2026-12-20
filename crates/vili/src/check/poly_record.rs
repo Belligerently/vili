@@ -205,6 +205,7 @@ impl<'a> Checker<'a> {
             self.bind_record(&mut b, p.name.sym, binding);
         }
         let key = (ti, format!("{b:?}"));
+        self.check_instance_key(true, &key, &b);
         if let Some(&t) = self.record_instances.get(&key) {
             return Ok(t);
         }
@@ -233,6 +234,8 @@ impl<'a> Checker<'a> {
                     canon.push('$');
                     canon.push_str(&self.out.tt.canonical(*t));
                 }
+                // Records do not bind constant aggregates (their arguments are refused).
+                Binding::Agg(..) => unreachable!("a record instance with an aggregate binding"),
                 Binding::Const(_, v) => {
                     display.push_str(&exact_value_string(self, v, 36));
                     let s = exact_value_string(self, v, 1 << 16);
@@ -266,10 +269,7 @@ impl<'a> Checker<'a> {
     }
 
     fn bind_record(&mut self, b: &mut Bindings, name: Sym, binding: Binding) {
-        let kind = match &binding {
-            Binding::Type(t) => SymKind::TypeName(*t),
-            Binding::Const(t, v) => SymKind::Const { ty: *t, val: v.clone() },
-        };
+        let kind = binding.sym_kind();
         let s = self.add_sym(Some(name), Span::new(0, 0), kind);
         self.scopes.last_mut().unwrap().insert(name, s);
         b.push((name, binding));

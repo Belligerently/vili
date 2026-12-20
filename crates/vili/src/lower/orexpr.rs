@@ -113,7 +113,7 @@ impl<'a> Lower<'a> {
         self.store_mem(d, t, v);
         self.b.terminate(Term::Jump(done));
         self.b.switch_to(no);
-        if self.ty(y) == TypeId::INVALID {
+        if self.is_diverging(y) {
             // A diverging right operand (checked: `panic(...)`, a `-> !` call) gives no
             // value and ends the block (M7).
             let _ = self.val_any(y);
@@ -133,6 +133,12 @@ impl<'a> Lower<'a> {
         self.load_mem(d, t)
     }
 
+    /// Did the checker find `y`, the right operand of `or_else`, diverging?
+    fn is_diverging(&self, y: &'a Expr) -> bool {
+        let ys = self.strip(y);
+        self.ck.diverging_exprs.contains(&self.ck.key(ys.id.0))
+    }
+
     /// `or_else` of an expression with several values before its last (M7): the values, or
     /// those of `y` (an expression of the same types, or a diverging call).
     pub(super) fn or_else_multi(&mut self, x: &'a Expr, y: &'a Expr) -> Vec<(V, TypeId)> {
@@ -148,13 +154,7 @@ impl<'a> Lower<'a> {
         }
         self.b.terminate(Term::Jump(done));
         self.b.switch_to(no);
-        let ys = self.strip(y);
-        let diverging = match self.ck.call(ys.id) {
-            Some(CallTarget::Proc(p)) => self.ck.procs[p].diverging,
-            Some(CallTarget::Builtin(Builtin::Intr(crate::check::intrinsics::Intr::Trap))) => true,
-            _ => false,
-        };
-        if diverging {
+        if self.is_diverging(y) {
             let _ = self.val_any(y);
             if self.b.is_open() {
                 self.b.terminate(Term::Unreachable);

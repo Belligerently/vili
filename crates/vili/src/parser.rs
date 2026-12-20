@@ -1717,7 +1717,7 @@ impl<'s> Parser<'s> {
                             | StmtKind::For { .. }
                             | StmtKind::ForRange { .. }
                             | StmtKind::ForIn { .. }
-                            | StmtKind::Unroll(_)
+                            | StmtKind::Unroll(..)
                             | StmtKind::Switch { .. }
                             | StmtKind::TypeSwitch { .. }
                             | StmtKind::Return(_)
@@ -1746,18 +1746,20 @@ impl<'s> Parser<'s> {
                     "unroll" => {
                         self.advance();
                         self.advance();
-                        // `#unroll(N)` (M5.5): a hint for how many iterations to unroll, which
-                        // does not change the loop's meaning; Vili parses and ignores it.
+                        // `#unroll(N)` (M5.5): how many iterations to unroll, which does not
+                        // change the loop's meaning; M7.5: kept, as it allows a slice or a
+                        // dynamic array.
+                        let mut count = None;
                         if self.kind() == Tok::OpenParen {
                             self.advance();
                             self.enter_parens();
-                            self.expr()?;
+                            count = Some(self.expr()?);
                             self.level -= 1;
                             self.expect(Tok::CloseParen, "')'")?;
                         }
                         let s = self.stmt()?;
                         let span = t.span.to(self.sspan(s));
-                        Ok(self.new_stmt(span, StmtKind::Unroll(s)))
+                        Ok(self.new_stmt(span, StmtKind::Unroll(s, count)))
                     }
                     // `#type_assert`/`#no_type_assert` (M5): Vili keeps every type assertion's
                     // check, as it keeps every bounds check (a documented deviation that only
@@ -1805,7 +1807,7 @@ impl<'s> Parser<'s> {
                     self.advance();
                     let s = self.stmt()?;
                     let inner = match self.f.stmts[s.index()].kind {
-                        StmtKind::Unroll(x) => x,
+                        StmtKind::Unroll(x, _) => x,
                         _ => s,
                     };
                     match &mut self.f.stmts[inner.index()].kind {

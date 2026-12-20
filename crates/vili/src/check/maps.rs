@@ -44,7 +44,9 @@ impl KeyHash {
 /// by `Checker::need_key`).
 pub fn key_hash(tt: &crate::types::TypeTable, t: TypeId) -> Option<KeyHash> {
     match t.core() {
-        Core::Struct | Core::Union | Core::Array if tt.comparable(t) => Some(if tt.simple_compare(t) { KeyHash::Fixed } else { KeyHash::Composite }),
+        Core::Struct | Core::Union | Core::Array | Core::EnumArray if tt.comparable(t) => {
+            Some(if tt.simple_compare(t) { KeyHash::Fixed } else { KeyHash::Composite })
+        }
         Core::Int(_) | Core::Bool | Core::B8 | Core::B16 | Core::B32 | Core::B64 => Some(KeyHash::Fixed),
         Core::Enum | Core::BitSet | Core::Pointer | Core::MultiPointer | Core::Rawptr => Some(KeyHash::Fixed),
         // M5 (`core:fmt` keeps a `map[typeid]User_Formatter`): upstream hashes both with
@@ -80,7 +82,7 @@ impl<'a> Checker<'a> {
                 let parts: Vec<TypeId> = match self.base_kind(k) {
                     Some(TypeKind::Struct(st)) => st.fields.iter().map(|f| f.ty).collect(),
                     Some(TypeKind::Union(u)) => u.variants.to_vec(),
-                    Some(TypeKind::Array { elem, .. }) => vec![elem],
+                    Some(TypeKind::Array { elem, .. } | TypeKind::EnumArray { elem, .. }) => vec![elem],
                     _ => unreachable!("composite key"),
                 };
                 for p in parts {

@@ -7,6 +7,9 @@ impl<'a> Lower<'a> {
     /// Comparison of two values of type `t` (scalars, strings; slices and unions against
     /// nil).
     pub(super) fn compare_v(&mut self, op: BinaryOp, t: TypeId, a: V, b: V) -> ValueId {
+        if self.tt.is_wide_bit_set(t) {
+            return self.wbs_compare(op, t, a, b);
+        }
         if is_wide(t) {
             return self.wide_compare(op, t, a, b);
         }
@@ -59,7 +62,9 @@ impl<'a> Lower<'a> {
             return self.b.ins(InstKind::Icmp { cc: eq_cc, ty: Ty::I64, a: d, b: z }, Ty::I8);
         }
         // Two aggregates (a nil operand is a scalar constant).
-        if matches!(t.core(), Core::Struct | Core::Array | Core::Union | Core::BitField) && matches!((a, b), (V::M(_), V::M(_))) {
+        if matches!(t.core(), Core::Struct | Core::Array | Core::EnumArray | Core::Union | Core::BitField | Core::SoaPointer)
+            && matches!((a, b), (V::M(_), V::M(_)))
+        {
             return self.compare_aggr(op, t, a, b);
         }
         match t.core() {
@@ -72,7 +77,7 @@ impl<'a> Lower<'a> {
                 let z = self.iconst(Ty::I64, 0);
                 self.compare(op, TypeId::int(IntTy::Int), c, z)
             }
-            Core::Slice | Core::DynArray | Core::Map => {
+            Core::Slice | Core::DynArray | Core::Map | Core::SoaPointer => {
                 // A slice, dynamic array or map is nil when its data pointer is (upstream
                 // `lb_emit_comp_against_nil`; M5.5: dynamic arrays and maps were an internal
                 // error).

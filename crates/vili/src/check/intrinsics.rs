@@ -66,6 +66,7 @@ pub enum Intr {
     /// `likely(b)`, `unlikely(b)` (M7): the boolean itself; no branch hint is emitted.
     Likely,
     Sqrt,
+    FusedMulAdd,
     // Compile-time queries (constant results).
     HasTargetFeature,
     TypeIsInteger,
@@ -89,6 +90,9 @@ pub enum Intr {
     TypeFieldType,
     TypeMerge,
     TypeIsEnum,
+    TypeEnumIsContiguous,
+    TypeCoreType,
+    TypeElemType,
     /// `type_base_type(T)` (M7): `T` without its names (upstream `base_type`).
     TypeBaseType,
     TypeBitSetUnderlyingType,
@@ -133,6 +137,10 @@ pub enum Intr {
     /// `type_soa_field_sizes(T)` (M7): a pointer to a read-only `[N]int` of the element size
     /// of each column of the `#soa` type `T`.
     TypeSoaFieldSizes,
+    /// M7.5.
+    TypeFixedCapacityDynamicArrayLenOffset,
+    /// M7.5.
+    SoaCopyFromSlice,
     /// A `simd_*` lane-wise operation.
     Simd(SimdOp),
 }
@@ -175,6 +183,202 @@ pub enum SimdOp {
     Indices,
     /// `simd_shuffle(a, b, indices..)` (M7): lanes of `a` then `b` picked by constants.
     Shuffle,
+    // M7.5: the rest of upstream's `simd_*` intrinsics.
+    SatAdd,
+    SatSub,
+    PairwiseAdd,
+    PairwiseSub,
+    ReduceAddBisect,
+    ReduceMulBisect,
+    ReduceAddOrdered,
+    ReduceMulOrdered,
+    ReduceAddPairs,
+    ReduceMulPairs,
+    ReduceAny,
+    ReduceAll,
+    Gather,
+    Scatter,
+    MaskedLoad,
+    MaskedStore,
+    MaskedExpandLoad,
+    MaskedCompressStore,
+    OddEven,
+    RuntimeSwizzle,
+    SumsOfN,
+    Ceil,
+    Floor,
+    Trunc,
+    Nearest,
+    ApproxRecip,
+    ApproxRecipSqrt,
+    LanesReverse,
+    LanesRotateLeft,
+    LanesRotateRight,
+    LanesShiftLeft,
+    LanesShiftRight,
+    Clamp,
+    ToBits,
+    ToBitsSigned,
+    Interleave,
+    Deinterleave,
+}
+
+/// An AArch64 LLVM intrinsic named by a foreign procedure (`core:hash`) that Vili expands
+/// inline into ordinary operations (M7.5); its operands come from the procedure's
+/// parameters. Other `llvm.aarch64.*` names are refused when a program reaches them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetOp {
+    /// `llvm.aarch64.crc32{b,h,w,x}`, `crc32c{b,h,w,x}`: CRC-32 (or CRC-32C) of the low
+    /// `bits` of the data, without the initial and final inversion.
+    Crc32 { bits: u32, castagnoli: bool },
+    /// `llvm.aarch64.neon.pmull64`: the carry-less product of two 64-bit values.
+    Pmull64,
+    /// `llvm.aarch64.neon.{u,s}dot`: each 32-bit lane plus the dot product of its four
+    /// 8-bit lanes.
+    Dot { signed: bool },
+    /// `llvm.aarch64.neon.{u,s}addlp`: sums of adjacent lane pairs, widened.
+    AddLongPairwise { signed: bool },
+    /// `llvm.aarch64.crypto.*`: the SHA-1, SHA-256, SHA-512 and AES instructions
+    /// (`core:simd/arm`, used by `core:crypto`'s hardware paths; M7.5).
+    Crypto(CryptoOp),
+}
+
+/// The ARMv8 cryptographic extension instructions, in operand order `d, n, m` (Arm ARM
+/// pseudocode; the intrinsic's first argument is `d`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CryptoOp {
+    /// `sha1c`, `sha1p`, `sha1m`: four rounds with the choose, parity or majority function.
+    Sha1Hash(u8),
+    Sha1H,
+    Sha1Su0,
+    Sha1Su1,
+    Sha256H,
+    Sha256H2,
+    Sha256Su0,
+    Sha256Su1,
+    Sha512H,
+    Sha512H2,
+    Sha512Su0,
+    Sha512Su1,
+    Aese,
+    Aesd,
+    Aesmc,
+    Aesimc,
+}
+
+impl CryptoOp {
+    /// The operand and result kinds: `4` a 4×u32 vector, `2` a 2×u64 vector, `16` a
+    /// 16×u8 vector, `1` a scalar u32. The result comes first.
+    pub fn signature(self) -> &'static [u8] {
+        use CryptoOp::*;
+        match self {
+            Sha1Hash(_) => &[4, 4, 1, 4],
+            Sha1H => &[1, 1],
+            Sha1Su0 => &[4, 4, 4, 4],
+            Sha1Su1 | Sha256Su0 => &[4, 4, 4],
+            Sha256H | Sha256H2 | Sha256Su1 => &[4, 4, 4, 4],
+            Sha512H | Sha512H2 | Sha512Su1 => &[2, 2, 2, 2],
+            Sha512Su0 => &[2, 2, 2],
+            Aese | Aesd => &[16, 16, 16],
+            Aesmc | Aesimc => &[16, 16],
+        }
+    }
+}
+
+/// The [`TargetOp`] of an LLVM intrinsic name.
+pub fn llvm_target_op(link: &str) -> Option<TargetOp> {
+    let rest = link.strip_prefix("llvm.aarch64.")?;
+    if let Some(r) = rest.strip_prefix("crc32") {
+        let (castagnoli, r) = match r.strip_prefix('c') {
+            Some(r) => (true, r),
+            None => (false, r),
+        };
+        let bits = match r {
+            "b" => 8,
+            "h" => 16,
+            "w" => 32,
+            "x" => 64,
+            _ => return None,
+        };
+        return Some(TargetOp::Crc32 { bits, castagnoli });
+    }
+    if let Some(c) = rest.strip_prefix("crypto.") {
+        use CryptoOp::*;
+        return Some(TargetOp::Crypto(match c {
+            "sha1c" => Sha1Hash(0),
+            "sha1p" => Sha1Hash(1),
+            "sha1m" => Sha1Hash(2),
+            "sha1h" => Sha1H,
+            "sha1su0" => Sha1Su0,
+            "sha1su1" => Sha1Su1,
+            "sha256h" => Sha256H,
+            "sha256h2" => Sha256H2,
+            "sha256su0" => Sha256Su0,
+            "sha256su1" => Sha256Su1,
+            "sha512h" => Sha512H,
+            "sha512h2" => Sha512H2,
+            "sha512su0" => Sha512Su0,
+            "sha512su1" => Sha512Su1,
+            "aese" => Aese,
+            "aesd" => Aesd,
+            "aesmc" => Aesmc,
+            "aesimc" => Aesimc,
+            _ => return None,
+        }));
+    }
+    let neon = rest.strip_prefix("neon.")?;
+    let (base, _types) = neon.split_once('.').unwrap_or((neon, ""));
+    match base {
+        "pmull64" => Some(TargetOp::Pmull64),
+        "udot" | "sdot" => Some(TargetOp::Dot { signed: base == "sdot" }),
+        "uaddlp" | "saddlp" => Some(TargetOp::AddLongPairwise { signed: base == "saddlp" }),
+        _ => None,
+    }
+}
+
+impl<'a> Checker<'a> {
+    /// Does a foreign procedure's signature give `op` the operands it reads?
+    pub(super) fn target_op_signature(&mut self, op: TargetOp, params: &[TypeId], results: &[TypeId]) -> bool {
+        let int = |t: TypeId, s: &mut Self| -> Option<u64> { if t.is_integer() { s.out.tt.size_of(t).ok() } else { None } };
+        let simd = |t: TypeId, s: &mut Self| -> Option<(u64, u64, bool)> {
+            match s.base_kind(t) {
+                Some(TypeKind::Simd { len, elem }) if elem.is_integer() => Some((len, s.out.tt.size_of(elem).ok()?, elem.signed())),
+                _ => None,
+            }
+        };
+        if results.len() != 1 {
+            return false;
+        }
+        match op {
+            TargetOp::Crc32 { bits, .. } => {
+                params.len() == 2
+                    && int(params[0], self) == Some(4)
+                    && int(params[1], self) == Some(if bits == 64 { 8 } else { 4 })
+                    && int(results[0], self) == Some(4)
+            }
+            TargetOp::Pmull64 => {
+                params.len() == 2 && int(params[0], self) == Some(8) && int(params[1], self) == Some(8) && self.out.tt.size_of(results[0]).ok() == Some(16)
+            }
+            TargetOp::Dot { .. } => {
+                params.len() == 3
+                    && matches!((simd(params[0], self), simd(params[1], self), simd(params[2], self), simd(results[0], self)),
+                        (Some((n, 4, _)), Some((m, 1, _)), Some((k, 1, _)), Some((r, 4, _))) if m == 4 * n && k == m && r == n)
+            }
+            TargetOp::Crypto(c) => {
+                let sig = c.signature();
+                let fits = |t: TypeId, k: u8, s: &mut Self| match k {
+                    1 => int(t, s) == Some(4),
+                    n => matches!(simd(t, s), Some((len, es, _)) if len == n as u64 && len * es == 16),
+                };
+                params.len() + 1 == sig.len() && fits(results[0], sig[0], self) && params.iter().zip(&sig[1..]).all(|(&t, &k)| fits(t, k, self))
+            }
+            TargetOp::AddLongPairwise { .. } => {
+                params.len() == 1
+                    && matches!((simd(params[0], self), simd(results[0], self)),
+                        (Some((n, s, _)), Some((r, rs, _))) if r * 2 == n && rs == 2 * s && s <= 4)
+            }
+        }
+    }
 }
 
 const TABLE: &[(&str, Intr)] = &[
@@ -203,6 +407,7 @@ const TABLE: &[(&str, Intr)] = &[
     ("likely", Intr::Likely),
     ("unlikely", Intr::Likely),
     ("sqrt", Intr::Sqrt),
+    ("fused_mul_add", Intr::FusedMulAdd),
     ("has_target_feature", Intr::HasTargetFeature),
     ("type_is_integer", Intr::TypeIsInteger),
     ("type_is_unsigned", Intr::TypeIsUnsigned),
@@ -223,6 +428,9 @@ const TABLE: &[(&str, Intr)] = &[
     ("type_merge", Intr::TypeMerge),
     ("type_base_type", Intr::TypeBaseType),
     ("type_is_enum", Intr::TypeIsEnum),
+    ("type_enum_is_contiguous", Intr::TypeEnumIsContiguous),
+    ("type_core_type", Intr::TypeCoreType),
+    ("type_elem_type", Intr::TypeElemType),
     ("type_bit_set_underlying_type", Intr::TypeBitSetUnderlyingType),
     ("type_is_internally_pointer_like", Intr::TypeIsInternallyPointerLike),
     ("type_is_ordered", Intr::TypeIsOrdered),
@@ -295,6 +503,8 @@ const TABLE: &[(&str, Intr)] = &[
     ("type_hasher_proc", Intr::TypeHasherProc),
     ("type_equal_proc", Intr::TypeEqualProc),
     ("type_soa_field_sizes", Intr::TypeSoaFieldSizes),
+    ("type_fixed_capacity_dynamic_array_len_offset", Intr::TypeFixedCapacityDynamicArrayLenOffset),
+    ("soa_copy_from_slice", Intr::SoaCopyFromSlice),
     ("simd_add", Intr::Simd(SimdOp::Add)),
     ("simd_sub", Intr::Simd(SimdOp::Sub)),
     ("simd_mul", Intr::Simd(SimdOp::Mul)),
@@ -329,6 +539,43 @@ const TABLE: &[(&str, Intr)] = &[
     ("simd_select", Intr::Simd(SimdOp::Select)),
     ("simd_indices", Intr::Simd(SimdOp::Indices)),
     ("simd_shuffle", Intr::Simd(SimdOp::Shuffle)),
+    ("simd_saturating_add", Intr::Simd(SimdOp::SatAdd)),
+    ("simd_saturating_sub", Intr::Simd(SimdOp::SatSub)),
+    ("simd_pairwise_add", Intr::Simd(SimdOp::PairwiseAdd)),
+    ("simd_pairwise_sub", Intr::Simd(SimdOp::PairwiseSub)),
+    ("simd_reduce_add_bisect", Intr::Simd(SimdOp::ReduceAddBisect)),
+    ("simd_reduce_mul_bisect", Intr::Simd(SimdOp::ReduceMulBisect)),
+    ("simd_reduce_add_ordered", Intr::Simd(SimdOp::ReduceAddOrdered)),
+    ("simd_reduce_mul_ordered", Intr::Simd(SimdOp::ReduceMulOrdered)),
+    ("simd_reduce_add_pairs", Intr::Simd(SimdOp::ReduceAddPairs)),
+    ("simd_reduce_mul_pairs", Intr::Simd(SimdOp::ReduceMulPairs)),
+    ("simd_reduce_any", Intr::Simd(SimdOp::ReduceAny)),
+    ("simd_reduce_all", Intr::Simd(SimdOp::ReduceAll)),
+    ("simd_gather", Intr::Simd(SimdOp::Gather)),
+    ("simd_scatter", Intr::Simd(SimdOp::Scatter)),
+    ("simd_masked_load", Intr::Simd(SimdOp::MaskedLoad)),
+    ("simd_masked_store", Intr::Simd(SimdOp::MaskedStore)),
+    ("simd_masked_expand_load", Intr::Simd(SimdOp::MaskedExpandLoad)),
+    ("simd_masked_compress_store", Intr::Simd(SimdOp::MaskedCompressStore)),
+    ("simd_odd_even", Intr::Simd(SimdOp::OddEven)),
+    ("simd_runtime_swizzle", Intr::Simd(SimdOp::RuntimeSwizzle)),
+    ("simd_sums_of_n", Intr::Simd(SimdOp::SumsOfN)),
+    ("simd_ceil", Intr::Simd(SimdOp::Ceil)),
+    ("simd_floor", Intr::Simd(SimdOp::Floor)),
+    ("simd_trunc", Intr::Simd(SimdOp::Trunc)),
+    ("simd_nearest", Intr::Simd(SimdOp::Nearest)),
+    ("simd_approx_recip", Intr::Simd(SimdOp::ApproxRecip)),
+    ("simd_approx_recip_sqrt", Intr::Simd(SimdOp::ApproxRecipSqrt)),
+    ("simd_lanes_reverse", Intr::Simd(SimdOp::LanesReverse)),
+    ("simd_lanes_rotate_left", Intr::Simd(SimdOp::LanesRotateLeft)),
+    ("simd_lanes_rotate_right", Intr::Simd(SimdOp::LanesRotateRight)),
+    ("simd_lanes_shift_left", Intr::Simd(SimdOp::LanesShiftLeft)),
+    ("simd_lanes_shift_right", Intr::Simd(SimdOp::LanesShiftRight)),
+    ("simd_clamp", Intr::Simd(SimdOp::Clamp)),
+    ("simd_to_bits", Intr::Simd(SimdOp::ToBits)),
+    ("simd_to_bits_signed", Intr::Simd(SimdOp::ToBitsSigned)),
+    ("simd_interleave", Intr::Simd(SimdOp::Interleave)),
+    ("simd_deinterleave", Intr::Simd(SimdOp::Deinterleave)),
 ];
 
 /// Target features the official compiler enables by default for darwin/arm64
@@ -366,13 +613,13 @@ impl<'a> Checker<'a> {
         // The enum types the compiler declares in `base:intrinsics` (upstream
         // `add_global_enum_type`, backed by `int`; M5.5: `core:sync`'s
         // `Atomic_Memory_Order :: intrinsics.Atomic_Memory_Order`).
-        let values: Option<&[(&str, i128)]> = match n {
-            "Atomic_Memory_Order" => Some(&[("Relaxed", 0), ("Consume", 1), ("Acquire", 2), ("Release", 3), ("Acq_Rel", 4), ("Seq_Cst", 5)]),
-            "Futex_Operation" => Some(&[("Wait", 0), ("Wake", 1)]),
+        let enum_name = match n {
+            "Atomic_Memory_Order" => Some("Atomic_Memory_Order"),
+            "Futex_Operation" => Some("Futex_Operation"),
             _ => None,
         };
-        if values.is_some() {
-            let t = self.intrinsic_enum(if n == "Atomic_Memory_Order" { "Atomic_Memory_Order" } else { "Futex_Operation" });
+        if let Some(enum_name) = enum_name {
+            let t = self.intrinsic_enum(enum_name);
             let s = self.add_sym(Some(name.sym), name.span, SymKind::TypeName(t));
             self.intrinsic_syms.insert(name.sym, s);
             return Ok(s);
@@ -412,7 +659,7 @@ impl<'a> Checker<'a> {
             | Intr::ReverseBits
             | Intr::Sqrt
             | Intr::HasTargetFeature => 1,
-            Intr::MemCopy | Intr::MemCopyNonOverlapping => 3,
+            Intr::MemCopy | Intr::MemCopyNonOverlapping | Intr::FusedMulAdd => 3,
             Intr::UnalignedStore
             | Intr::VolatileStore
             | Intr::OverflowAdd
@@ -432,6 +679,7 @@ impl<'a> Checker<'a> {
             | Intr::Prefetch
             | Intr::CVa(CVaOp::Start | CVaOp::Copy | CVaOp::Arg)
             | Intr::TypeMerge => 2,
+            Intr::SoaCopyFromSlice => 3,
             _ => 1,
         };
         if args.len() != want {
@@ -563,6 +811,35 @@ impl<'a> Checker<'a> {
                 }
                 Ok(Operand::value(int, None))
             }
+            // `soa_copy_from_slice(ptr, offset, args)` (M7.5, upstream
+            // `BuiltinProc_soa_copy_from_slice`): `ptr[offset + j] = args[j]` for each `j`.
+            Intr::SoaCopyFromSlice => {
+                let a0 = arg(self, 0);
+                let o0 = self.expr(a0, None)?;
+                self.expect_value(a0, &o0)?;
+                let elem = match self.base_kind(o0.ty) {
+                    Some(TypeKind::Pointer(p)) => self.soa_of(p).filter(|(s, _)| s.kind == crate::types::SoaKind::Dynamic).map(|(s, _)| s.elem),
+                    _ => None,
+                };
+                let Some(elem) = elem else {
+                    return err(at(a0.span), Category::TypeMismatch, format!("Expected a pointer to a #soa dynamic array, got {}", self.tname(o0.ty)));
+                };
+                let a1 = arg(self, 1);
+                let o1 = self.expr(a1, Some(int))?;
+                self.expect_value(a1, &o1)?;
+                if !o1.ty.is_integer() {
+                    return err(at(a1.span), Category::TypeMismatch, format!("Expected an integer as the offset for '{name}', got {}", self.tname(o1.ty)));
+                }
+                if o1.ty.is_untyped() {
+                    self.convert(a1, &o1, int, "intrinsic argument")?;
+                }
+                let sl = self.out.tt.slice(elem);
+                let a2 = arg(self, 2);
+                let o2 = self.expr(a2, Some(sl))?;
+                self.expect_value(a2, &o2)?;
+                self.convert(a2, &o2, sl, "intrinsic argument")?;
+                Ok(none)
+            }
             Intr::MemCopy | Intr::MemCopyNonOverlapping | Intr::MemZero | Intr::MemZeroVolatile => {
                 let n = args.len();
                 for k in 0..n {
@@ -626,6 +903,77 @@ impl<'a> Checker<'a> {
             {
                 no_wide(arg(self, 0).span, &format!("'{name}'"))
             }
+            // `sqrt` of a `#simd` vector of `f32` or `f64` (M7.5, core:simd): lane by lane.
+            Intr::Sqrt
+                if {
+                    let a = arg(self, 0);
+                    let o = self.expr(a, None)?;
+                    o.ty.core() == Core::Simd
+                } =>
+            {
+                let a = arg(self, 0);
+                let o = self.expr(a, None)?;
+                let (_, elem) = self.simd_parts(o.ty).expect("a #simd type");
+                if !elem.is_float() {
+                    return err(at(a.span), Category::Unsupported, format!("'{name}' of '{}' values is not supported by Vili yet", self.tname(o.ty)));
+                }
+                Ok(Operand::value(o.ty, None))
+            }
+            // `fused_mul_add(a, b, c)` (M7.5, core:simd): `a * b + c` rounded once, on floats
+            // or `#simd` vectors of floats; the three operands have one type (upstream
+            // `check_builtin_procedure`).
+            Intr::FusedMulAdd => {
+                let a: Vec<&Expr> = (0..3).map(|k| arg(self, k)).collect();
+                let mut os = Vec::with_capacity(3);
+                for &x in &a {
+                    let o = self.expr(x, None)?;
+                    self.expect_value(x, &o)?;
+                    os.push(o);
+                }
+                // Upstream's conversions, pairwise and in this order: `b` to `a`'s type, `a` to
+                // `b`'s, `c` to `a`'s, `a` to `c`'s. An operand still untyped after them is a
+                // mismatch below (`fused_mul_add(1.5, 2, f64(x))` leaves `2` untyped).
+                for (to, from) in [(1usize, 0usize), (0, 1), (2, 0), (0, 2)] {
+                    if os[to].ty.is_untyped() && !os[from].ty.is_untyped() {
+                        let ft = os[from].ty;
+                        self.convert(a[to], &os[to], ft, "intrinsic argument")?;
+                        os[to] = Operand::value(ft, None);
+                    }
+                }
+                let t = os[0].ty;
+                if t.is_untyped() {
+                    return err(
+                        at(a[0].span),
+                        Category::TypeMismatch,
+                        format!("Expected a typed floating point value or #simd vector for '{name}', got {}", self.tname(t)),
+                    );
+                }
+                let elem = self.simd_parts(t).map_or(t, |(_, e)| e);
+                if !elem.is_any_float() {
+                    return err(
+                        at(a[0].span),
+                        Category::TypeMismatch,
+                        format!("Expected a floating point or #simd vector value for '{name}', got {}", self.tname(t)),
+                    );
+                }
+                if !os.iter().all(|o| self.out.tt.identical(o.ty, t)) {
+                    let names: Vec<String> = os.iter().map(|o| self.tname(o.ty)).collect();
+                    return err(at(a[0].span), Category::TypeMismatch, format!("Mismatched types for '{name}', got {}", names.join(" vs ")));
+                }
+                // Upstream refuses floats of the other byte order; `f32le`/`f64le` are this
+                // target's own and computed as `f32`/`f64` (M7.5 audit).
+                if elem.is_big_endian() {
+                    return err(
+                        at(a[0].span),
+                        Category::TypeMismatch,
+                        format!("Expected a float type of the same platform endianness for '{name}', got {}", self.tname(t)),
+                    );
+                }
+                if !(elem.is_float() || matches!(elem.core(), Core::EndianFloat(32 | 64, _))) {
+                    return err(at(a[0].span), Category::Unsupported, format!("'{name}' of '{}' values is not supported by Vili yet", self.tname(t)));
+                }
+                Ok(Operand::value(t, None))
+            }
             Intr::CountOnes | Intr::CountZeros | Intr::CountTrailingZeros | Intr::CountLeadingZeros | Intr::ByteSwap | Intr::ReverseBits | Intr::Sqrt => {
                 let a = arg(self, 0);
                 let o = self.expr(a, None)?;
@@ -678,6 +1026,26 @@ impl<'a> Checker<'a> {
                     return Ok(Operand::value(t, val));
                 }
                 Ok(Operand::value(t, None))
+            }
+            // Upstream `BuiltinProc_type_fixed_capacity_dynamic_array_len_offset`: the byte
+            // offset of the length of `[dynamic; N]T` or `#soa[dynamic; N]T`.
+            Intr::TypeFixedCapacityDynamicArrayLenOffset => {
+                let a = arg(self, 0);
+                let t = self.resolve_type(a)?;
+                let off = match self.base_kind(t) {
+                    Some(TypeKind::FixedDynArray { cap, elem }) => {
+                        let esz = self.out.tt.size_of(elem).unwrap_or(0);
+                        Some((cap * esz).next_multiple_of(8))
+                    }
+                    Some(TypeKind::Struct(crate::types::StructType { soa: Some(s), fields, .. })) if s.kind == crate::types::SoaKind::FixedDynamic => {
+                        self.out.tt.field_offsets(t).ok().map(|o| o[s.columns(fields.len())])
+                    }
+                    _ => None,
+                };
+                let Some(off) = off else {
+                    return err(at(a.span), Category::TypeMismatch, format!("Expected a fixed capacity dynamic array type for '{name}'"));
+                };
+                Ok(Operand::value(TypeId::int(IntTy::Uintptr), Some(ConstVal::Int(BigInt::from_i128(i128::from(off))))))
             }
             Intr::TypeSoaFieldSizes => {
                 let a = arg(self, 0);
@@ -773,6 +1141,55 @@ impl<'a> Checker<'a> {
                     t = b;
                 }
                 Ok(Operand { ty: t, val: None, kind: OpKind::TypeExpr(t), addr: false })
+            }
+            Intr::TypeCoreType => {
+                // Upstream `core_type` (M7.5): through names, an enum's base type as written
+                // and a bit_field's backing type, to a type that is none of them.
+                let a = arg(self, 0);
+                let o = self.expr(a, None)?;
+                let OpKind::TypeExpr(mut t) = o.kind else {
+                    return err(at(a.span), Category::TypeMismatch, format!("Expected a type for '{name}'"));
+                };
+                for _ in 0..super::limits::MAX_TYPE_CHAIN_STEPS {
+                    let next = match self.base_kind(t) {
+                        Some(TypeKind::Enum(e)) => e.declared,
+                        Some(TypeKind::BitField(bf)) => bf.backing,
+                        _ => self.out.tt.base(t).unwrap_or(t),
+                    };
+                    if next == t {
+                        break;
+                    }
+                    t = next;
+                }
+                Ok(Operand { ty: t, val: None, kind: OpKind::TypeExpr(t), addr: false })
+            }
+            Intr::TypeElemType => {
+                // Upstream (M7.5, core:math/linalg): the element type of an array-like or
+                // pointer type, the component type of a complex or quaternion type, and any
+                // other type unchanged.
+                let a = arg(self, 0);
+                let o = self.expr(a, None)?;
+                let OpKind::TypeExpr(t) = o.kind else {
+                    return err(at(a.span), Category::TypeMismatch, format!("Expected a type for '{name}'"));
+                };
+                let r = match t.core() {
+                    Core::Complex(32) | Core::Quaternion(64) => TypeId::F16,
+                    Core::Complex(64) | Core::Quaternion(128) => TypeId::F32,
+                    Core::Complex(128) | Core::Quaternion(256) => TypeId::F64,
+                    _ => match self.base_kind(t) {
+                        Some(
+                            TypeKind::Pointer(e)
+                            | TypeKind::Slice(e)
+                            | TypeKind::DynArray(e)
+                            | TypeKind::Array { elem: e, .. }
+                            | TypeKind::EnumArray { elem: e, .. }
+                            | TypeKind::FixedDynArray { elem: e, .. }
+                            | TypeKind::Simd { elem: e, .. },
+                        ) => e,
+                        _ => t,
+                    },
+                };
+                Ok(Operand { ty: r, val: None, kind: OpKind::TypeExpr(r), addr: false })
             }
             Intr::TypeBitSetUnderlyingType => {
                 // Upstream `bit_set_to_int`: the written underlying type, else the unsigned
@@ -931,6 +1348,22 @@ impl<'a> Checker<'a> {
                     if valid { l.size <= 16 && l.size & l.size.wrapping_sub(1) == 0 && l.align >= l.size } else { l.size <= crate::types::layout::MAX_ALIGN };
                 Ok(Operand::value(TypeId::UNTYPED_BOOL, Some(ConstVal::Bool(v))))
             }
+            Intr::TypeEnumIsContiguous => {
+                // Upstream (M7.5): an enum whose values, sorted, each equal the one before or
+                // exceed it by one (duplicates allowed).
+                let a = arg(self, 0);
+                let o = self.expr(a, None)?;
+                let OpKind::TypeExpr(t) = o.kind else {
+                    return err(at(a.span), Category::TypeMismatch, format!("Expected a type for '{name}'"));
+                };
+                let Some(TypeKind::Enum(e)) = self.base_kind(t) else {
+                    return err(at(a.span), Category::TypeMismatch, format!("Expected an enum type for '{name}', got {}", self.tname(t)));
+                };
+                let mut vals: Vec<i128> = e.fields.iter().map(|&(_, v)| v).collect();
+                vals.sort_unstable();
+                let v = vals.windows(2).all(|w| w[1] - w[0] <= 1);
+                Ok(Operand::value(TypeId::UNTYPED_BOOL, Some(ConstVal::Bool(v))))
+            }
             _ => {
                 // Type predicates.
                 let a = arg(self, 0);
@@ -951,8 +1384,8 @@ impl<'a> Checker<'a> {
                         loop {
                             steps += 1;
                             match self.base_kind(u) {
-                                Some(TypeKind::Enum(e)) if steps < 64 => u = e.base,
-                                Some(TypeKind::Array { elem, .. }) if steps < 64 => u = elem,
+                                Some(TypeKind::Enum(e)) if steps < super::limits::MAX_TYPE_CHAIN_STEPS => u = e.base,
+                                Some(TypeKind::Array { elem, .. }) if steps < super::limits::MAX_TYPE_CHAIN_STEPS => u = elem,
                                 _ => break,
                             }
                         }
@@ -1031,6 +1464,9 @@ impl<'a> Checker<'a> {
         if op == Shuffle {
             return self.simd_shuffle(callee, name, args);
         }
+        if op as u32 >= SatAdd as u32 {
+            return self.simd_more(op, callee, name, args);
+        }
         let want = match op {
             Neg | Abs | ReduceMin | ReduceMax | ReduceAnd | ReduceOr | ReduceXor | ExtractLsbs | ExtractMsbs | Indices => 1,
             Replace | Select => 3,
@@ -1070,13 +1506,23 @@ impl<'a> Checker<'a> {
                 _ => return err(at(a0.span), Category::Unsupported, format!("'{name}' does not support 128-bit integer backed simd vector types")),
             }))
         };
-        let numeric = elem.is_integer() || elem.is_float();
+        // `f16` lanes are numeric and floating point to upstream (M7.5: they were refused as
+        // a type mismatch); Vili's lane lowering has no `f16` arithmetic, so an intrinsic that
+        // computes on them is refused as unsupported once its operands are valid.
+        let f16_lanes = elem.core() == Core::F16;
+        let float = elem.is_float() || f16_lanes;
+        let numeric = elem.is_integer() || float;
         let bad = |s: &Self, what: &str| {
             err::<Operand>(at(a0.span), Category::TypeMismatch, format!("'{name}' expected a #simd type with {what} elements, got '{}'", s.tname(t)))
         };
+        if f16_lanes
+            && matches!(op, Add | Sub | Mul | Div | Neg | Abs | Min | Max | LanesEq | LanesNe | LanesLt | LanesLe | LanesGt | LanesGe | ReduceMin | ReduceMax)
+        {
+            return err(at(a0.span), Category::Unsupported, format!("'{name}' of f16 lanes is not supported by Vili yet"));
+        }
         match op {
             Add | Sub | Mul | Div | Min | Max => {
-                if !numeric || (op == Div && !elem.is_float()) {
+                if !numeric || (op == Div && !float) {
                     return bad(self, if op == Div { "floating point" } else { "numeric" });
                 }
                 same(self, 1, t)?;
@@ -1093,21 +1539,37 @@ impl<'a> Checker<'a> {
                 if !elem.is_integer() {
                     return bad(self, "integer");
                 }
+                // Upstream: an untyped constant amount becomes the vector of unsigned lanes of
+                // `x`'s width (M7.5: `simd_shr(v, 16)` on signed lanes, core:image/jpeg); a
+                // typed scalar is refused (upstream's conversion leaves typed operands as
+                // they are).
                 let b = self.ex(args[1]);
-                let ob = self.expr(b, Some(t))?;
+                let ob = self.expr(b, None)?;
                 self.expect_value(b, &ob)?;
-                let bt = if ob.ty.is_untyped() { t } else { ob.ty };
-                match self.simd_parts(bt) {
-                    Some((bn, be)) if bn == n && be.is_unsigned_int() => {}
-                    _ => {
-                        return err(
-                            at(b.span),
-                            Category::TypeMismatch,
-                            format!("'{name}' expects a #simd[{n}] vector of unsigned integers as the shift amounts"),
-                        );
-                    }
-                }
+                let bt = if self.simd_parts(ob.ty).is_some() {
+                    ob.ty
+                } else if ob.ty.is_untyped() {
+                    let u = lane_int(self)?;
+                    self.out.tt.intern(TypeKind::Simd { len: n, elem: u })
+                } else {
+                    return err(
+                        at(b.span),
+                        Category::TypeMismatch,
+                        format!("'{name}' expected a simd vector type or unsigned integer, got {}", self.tname(ob.ty)),
+                    );
+                };
                 self.convert(b, &ob, bt, "intrinsic argument")?;
+                let (bn, be) = self.simd_parts(bt).expect("a #simd type");
+                if bn != n {
+                    return err(at(a0.span), Category::TypeMismatch, format!("'{name}' mismatched simd vector lengths, got '{n}' vs '{bn}'"));
+                }
+                if !be.is_unsigned_int() {
+                    return err(
+                        at(b.span),
+                        Category::TypeMismatch,
+                        format!("'{name}' expected a #simd type with an unsigned integer element as the shifting operand, got '{}'", self.tname(bt)),
+                    );
+                }
                 Ok(Operand::value(t, None))
             }
             Neg | Abs => {
@@ -1127,7 +1589,13 @@ impl<'a> Checker<'a> {
             }
             Extract | Replace => {
                 let ix = self.ex(args[1]);
-                let oi = self.expr(ix, Some(TypeId::int(IntTy::Uint)))?;
+                // Any integer, as an array index (upstream `check_index_value`; M7.5: was
+                // `uint` only).
+                let oi = self.expr(ix, Some(TypeId::int(IntTy::Int)))?;
+                self.expect_value(ix, &oi)?;
+                if !(oi.ty.is_integer() || oi.ty == TypeId::UNTYPED_INT || (oi.ty.is_untyped() && matches!(oi.val, Some(ConstVal::Int(_))))) {
+                    return err(at(ix.span), Category::TypeMismatch, format!("Index '{}' must be an integer", self.text(ix)));
+                }
                 // A non-constant index (M7, core:hash/xxhash) is allowed upstream; the lowering
                 // masks it to the (power-of-two) length.
                 match &oi.val {
@@ -1138,7 +1606,9 @@ impl<'a> Checker<'a> {
                     }
                     None => {}
                 }
-                self.convert(ix, &oi, TypeId::int(IntTy::Uint), "intrinsic argument")?;
+                if oi.ty.is_untyped() {
+                    self.convert(ix, &oi, TypeId::int(IntTy::Int), "intrinsic argument")?;
+                }
                 if op == Extract {
                     return Ok(Operand::value(elem, None));
                 }
@@ -1176,7 +1646,356 @@ impl<'a> Checker<'a> {
                 same(self, 2, ox.ty)?;
                 Ok(Operand::value(ox.ty, None))
             }
-            Indices | Shuffle => unreachable!(),
+            _ => unreachable!(),
+        }
+    }
+
+    /// A `#simd` operand (`hint` for untyped constants): its (count, element).
+    fn simd_operand(&mut self, a: &Expr, hint: Option<TypeId>, name: &str) -> PResult<(Operand, u64, TypeId)> {
+        let o = self.expr(a, hint)?;
+        self.expect_value(a, &o)?;
+        let Some((n, e)) = self.simd_parts(o.ty) else {
+            return err(at(a.span), Category::TypeMismatch, format!("'{name}' expected a simd vector type"));
+        };
+        Ok((o, n, e))
+    }
+
+    /// An operand of the `#simd` type `t` (upstream `convert_to_typed` and
+    /// `are_types_identical`; the error is at the first argument, as upstream reports it).
+    fn simd_same_as(&mut self, a: &Expr, first: &Expr, t: TypeId, name: &str) -> PResult<()> {
+        let o = self.expr(a, Some(t))?;
+        self.expect_value(a, &o)?;
+        if self.convert(a, &o, t, "intrinsic argument").is_err() {
+            let (xs, ys) = (self.tname(t), self.tname(o.ty));
+            return err(at(first.span), Category::TypeMismatch, format!("'{name}' expected 2 arguments of the same type, got '{xs}' vs '{ys}'"));
+        }
+        Ok(())
+    }
+
+    /// A constant integer argument (an untyped one becomes `int`).
+    fn simd_const_int(&mut self, a: &Expr, msg: &str) -> PResult<(i128, Operand)> {
+        let o = self.expr(a, None)?;
+        let v = match (&o.val, o.ty.is_integer() || o.ty == TypeId::UNTYPED_INT) {
+            (Some(ConstVal::Int(v)), true) => v.clone(),
+            _ => return err(at(a.span), Category::InvalidOp, msg.to_string()),
+        };
+        let Some(v) = v.to_i128() else {
+            return err(at(a.span), Category::InvalidOp, format!("{msg} (the value does not fit)"));
+        };
+        if o.ty.is_untyped() {
+            self.set_final(a, TypeId::int(IntTy::Int), o.val.clone());
+        }
+        Ok((v, o))
+    }
+
+    /// M7.5: the `simd_*` intrinsics Vili had not implemented (upstream
+    /// `check_builtin_simd_operation`, rule by rule).
+    fn simd_more(&mut self, op: SimdOp, callee: &Expr, name: &str, args: &'a [ExprId]) -> PResult<Operand> {
+        use SimdOp::*;
+        let want = match op {
+            Interleave => 0,
+            Gather | Scatter | MaskedLoad | MaskedStore | MaskedExpandLoad | MaskedCompressStore | Clamp => 3,
+            SatAdd | SatSub | PairwiseAdd | PairwiseSub | OddEven | RuntimeSwizzle | SumsOfN | LanesRotateLeft | LanesRotateRight | LanesShiftLeft
+            | LanesShiftRight | Deinterleave => 2,
+            _ => 1,
+        };
+        if want == 0 && args.is_empty() {
+            return err(at(callee.span), Category::ArgCount, format!("'{name}' expects at least 1 argument, got 0"));
+        }
+        if want != 0 && args.len() != want {
+            return err(at(callee.span), Category::ArgCount, format!("'{name}' expects {want} arguments, got {}", args.len()));
+        }
+        let a0 = self.ex(args[0]);
+        if matches!(op, Gather | Scatter | MaskedLoad | MaskedStore | MaskedExpandLoad | MaskedCompressStore) {
+            return self.simd_memory(op, name, args);
+        }
+        let (o0, n, elem) = self.simd_operand(a0, None, name)?;
+        let t = o0.ty;
+        // The lowering of these works on `f32`/`f64` lanes; `f16` lanes are not implemented
+        // (but are floating point to the type checks, as upstream).
+        let f16_lanes = matches!(elem.core(), Core::F16);
+        let numeric = elem.is_integer() || elem.is_float() || f16_lanes;
+        let bad = |s: &Self, what: &str| {
+            err::<Operand>(at(a0.span), Category::TypeMismatch, format!("'{name}' expected a #simd type with {what} element, got '{}'", s.tname(t)))
+        };
+        // Lane arithmetic is implemented for integers of 8 to 64 bits in native byte order,
+        // `f32` and `f64` (and booleans where upstream allows them); the data-movement
+        // intrinsics take any lane type.
+        let arith_op = matches!(
+            op,
+            SatAdd
+                | SatSub
+                | PairwiseAdd
+                | PairwiseSub
+                | Clamp
+                | ReduceAddBisect
+                | ReduceMulBisect
+                | ReduceAddOrdered
+                | ReduceMulOrdered
+                | ReduceAddPairs
+                | ReduceMulPairs
+                | ReduceAny
+                | ReduceAll
+                | RuntimeSwizzle
+                | SumsOfN
+                | Ceil
+                | Floor
+                | Trunc
+                | Nearest
+                | ApproxRecip
+                | ApproxRecipSqrt
+        );
+        if arith_op && (matches!(elem.core(), Core::EndianInt(..)) || (elem.is_integer() && self.size_of(elem, a0.span)? > 8)) {
+            return err(at(a0.span), Category::Unsupported, format!("'{name}' of '{}' lanes is not supported by Vili yet", self.tname(elem)));
+        }
+        let r = match op {
+            SatAdd | SatSub => {
+                let a1 = self.ex(args[1]);
+                self.simd_same_as(a1, a0, t, name)?;
+                if !elem.is_integer() {
+                    return bad(self, "an integer");
+                }
+                Ok(Operand::value(t, None))
+            }
+            PairwiseAdd | PairwiseSub | Clamp => {
+                for &a in &args[1..] {
+                    let a = self.ex(a);
+                    self.simd_same_as(a, a0, t, name)?;
+                }
+                if !numeric {
+                    return bad(self, "an integer or floating point");
+                }
+                if matches!(op, PairwiseAdd | PairwiseSub) && !n.is_multiple_of(2) {
+                    return err(
+                        at(a0.span),
+                        Category::TypeMismatch,
+                        format!("'{name}' expected a #simd type with an even lane count, got '{}'", self.tname(t)),
+                    );
+                }
+                Ok(Operand::value(t, None))
+            }
+            ReduceAddBisect | ReduceMulBisect | ReduceAddOrdered | ReduceMulOrdered | ReduceAddPairs | ReduceMulPairs => {
+                if !numeric {
+                    return bad(self, "an integer or floating point");
+                }
+                if f16_lanes {
+                    return err(at(a0.span), Category::Unsupported, format!("'{name}' of f16 lanes is not supported by Vili yet"));
+                }
+                Ok(Operand::value(elem, None))
+            }
+            ReduceAny | ReduceAll => {
+                if !(elem.is_boolean() || elem.is_integer()) {
+                    return bad(self, "a boolean or an integer");
+                }
+                Ok(Operand::value(TypeId::UNTYPED_BOOL, None))
+            }
+            OddEven => {
+                let a1 = self.ex(args[1]);
+                self.simd_same_as(a1, a0, t, name)?;
+                Ok(Operand::value(t, None))
+            }
+            RuntimeSwizzle => {
+                let a1 = self.ex(args[1]);
+                let o1 = self.expr(a1, Some(t))?;
+                self.expect_value(a1, &o1)?;
+                let Some((_, ie)) = self.simd_parts(o1.ty) else {
+                    return err(at(a1.span), Category::TypeMismatch, format!("'{name}' expected second argument (indices) to be a simd vector"));
+                };
+                if !elem.is_integer() {
+                    return err(
+                        at(a0.span),
+                        Category::TypeMismatch,
+                        format!("'{name}' expected first argument to be a simd vector of integers, got '{}'", self.tname(t)),
+                    );
+                }
+                if !ie.is_integer() {
+                    return err(
+                        at(a1.span),
+                        Category::TypeMismatch,
+                        format!("'{name}' expected indices to be a simd vector of integers, got '{}'", self.tname(o1.ty)),
+                    );
+                }
+                if !self.out.tt.identical(t, o1.ty) {
+                    let (xs, ys) = (self.tname(t), self.tname(o1.ty));
+                    return err(at(a1.span), Category::TypeMismatch, format!("'{name}' expected both arguments to have the same type, got '{xs}' vs '{ys}'"));
+                }
+                self.convert(a1, &o1, t, "intrinsic argument")?;
+                Ok(Operand::value(t, None))
+            }
+            SumsOfN => {
+                let a1 = self.ex(args[1]);
+                let (k, _) = self.simd_const_int(a1, &format!("Indices to '{name}' must be constant integers"))?;
+                if k < 0 {
+                    return err(at(a1.span), Category::InvalidOp, format!("Negative '{name}' index"));
+                }
+                let k = k as u64;
+                if !(k.is_power_of_two() && k >= 2) {
+                    return err(at(a1.span), Category::InvalidOp, format!("'{name}' requires a power of two 'n' parameter >= 2, got {k}"));
+                }
+                if k > n {
+                    return err(
+                        at(a1.span),
+                        Category::InvalidOp,
+                        format!("'{name}' requires that the 'n' parameter is <= than the #simd length, got {k} vs {n}"),
+                    );
+                }
+                if !n.is_multiple_of(k) {
+                    return err(
+                        at(a1.span),
+                        Category::InvalidOp,
+                        format!("'{name}' requires the #simd length to be a multiple of the 'n' parameter, got #simd length={n}, n={k}"),
+                    );
+                }
+                if !numeric || f16_lanes {
+                    return err(at(a0.span), Category::Unsupported, format!("'{name}' of '{}' lanes is not supported by Vili yet", self.tname(elem)));
+                }
+                let r = n / k;
+                Ok(Operand::value(if r == 1 { elem } else { self.out.tt.intern(TypeKind::Simd { len: r, elem }) }, None))
+            }
+            Ceil | Floor | Trunc | Nearest | ApproxRecip | ApproxRecipSqrt => {
+                if !(elem.is_float() || f16_lanes) {
+                    return err(at(a0.span), Category::TypeMismatch, format!("'{name}' expected a simd vector floating point type, got '{}'", self.tname(t)));
+                }
+                if f16_lanes {
+                    return err(at(a0.span), Category::Unsupported, format!("'{name}' of f16 lanes is not supported by Vili yet"));
+                }
+                Ok(Operand::value(t, None))
+            }
+            LanesReverse => Ok(Operand::value(t, None)),
+            LanesRotateLeft | LanesRotateRight | LanesShiftLeft | LanesShiftRight => {
+                let a1 = self.ex(args[1]);
+                let o1 = self.expr(a1, None)?;
+                let (k, o1) = match (&o1.val, o1.ty.is_integer() || o1.ty == TypeId::UNTYPED_INT) {
+                    (Some(ConstVal::Int(v)), true) => match v.to_i128() {
+                        Some(k) => (k, o1),
+                        None => return err(at(a1.span), Category::InvalidOp, format!("'{name}' offset is too large")),
+                    },
+                    _ => return err(at(a1.span), Category::InvalidOp, format!("'{name}' expected a constant integer offset")),
+                };
+                self.convert(a1, &o1, TypeId::int(IntTy::Int), name)?;
+                if matches!(op, LanesShiftLeft | LanesShiftRight) && k < 0 {
+                    return err(at(a1.span), Category::InvalidOp, format!("'{name}' expected a non-negative offset, got {}", self.text(a1)));
+                }
+                Ok(Operand::value(t, None))
+            }
+            ToBits | ToBitsSigned => {
+                let sz = self.size_of(elem, a0.span)?;
+                let unsigned = op == ToBits;
+                let lane = TypeId::int(match (sz, unsigned) {
+                    (1, true) => IntTy::U8,
+                    (2, true) => IntTy::U16,
+                    (4, true) => IntTy::U32,
+                    (8, true) => IntTy::U64,
+                    (16, true) => IntTy::U128,
+                    (1, false) => IntTy::I8,
+                    (2, false) => IntTy::I16,
+                    (4, false) => IntTy::I32,
+                    (8, false) => IntTy::I64,
+                    _ => IntTy::I128,
+                });
+                Ok(Operand::value(self.out.tt.intern(TypeKind::Simd { len: n, elem: lane }), None))
+            }
+            Interleave => {
+                for &a in &args[1..] {
+                    let a = self.ex(a);
+                    let o = self.expr(a, Some(t))?;
+                    self.expect_value(a, &o)?;
+                    if self.simd_parts(o.ty).is_none() {
+                        return err(at(a.span), Category::TypeMismatch, format!("'{name}' expected a simd vector type"));
+                    }
+                    if !self.out.tt.identical(t, o.ty) {
+                        let (xs, ys) = (self.tname(t), self.tname(o.ty));
+                        return err(at(a.span), Category::TypeMismatch, format!("'{name}' all argument types must match, expected {xs}, got {ys}"));
+                    }
+                    self.convert(a, &o, t, "intrinsic argument")?;
+                }
+                let count = n * args.len() as u64;
+                if count > 64 {
+                    return err(at(callee.span), Category::InvalidOp, format!("'{name}' exceeds the maximum #simd count 64, got {count}"));
+                }
+                if !count.is_power_of_two() {
+                    return err(at(callee.span), Category::InvalidOp, format!("'{name}' must produce a power of two #simd count, got {count}"));
+                }
+                Ok(Operand::value(self.out.tt.intern(TypeKind::Simd { len: count, elem }), None))
+            }
+            Deinterleave => {
+                let a1 = self.ex(args[1]);
+                let msg = format!("'{name}' expected a constant integer divisible by the count of the #simd vector");
+                let (d, _) = self.simd_const_int(a1, &msg)?;
+                if d < 1 || d > n as i128 || !(n as i128 % d == 0) {
+                    return err(
+                        at(a1.span),
+                        Category::InvalidOp,
+                        format!(
+                            "'{name}' expected a constant integer divisible by the count of the #simd vector , got {d}, which must have been divisible by {n}"
+                        ),
+                    );
+                }
+                let part = self.out.tt.intern(TypeKind::Simd { len: n / d as u64, elem });
+                if d == 1 {
+                    return Ok(Operand::value(part, None));
+                }
+                Ok(Operand { ty: TypeId::INVALID, val: None, kind: OpKind::Tuple(vec![part; d as usize].into()), addr: false })
+            }
+            _ => unreachable!(),
+        };
+        // After the operand checks, so a lane type upstream refuses keeps upstream's error.
+        if r.is_ok() && arith_op && f16_lanes && !matches!(op, ReduceAny | ReduceAll | RuntimeSwizzle) {
+            return err(at(a0.span), Category::Unsupported, format!("'{name}' of f16 lanes is not supported by Vili yet"));
+        }
+        r
+    }
+
+    /// `simd_gather/scatter/masked_load/masked_store/masked_expand_load/
+    /// masked_compress_store(ptr, values, mask)` (M7.5).
+    fn simd_memory(&mut self, op: SimdOp, name: &str, args: &'a [ExprId]) -> PResult<Operand> {
+        use SimdOp::*;
+        let (pa, va, ma) = (self.ex(args[0]), self.ex(args[1]), self.ex(args[2]));
+        let po = self.expr(pa, None)?;
+        self.expect_value(pa, &po)?;
+        let (vo, vn, _) = self.simd_operand(va, None, name)?;
+        let (mo, mn, me) = self.simd_operand(ma, None, name)?;
+        let vector_of_ptrs = matches!(op, Gather | Scatter);
+        if vector_of_ptrs {
+            let Some((pn, pe)) = self.simd_parts(po.ty) else {
+                return err(at(pa.span), Category::TypeMismatch, format!("'{name}' expected a simd vector type"));
+            };
+            if pe.core() != Core::Rawptr {
+                return err(at(pa.span), Category::TypeMismatch, format!("Expected a simd vector of 'rawptr' for the addresses, got {}", self.tname(po.ty)));
+            }
+            if !(me.is_integer() || me.is_boolean()) {
+                return err(
+                    at(ma.span),
+                    Category::TypeMismatch,
+                    format!("Expected a simd vector of integers or booleans for the mask, got {}", self.tname(mo.ty)),
+                );
+            }
+            if pn != vn || vn != mn {
+                return err(at(ma.span), Category::TypeMismatch, format!("All simd vectors must be of the same length, got {pn} vs {vn} vs {mn}"));
+            }
+        } else {
+            if !matches!(po.ty.core(), Core::Pointer | Core::Rawptr) {
+                return err(at(pa.span), Category::TypeMismatch, format!("Expected a pointer type for the address, got {}", self.tname(po.ty)));
+            }
+            if !(me.is_integer() || me.is_boolean()) {
+                return err(
+                    at(ma.span),
+                    Category::TypeMismatch,
+                    format!("Expected a simd vector of integers or booleans for the mask, got {}", self.tname(mo.ty)),
+                );
+            }
+            if vn != mn {
+                return err(at(ma.span), Category::TypeMismatch, format!("All simd vectors must be of the same length, got {vn} vs {mn}"));
+            }
+        }
+        // The mask's bit 0 decides; Vili reads it from the lane's first byte.
+        if matches!(me.core(), Core::EndianInt(..)) {
+            return err(at(ma.span), Category::Unsupported, format!("'{name}' with a mask of '{}' lanes is not supported by Vili yet", self.tname(me)));
+        }
+        if matches!(op, Gather | MaskedLoad | MaskedExpandLoad) {
+            Ok(Operand::value(vo.ty, None))
+        } else {
+            Ok(Operand { ty: TypeId::INVALID, val: None, kind: OpKind::NoValue, addr: false })
         }
     }
 
@@ -1401,8 +2220,21 @@ impl<'a> Checker<'a> {
 
 // ------------------------------------------------------------ atomics (M7)
 
-/// Upstream `OdinAtomicMemoryOrder_strings`.
-const ORDER_NAMES: [&str; 6] = ["Relaxed", "Consume", "Acquire", "Release", "Acq_Rel", "Seq_Cst"];
+/// `intrinsics.Atomic_Memory_Order`: upstream `OdinAtomicMemoryOrder_strings` with each
+/// value's ordering in OIR. The one table of the orders (M7.5, MR-09).
+const ATOMIC_ORDERS: [(&str, oir::AtomicOrder); 6] = [
+    ("Relaxed", oir::AtomicOrder::Relaxed),
+    ("Consume", oir::AtomicOrder::Consume),
+    ("Acquire", oir::AtomicOrder::Acquire),
+    ("Release", oir::AtomicOrder::Release),
+    ("Acq_Rel", oir::AtomicOrder::AcqRel),
+    ("Seq_Cst", oir::AtomicOrder::SeqCst),
+];
+
+/// The name of an ordering as Odin spells it (`Seq_Cst`).
+fn order_name(o: oir::AtomicOrder) -> &'static str {
+    ATOMIC_ORDERS.iter().find(|(_, x)| *x == o).expect("every ordering is in the table").0
+}
 
 impl<'a> Checker<'a> {
     /// Where upstream reports an ordering argument: an implicit selector at its name.
@@ -1417,7 +2249,7 @@ impl<'a> Checker<'a> {
     /// darwin arm64 a struct of one blank `rawptr` field, C's `char *` `va_list` (core:c/libc
     /// `va_list`). One per program.
     pub(super) fn c_va_list(&mut self) -> TypeId {
-        if let Some(&t) = self.intrinsic_enums.get("c_va_list") {
+        if let Some(&t) = self.intrinsic_types.get("c_va_list") {
             return t;
         }
         let named = self.out.tt.declare_named("c_va_list", Core::Struct, false);
@@ -1425,7 +2257,7 @@ impl<'a> Checker<'a> {
         let field = crate::types::Field { name: blank, ty: TypeId::RAWPTR, using: false, subtype: false, tag: None };
         let st = self.out.tt.intern(TypeKind::Struct(crate::types::StructType { fields: vec![field].into(), ..Default::default() }));
         self.out.tt.set_base(named, st);
-        self.intrinsic_enums.insert("c_va_list", named);
+        self.intrinsic_types.insert("c_va_list", named);
         named
     }
 
@@ -1493,22 +2325,23 @@ impl<'a> Checker<'a> {
 
     /// The enum type `base:intrinsics` declares under `name` (one per program).
     pub(super) fn intrinsic_enum(&mut self, name: &'static str) -> TypeId {
-        if let Some(&t) = self.intrinsic_enums.get(name) {
+        if let Some(&t) = self.intrinsic_types.get(name) {
             return t;
         }
+        let orders: Vec<(&str, i128)> = ATOMIC_ORDERS.iter().enumerate().map(|(i, &(n, _))| (n, i as i128)).collect();
         let values: &[(&str, i128)] = match name {
-            "Atomic_Memory_Order" => &[("Relaxed", 0), ("Consume", 1), ("Acquire", 2), ("Release", 3), ("Acq_Rel", 4), ("Seq_Cst", 5)],
+            "Atomic_Memory_Order" => &orders,
             "Futex_Operation" => &[("Wait", 0), ("Wake", 1)],
             _ => unreachable!("intrinsic enum {name}"),
         };
         let t = self.global_enum(name, values, TypeId::int(IntTy::Int));
-        self.intrinsic_enums.insert(name, t);
+        self.intrinsic_types.insert(name, t);
         t
     }
 
     /// A constant `Atomic_Memory_Order` argument (upstream
-    /// `check_atomic_memory_order_argument`): its value, 0..=5.
-    fn atomic_order_arg(&mut self, a: &'a Expr, name: &str, what: Option<&str>) -> PResult<i64> {
+    /// `check_atomic_memory_order_argument`): its ordering.
+    fn atomic_order_arg(&mut self, a: &'a Expr, name: &str, what: Option<&str>) -> PResult<oir::AtomicOrder> {
         let amo = self.intrinsic_enum("Atomic_Memory_Order");
         let o = self.expr(a, Some(amo))?;
         let v = match &o.val {
@@ -1523,10 +2356,10 @@ impl<'a> Checker<'a> {
                 format!("Expected a constant Atomic_Memory_Order value for {what}'{name}', got {}", self.tname(o.ty)),
             );
         };
-        if !(0..6).contains(&v) {
-            return err(at(self.order_span(a)), Category::InvalidOp, format!("Illegal Atomic_Memory_Order value, got {v}"));
+        match usize::try_from(v).ok().and_then(|i| ATOMIC_ORDERS.get(i)) {
+            Some(&(_, o)) => Ok(o),
+            None => err(at(self.order_span(a)), Category::InvalidOp, format!("Illegal Atomic_Memory_Order value, got {v}")),
         }
-        Ok(v as i64)
     }
 
     /// Upstream `is_type_valid_atomic_type`.
@@ -1704,8 +2537,8 @@ impl<'a> Checker<'a> {
         if let Intr::AtomicThreadFence | Intr::AtomicSignalFence = i {
             let a = arg(self, 0);
             let v = self.atomic_order_arg(a, name, None)?;
-            if !(2..=5).contains(&v) {
-                return err(at(self.order_span(a)), Category::InvalidOp, format!("Illegal memory ordering for '{name}', got .{}", ORDER_NAMES[v as usize]));
+            if matches!(v, oir::AtomicOrder::Relaxed | oir::AtomicOrder::Consume) {
+                return err(at(self.order_span(a)), Category::InvalidOp, format!("Illegal memory ordering for '{name}', got .{}", order_name(v)));
             }
             return Ok(none);
         }
@@ -1723,23 +2556,16 @@ impl<'a> Checker<'a> {
             self.expect_value_for(a, &o, elem)?;
             self.convert(a, &o, elem, name)?;
         }
-        let illegal = |v: i64, a: &Expr| -> PResult<Operand> {
-            err(
-                at(match a.kind {
-                    ExprKind::ImplicitSel(n) => n.span,
-                    _ => a.span,
-                }),
-                Category::InvalidOp,
-                format!("Illegal memory order .{} for '{name}'", ORDER_NAMES[v as usize]),
-            )
+        let illegal = |s: &Self, v: oir::AtomicOrder, a: &Expr| -> PResult<Operand> {
+            err(at(s.order_span(a)), Category::InvalidOp, format!("Illegal memory order .{} for '{name}'", order_name(v)))
         };
         match i {
             Intr::AtomicLoad(explicit) => {
                 if explicit {
                     let a = arg(self, 1);
                     let v = self.atomic_order_arg(a, name, None)?;
-                    if v == 3 || v == 4 {
-                        return illegal(v, a);
+                    if matches!(v, oir::AtomicOrder::Release | oir::AtomicOrder::AcqRel) {
+                        return illegal(self, v, a);
                     }
                 }
                 Ok(Operand::value(elem, None))
@@ -1748,8 +2574,8 @@ impl<'a> Checker<'a> {
                 if explicit {
                     let a = arg(self, 2);
                     let v = self.atomic_order_arg(a, name, None)?;
-                    if matches!(v, 1 | 2 | 4) {
-                        return illegal(v, a);
+                    if matches!(v, oir::AtomicOrder::Consume | oir::AtomicOrder::Acquire | oir::AtomicOrder::AcqRel) {
+                        return illegal(self, v, a);
                     }
                 }
                 Ok(none)
@@ -1775,7 +2601,8 @@ impl<'a> Checker<'a> {
                 Ok(Operand::value(elem, None))
             }
             Intr::AtomicCas { explicit, .. } => {
-                let mut orders = (5, 5);
+                use oir::AtomicOrder::{AcqRel, Acquire, Consume, Relaxed, Release, SeqCst};
+                let mut orders = (SeqCst, SeqCst);
                 if explicit {
                     orders.0 = self.atomic_order_arg(arg(self, 3), name, Some("success ordering"))?;
                     orders.1 = self.atomic_order_arg(arg(self, 4), name, Some("failure ordering"))?;
@@ -1785,17 +2612,16 @@ impl<'a> Checker<'a> {
                 }
                 let (s, f) = orders;
                 let ok = match s {
-                    0 | 3 => f == 0,
-                    1 => matches!(f, 0 | 1),
-                    2 | 4 => matches!(f, 0..=2),
-                    5 => matches!(f, 0 | 1 | 2 | 5),
-                    _ => false,
+                    Relaxed | Release => f == Relaxed,
+                    Consume => matches!(f, Relaxed | Consume),
+                    Acquire | AcqRel => matches!(f, Relaxed | Consume | Acquire),
+                    SeqCst => matches!(f, Relaxed | Consume | Acquire | SeqCst),
                 };
                 if !ok {
                     return err(
                         at(self.order_span(arg(self, 3))),
                         Category::InvalidOp,
-                        format!("Illegal memory order pairing for '{name}', success = .{}, failure = .{}", ORDER_NAMES[s as usize], ORDER_NAMES[f as usize]),
+                        format!("Illegal memory order pairing for '{name}', success = .{}, failure = .{}", order_name(s), order_name(f)),
                     );
                 }
                 // `#optional_ok`: one value where one is wanted, else the value and whether

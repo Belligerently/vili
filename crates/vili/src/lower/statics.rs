@@ -34,6 +34,30 @@ impl StaticInit<'_> {
                     return;
                 }
             }
+            // A constant stored in an `any` (M7.5; was an internal error): the value, at its
+            // default type, in a static of its own, and the `any` refers to it with that
+            // type's id (upstream emits the same constant global).
+            if t.core() == Core::Any {
+                let vt = self.ck.ty(e.id);
+                let vt = if vt.is_untyped() { vt.default_type() } else { vt };
+                let l = self.tt.layout(vt).expect("checked layout");
+                let n = self.m.statics.len();
+                let mut data = oir::Static {
+                    name: format!("__vili$any_constant{n}"),
+                    size: l.size as u32,
+                    align: l.align as u32,
+                    init: vec![0; l.size as usize],
+                    relocs: Vec::new(),
+                    thread_local: false,
+                };
+                self.scalar(&v, vt, 0, &mut data);
+                let id = StaticId(self.m.statics.len() as u32);
+                self.m.statics.push(data);
+                st.relocs.push((off, AddrOf::Static(id, 0)));
+                let tid = self.tt.typeid_of(vt);
+                st.init[off as usize + 8..off as usize + 16].copy_from_slice(&tid.to_le_bytes());
+                return;
+            }
             return self.scalar(&v, t, off, st);
         }
         match e.kind {
@@ -57,9 +81,18 @@ impl StaticInit<'_> {
                     ref k => unreachable!("static initializer symbol {k:?}"),
                 }
             }
+            ExprKind::Proc(_) => {
+                let pid = *self.ck.proc_lits.get(&self.ck.key(e.id.0)).expect("checked procedure literal");
+                let target = match self.callees[pid] {
+                    Callee::Func(f) => AddrOf::Func(f),
+                    Callee::Extern(x) => AddrOf::Extern(x),
+                };
+                st.relocs.push((off, target));
+            }
             ExprKind::Compound { elems, .. } => {
                 let elems = self.f.list(elems);
                 match self.tt.kind(self.tt.base(t).unwrap_or(t)).clone() {
+                    TypeKind::Struct(s) if s.soa.is_some() => self.fill_soa(elems, t, off, st),
                     TypeKind::Struct(s) => {
                         let offs = self.tt.field_offsets(t).expect("checked layout");
                         for &el in elems {
@@ -90,6 +123,49 @@ impl StaticInit<'_> {
                 }
             }
             ref k => unreachable!("static initializer {k:?}"),
+        }
+    }
+
+    /// An `#soa[N]T{..}` literal (M7.5): each element filled as a `T` into a scratch
+    /// buffer, then each of its fields copied to its column, with its relocations.
+    fn fill_soa(&mut self, elems: &[ExprId], t: TypeId, off: u32, st: &mut oir::Static) {
+        let Some(TypeKind::Struct(s)) = self.tt.base(t).map(|b| self.tt.kind(b).clone()) else { unreachable!() };
+        let soa = s.soa.expect("an #soa type");
+        let cols = soa.columns(s.fields.len());
+        let col_offs = self.tt.field_offsets(t).expect("checked layout");
+        let elem_size = self.tt.layout(soa.elem).expect("checked layout").size as u32;
+        // Each column's (offset in an element, element size).
+        let parts: Vec<(u32, u32)> = match self.tt.kind(self.tt.base(soa.elem).unwrap_or(soa.elem)).clone() {
+            TypeKind::Array { elem, .. } => {
+                let es = self.tt.layout(elem).expect("checked layout").size as u32;
+                (0..cols as u32).map(|k| (k * es, es)).collect()
+            }
+            TypeKind::Struct(es) => {
+                let offs = self.tt.field_offsets(soa.elem).expect("checked layout");
+                (0..cols).map(|k| (offs[k] as u32, self.tt.layout(es.fields[k].ty).expect("checked layout").size as u32)).collect()
+            }
+            k => unreachable!("#soa element {k:?}"),
+        };
+        for (k, &el) in elems.iter().enumerate() {
+            let (idx, ve) = match self.f.expr(el).kind {
+                ExprKind::FieldValue { value, .. } => ((*self.ck.field_elems.get(&self.ck.key(el.0)).expect("checked index")), self.f.expr(value)),
+                _ => (k as u32, self.f.expr(el)),
+            };
+            let mut tmp =
+                oir::Static { name: String::new(), size: elem_size, align: 1, init: vec![0; elem_size as usize], relocs: Vec::new(), thread_local: false };
+            self.fill(ve, soa.elem, 0, &mut tmp);
+            let n = self.ck.field_ranges.get(&self.ck.key(el.0)).copied().unwrap_or(1);
+            for j in 0..n {
+                for (c, &(foff, size)) in parts.iter().enumerate() {
+                    let dst = off + col_offs[c] as u32 + (idx + j) * size;
+                    st.init[dst as usize..(dst + size) as usize].copy_from_slice(&tmp.init[foff as usize..(foff + size) as usize]);
+                    for &(r, target) in &tmp.relocs {
+                        if (foff..foff + size).contains(&r) {
+                            st.relocs.push((dst + (r - foff), target));
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -175,6 +251,8 @@ impl StaticInit<'_> {
                     st.init[at + 8..at + 16].copy_from_slice(&(s.len() as u64).to_le_bytes());
                 }
             }
+            // A bit_set of more than 128 bits (M7.5): its bytes.
+            ConstVal::Int(i) if size > 16 => st.init[at..at + size].copy_from_slice(&i.le_bytes(size)),
             _ => {
                 let bytes: [u8; 16] = match (v, t.core()) {
                     (ConstVal::Float(f), Core::F32) => {

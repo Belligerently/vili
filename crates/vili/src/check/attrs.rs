@@ -28,6 +28,7 @@ pub(super) struct Attrs {
     pub static_: bool,
     pub disabled: bool,
     pub default_cc: Option<String>,
+    pub enable_target_feature: Option<String>,
     pub rodata: bool,
     /// `@(deferred_in=P)`, `deferred_out`, `deferred_in_out`, `deferred_none` (M5): the
     /// procedure expression, resolved once the procedure is declared.
@@ -42,7 +43,6 @@ const IGNORED: &[&str] = &[
     "no_instrumentation",
     "instrumentation_enter",
     "instrumentation_exit",
-    "enable_target_feature",
     "target_feature",
     "deprecated",
     "warning",
@@ -87,7 +87,9 @@ impl<'a> Checker<'a> {
 
     /// Are all of `list` attributes without an effect in Vili (hints such as `cold`)?
     pub(super) fn attrs_ignorable(&self, list: &[Attribute]) -> bool {
-        list.iter().all(|a| IGNORED.contains(&self.nm(&a.name)))
+        // `enable_target_feature` has no effect on code generation in Vili; on a local
+        // procedure it is recorded (`pending_features`) for the inlining check (M7.5).
+        list.iter().all(|a| IGNORED.contains(&self.nm(&a.name)) || self.nm(&a.name) == "enable_target_feature")
     }
 
     /// Read a declaration's attributes. Unknown attributes are refused as unsupported.
@@ -97,6 +99,8 @@ impl<'a> Checker<'a> {
             let name = self.nm(&a.name).to_string();
             match name.as_str() {
                 "link_name" => r.link_name = Some(self.attr_string(a)?),
+                // M7.5: checked at `#force_inline` calls (upstream `check_call_expr`).
+                "enable_target_feature" => r.enable_target_feature = Some(self.attr_string(a)?),
                 "link_prefix" => r.link_prefix = Some(self.attr_string(a)?),
                 "link_suffix" => r.link_suffix = Some(self.attr_string(a)?),
                 "linkage" => r.linkage = Some(self.attr_string(a)?),
@@ -150,8 +154,9 @@ impl<'a> Checker<'a> {
     /// Whether a declaration is private to its file: `@(private="file")`, or any declaration
     /// of a file tagged `#+private file` (M7: two such files may each declare the same name,
     /// as upstream; Vili refused the second as a redeclaration). Read in pass 1.
-    /// In such a file, `@(private="package")` makes a declaration package-wide again
-    /// (core:nbio's `_Event_Loop`, ols's `add_populate_switch_cases_action`).
+    /// In such a file, `@(private="package")` or a bare `@(private)` (which means the
+    /// package) makes a declaration package-wide again (core:nbio's `_Event_Loop`, ols's
+    /// `add_populate_switch_cases_action`; the bare form: M7.5 final audit).
     pub(super) fn is_file_private(&self, list: &[Attribute]) -> bool {
         let private_is = |want: &[u8]| {
             list.iter()
@@ -161,7 +166,16 @@ impl<'a> Checker<'a> {
             return true;
         }
         let tagged = self.file.file_tags.get(self.cur_file).is_some_and(|tags| tags.iter().any(|tg| tg.name == "private" && tg.value == "file"));
-        tagged && !private_is(b"package")
+        let bare_private = list.iter().any(|a| self.nm(&a.name) == "private" && a.value.is_none());
+        tagged && !private_is(b"package") && !bare_private
+    }
+
+    /// Whether a package-level declaration with these attributes is hidden from other
+    /// packages (upstream `EntityFlag_NotExported` and `AstFile_IsPrivatePkg`/`IsPrivateFile`):
+    /// `@(private)` with any value, or any declaration of a file tagged `#+private` (M7.5).
+    pub(super) fn is_not_exported(&self, list: &[Attribute]) -> bool {
+        list.iter().any(|a| self.nm(&a.name) == "private")
+            || self.file.file_tags.get(self.cur_file).is_some_and(|tags| tags.iter().any(|tg| tg.name == "private"))
     }
 
     /// The `builtin` attribute alone, read without evaluating the others (pass 1).

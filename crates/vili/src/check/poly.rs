@@ -20,6 +20,41 @@ use crate::types::TypeKind;
 pub enum Binding {
     Type(TypeId),
     Const(TypeId, ConstVal),
+    /// A constant aggregate (M7.5, upstream issue 7566: `$dims: [Dim]int`): the compound
+    /// literal and the instance it is evaluated in. Instances are told apart by its value.
+    Agg(TypeId, AggConst),
+}
+
+/// A constant compound literal bound to a polymorphic parameter: equal (and printed, which
+/// makes the instance key) by its flattened value, not by the expression that spells it.
+#[derive(Clone)]
+pub struct AggConst {
+    pub expr: ExprId,
+    pub inst: u32,
+    pub key: Rc<str>,
+}
+
+impl std::fmt::Debug for AggConst {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.key)
+    }
+}
+
+impl PartialEq for AggConst {
+    fn eq(&self, o: &Self) -> bool {
+        self.key == o.key
+    }
+}
+
+impl Binding {
+    /// The symbol a binding declares in its instance.
+    pub(super) fn sym_kind(&self) -> SymKind {
+        match self {
+            Binding::Type(t) => SymKind::TypeName(*t),
+            Binding::Const(t, v) => SymKind::Const { ty: *t, val: v.clone() },
+            Binding::Agg(t, a) => SymKind::ConstExpr { ty: *t, expr: a.expr, inst: a.inst },
+        }
+    }
 }
 
 /// The polymorphic names of an instance, in order of introduction.
@@ -46,7 +81,14 @@ impl<'a> Checker<'a> {
     pub(super) fn poly_names(&self, e: &Expr, out: &mut Vec<Sym>) {
         let mut f = |x: ExprId| self.poly_names(self.ex(x), out);
         match e.kind {
-            ExprKind::PolyType { name, .. } => out.push(name.sym),
+            // `$T/[]$E` declares `E` too (M7.5: core:slice `sort_by_constant`'s
+            // `$less: proc(i, j: E)` was "Undeclared name: E").
+            ExprKind::PolyType { name, spec } => {
+                if let Some(s) = spec {
+                    f(s);
+                }
+                out.push(name.sym);
+            }
             ExprKind::Paren(x) | ExprKind::PointerType(x) | ExprKind::MultiPointerType(x) | ExprKind::SliceType(x) | ExprKind::DynArrayType(x) => f(x),
             ExprKind::ArrayType { len, elem } => {
                 if let Some(l) = len {
@@ -102,7 +144,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Does the type expression `e` introduce a polymorphic name?
-    fn has_poly(&self, e: &Expr) -> bool {
+    pub(super) fn has_poly(&self, e: &Expr) -> bool {
         let f = |x: ExprId| self.has_poly(self.ex(x));
         match e.kind {
             ExprKind::PolyType { .. } => true,
@@ -175,7 +217,7 @@ impl<'a> Checker<'a> {
         // literal, M5: `hodgepodge_sort(.., .Ordered)` for `$KIND: Sort_Kind`) take the
         // parameter's type when it names no polymorphic type, resolved in the template's
         // scope.
-        let needs_hint = |s: &Self, a: ExprId| matches!(strip_parens(s.file, s.ex(a)).kind, ExprKind::ImplicitSel(_) | ExprKind::Compound { ty: None, .. });
+        let needs_hint = |s: &Self, a: ExprId| s.deferrable_untyped(s.ex(a));
         let mut hints: Vec<Option<TypeId>> = vec![None; by_param.len()];
         let mut unsupported: Option<Diag> = None;
         if by_param.iter().any(|a| a.is_some_and(|a| needs_hint(self, a))) {
@@ -406,33 +448,41 @@ impl<'a> Checker<'a> {
     /// (upstream `check_distance_between_types`: `MAXIMUM_TYPE_DISTANCE`; M5.5:
     /// `core:terminal/ansi`'s `color` group never matched).
     pub(super) fn scaled_score(&self, a: &ArgInfo, pt: TypeId, variadic: bool) -> Option<u32> {
-        // An implicit selector in a group call (M5.5): it fits an enum with that member.
+        // An argument without a type of its own in a group call (`deferrable_untyped`).
         if a.ty == TypeId::INVALID {
-            // An untyped compound literal (M7): it fits a type a compound literal can have.
-            if let ExprKind::Compound { ty: None, .. } = strip_parens(self.file, self.ex(a.expr)).kind {
-                let ok = matches!(
-                    pt.core(),
-                    Core::Struct
-                        | Core::Array
-                        | Core::Slice
-                        | Core::DynArray
-                        | Core::Map
-                        | Core::BitSet
-                        | Core::EnumArray
-                        | Core::BitField
-                        | Core::Simd
-                        | Core::FixedDynArray
-                );
-                return ok.then_some(if variadic { 11 } else { 12 });
-            }
-            let ExprKind::ImplicitSel(name) = strip_parens(self.file, self.ex(a.expr)).kind else { return None };
-            let Some(TypeKind::Enum(en)) = self.base_kind(pt) else { return None };
-            let member = self.out.tt.names.lookup(self.nm(&name)).is_some_and(|s| en.fields.iter().any(|f| f.0 == s));
-            return member.then_some(if variadic { 11 } else { 12 });
+            return self.deferred_fits(self.ex(a.expr), pt).then_some(if variadic { 11 } else { 12 });
         }
         match self.arg_score(a, pt) {
             Some(s) => Some(if variadic { s * 4 - 1 } else { s * 4 }),
             None => (pt.core() == Core::Any && !a.is_type).then_some(0),
+        }
+    }
+
+    /// Whether an argument without a type of its own (`deferrable_untyped`) fits a parameter
+    /// of type `pt`: an implicit selector an enum with that member (M5.5), an untyped compound
+    /// literal a type a compound literal can have (M7), and a ternary of those when both of
+    /// its branches fit (M7.5, upstream `arg_is_deferrable_untyped_expr`).
+    fn deferred_fits(&self, e: &Expr, pt: TypeId) -> bool {
+        match strip_parens(self.file, e).kind {
+            ExprKind::Compound { ty: None, .. } => matches!(
+                pt.core(),
+                Core::Struct
+                    | Core::Array
+                    | Core::Slice
+                    | Core::DynArray
+                    | Core::Map
+                    | Core::BitSet
+                    | Core::EnumArray
+                    | Core::BitField
+                    | Core::Simd
+                    | Core::FixedDynArray
+            ),
+            ExprKind::ImplicitSel(name) => match self.base_kind(pt) {
+                Some(TypeKind::Enum(en)) => self.out.tt.names.lookup(self.nm(&name)).is_some_and(|s| en.fields.iter().any(|f| f.0 == s)),
+                _ => false,
+            },
+            ExprKind::Ternary { then_, else_, .. } => self.deferred_fits(self.ex(then_), pt) && self.deferred_fits(self.ex(else_), pt),
+            _ => false,
         }
     }
 
@@ -494,9 +544,20 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if p.has(pflag::POLY_CONST) {
-                // `$N: T`.
+                // `$N: T`. Its type may name a type an earlier parameter bound (M7.5,
+                // tests/issues/test_issue_poly_proc_dollar_param: `box: Box($T), $f:
+                // proc(^T) -> i32` was "Undeclared name: T").
                 let pt = match p.ty {
-                    Some(t) => self.resolve_type(self.ex(t))?,
+                    Some(t) => {
+                        for (n, binding) in &b {
+                            if !self.scopes.last().is_some_and(|sc| sc.contains_key(n)) {
+                                let kind = binding.sym_kind();
+                                let s = self.add_sym(Some(*n), Span::new(0, 0), kind);
+                                self.scopes.last_mut().expect("the inference scope").insert(*n, s);
+                            }
+                        }
+                        self.resolve_type(self.ex(t))?
+                    }
                     None => TypeId::INVALID,
                 };
                 let binding = if pt == TypeId::TYPEID || info.is_type {
@@ -505,6 +566,23 @@ impl<'a> Checker<'a> {
                     }
                     Binding::Type(info.ty)
                 } else {
+                    let t = if pt == TypeId::INVALID { info.ty.default_type() } else { pt };
+                    if info.val.is_none()
+                        && let Some((expr, inst)) = self.const_lit_of(self.ex(info.expr))
+                    {
+                        let Some(key) = self.const_agg_key(expr, inst) else {
+                            return err(
+                                at(info.span),
+                                Category::Unsupported,
+                                format!(
+                                    "a constant aggregate holding values Vili does not fold (procedures, pointers, nested slices) as the polymorphic parameter '{}' is not supported by Vili yet",
+                                    self.nm(&p.name)
+                                ),
+                            );
+                        };
+                        self.bind(&mut b, p.name.sym, Binding::Agg(t, AggConst { expr, inst, key: Rc::from(format!("{}={key}", self.out.tt.canonical(t))) }));
+                        continue;
+                    }
                     let Some(v) = info.val.clone() else {
                         // A procedure as a constant polymorphic argument: Vili's constants hold
                         // no procedure values yet (M5.5).
@@ -517,7 +595,6 @@ impl<'a> Checker<'a> {
                         }
                         return self.mismatch(strict, info.span, format!("Expected a constant value for the polymorphic parameter '{}'", self.nm(&p.name)));
                     };
-                    let t = if pt == TypeId::INVALID { info.ty.default_type() } else { pt };
                     Binding::Const(t, v)
                 };
                 self.bind(&mut b, p.name.sym, binding);
@@ -547,7 +624,7 @@ impl<'a> Checker<'a> {
             // binds `T = [^]u8`, and `^u8` converts to it).
             if let ExprKind::PolyType { name, spec: None } = strip_parens(self.file, pat).kind
                 && let Some((_, Binding::Type(bt))) = b.iter().find(|(n, _)| *n == name.sym)
-                && self.implicitly(info_ty, *bt)
+                && (self.implicitly(info_ty, *bt) || self.broadcasts_to(info_ty, *bt))
             {
                 continue;
             }
@@ -575,10 +652,7 @@ impl<'a> Checker<'a> {
 
     /// Record a binding (visible to later parameter types).
     fn bind(&mut self, b: &mut Bindings, name: Sym, binding: Binding) {
-        let kind = match &binding {
-            Binding::Type(t) => SymKind::TypeName(*t),
-            Binding::Const(t, v) => SymKind::Const { ty: *t, val: v.clone() },
-        };
+        let kind = binding.sym_kind();
         let s = self.add_sym(Some(name), Span::new(0, 0), kind);
         self.scopes.last_mut().unwrap().insert(name, s);
         b.push((name, binding));
@@ -696,7 +770,7 @@ impl<'a> Checker<'a> {
                 let mut inst = t;
                 let mut steps = 0;
                 while self.record_instance_info(inst).is_none()
-                    && steps < 16
+                    && steps < super::limits::MAX_DISTINCT_STEPS
                     && let Some(&d) = self.out.distinct_of.get(&inst)
                 {
                     inst = d;
@@ -726,6 +800,7 @@ impl<'a> Checker<'a> {
                                 return Ok(false);
                             }
                         }
+                        Binding::Agg(..) => return Ok(false),
                         Binding::Const(ct, v) => match ae.kind {
                             ExprKind::PolyType { name, .. } => match b.iter().find(|(x, _)| *x == name.sym) {
                                 Some((_, Binding::Const(_, pv))) => {
@@ -779,7 +854,8 @@ impl<'a> Checker<'a> {
                 use crate::types::SoaKind;
                 match (self.ex(ty).kind, s.kind) {
                     (ExprKind::SliceType(x), SoaKind::Slice) | (ExprKind::DynArrayType(x), SoaKind::Dynamic) => self.poly_match(self.ex(x), s.elem, b),
-                    (ExprKind::ArrayType { len: Some(len), elem }, SoaKind::Fixed) => {
+                    (ExprKind::ArrayType { len: Some(len), elem }, SoaKind::Fixed)
+                    | (ExprKind::FixedDynArrayType { cap: len, elem }, SoaKind::FixedDynamic) => {
                         let le = self.ex(len);
                         let n = s.count;
                         let len_ok = self.poly_count(le, n, b)?;
@@ -870,10 +946,7 @@ impl<'a> Checker<'a> {
         self.scopes.push(own);
         let mut sc = Scope::default();
         for (n, binding) in &b {
-            let kind = match binding {
-                Binding::Type(t) => SymKind::TypeName(*t),
-                Binding::Const(t, v) => SymKind::Const { ty: *t, val: v.clone() },
-            };
+            let kind = binding.sym_kind();
             let s = self.add_sym(Some(*n), Span::new(0, 0), kind);
             sc.insert(*n, s);
         }
@@ -909,6 +982,21 @@ impl<'a> Checker<'a> {
         r
     }
 
+    /// Debug builds: an instance key (the bindings' `Debug` text) must name one set of
+    /// bindings, so a cached instance is never reused for different bindings (M7.5,
+    /// INVARIANTS §9 item 7).
+    pub(super) fn check_instance_key(&mut self, record: bool, key: &(usize, String), b: &Bindings) {
+        if cfg!(debug_assertions) {
+            let k = (record, key.0, key.1.clone());
+            match self.instance_bindings.get(&k) {
+                Some(old) => assert!(old == b, "two sets of polymorphic bindings with the instance key {}", key.1),
+                None => {
+                    self.instance_bindings.insert(k, b.clone());
+                }
+            }
+        }
+    }
+
     /// The instance of template `pid` for bindings `b`, created by a call at `at` (the
     /// callee) in the procedure being checked. A new instance is one level deeper than that
     /// procedure; beyond [`MAX_INSTANTIATION_DEPTH`] levels the template instantiates itself
@@ -916,6 +1004,7 @@ impl<'a> Checker<'a> {
     /// (M5.5, audit A-04: Vili kept instantiating until it ran out of memory).
     pub(super) fn instantiate(&mut self, pid: usize, b: Bindings, at: Span) -> PResult<usize> {
         let key = (pid, format!("{b:?}"));
+        self.check_instance_key(false, &key, &b);
         if let Some(&i) = self.poly_instances.get(&key) {
             return Ok(i);
         }
@@ -944,10 +1033,7 @@ impl<'a> Checker<'a> {
         let saved_proc = self.cur_proc.take();
         let mut sc = Scope::default();
         for (n, binding) in &b {
-            let kind = match binding {
-                Binding::Type(t) => SymKind::TypeName(*t),
-                Binding::Const(t, v) => SymKind::Const { ty: *t, val: v.clone() },
-            };
+            let kind = binding.sym_kind();
             let s = self.add_sym(Some(*n), Span::new(0, 0), kind);
             sc.insert(*n, s);
         }
@@ -1009,10 +1095,7 @@ impl<'a> Checker<'a> {
         self.scopes.extend(outer);
         let mut sc = Scope::default();
         for (n, binding) in b {
-            let kind = match binding {
-                Binding::Type(t) => SymKind::TypeName(*t),
-                Binding::Const(t, v) => SymKind::Const { ty: *t, val: v.clone() },
-            };
+            let kind = binding.sym_kind();
             let s = self.add_sym(Some(*n), Span::new(0, 0), kind);
             sc.insert(*n, s);
         }
@@ -1056,6 +1139,16 @@ impl<'a> Checker<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Whether a value of type `from` is assigned to an array `to` by broadcasting to each
+    /// element (upstream `check_is_assignable_to` on `is_type_array`; M7.5: `expect_value(t,
+    /// soa[i], [2]u16{..})` with `T = [3][2]u16`).
+    fn broadcasts_to(&mut self, from: TypeId, to: TypeId) -> bool {
+        match self.base_kind(to) {
+            Some(TypeKind::Array { elem, .. }) => self.implicitly(from, elem) || self.broadcasts_to(from, elem),
+            _ => false,
+        }
     }
 }
 

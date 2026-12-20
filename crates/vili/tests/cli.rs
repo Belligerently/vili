@@ -489,3 +489,206 @@ fn soa_zip_hint_needs_field_order() {
     let o = vili().args(["check", ordered.to_str().unwrap()]).output().unwrap();
     assert!(o.status.success(), "rejected: {}", text(&o).1);
 }
+
+/// `for e in s` over a bit_set backed by an array of integers (M7.5). The official compiler
+/// dev-2026-12 fails on these loops (an LLVM constant assertion, or `lb_emit_conv` "Not
+/// Identical"), so the difference test cannot cover them: each loop is checked here against
+/// `in`, which is compared with the official compiler by tests/odin/runtime/220_m75_bit_set_wide.
+/// The members must come in ascending order, each once, with `break` and `continue` honoured.
+#[test]
+#[cfg_attr(not(any(feature = "native", feature = "cranelift")), ignore = "builds executables: needs a code generator")]
+fn for_in_array_backed_bit_set_matches_membership() {
+    let d = scratch("for_in_bit_set_array");
+    write(
+        &d.join("main.odin"),
+        r#"package main
+
+import "core:fmt"
+
+Big :: enum { V0 = 0, V5 = 5, V64 = 64, V127 = 127, V128 = 128, V200 = 200, V255 = 255 }
+Small :: enum u8 { A, B, C, D, E, F, G, H, I, J, K }
+
+check :: proc(s: $S, $E: typeid) -> bool {
+	got: [dynamic]E
+	defer delete(got)
+	for e in s {
+		append(&got, e)
+	}
+	want: [dynamic]E
+	defer delete(want)
+	for e in E {
+		if e in s {
+			append(&want, e)
+		}
+	}
+	if len(got) != len(want) {
+		return false
+	}
+	for g, i in got {
+		if g != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+main :: proc() {
+	n := 3
+	ok := true
+	ok &= check(bit_set[Big; [4]u64]{.V0, .V64, .V127, .V128, .V255}, Big)
+	ok &= check(bit_set[Big; [4]u64]{}, Big)
+	ok &= check(~bit_set[Big; [4]u64]{.V5}, Big)
+	ok &= check(bit_set[Small; [3]u8]{.A, Small(n), .K}, Small)
+	ok &= check(bit_set[Small; [2]u32]{.B, .J, .K}, Small)
+	ok &= check(bit_set[Small; [2]u64]{.A, .K}, Small)
+	ok &= check(bit_set[Small; [1]u16]{.C, .H}, Small)
+	seen := 0
+	walk := bit_set[Big; [4]u64]{.V0, .V5, .V64, .V200, .V255}
+	for e in walk {
+		if e == .V5 {
+			continue
+		}
+		if e == .V200 {
+			break
+		}
+		seen += int(e)
+	}
+	fmt.println(ok, seen)
+}
+"#,
+    );
+    let o = vili().arg("run").arg(d.join("main.odin")).output().unwrap();
+    assert_eq!(text(&o).0, "true 64\n", "{}", text(&o).1);
+    assert!(o.status.success());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// M7.5: the runner's per-test behaviour, as upstream's (`odin test` gives the same four
+/// failures for this package): a panic or trap fails only its test; `expect_assert`,
+/// `expect_signal` and `expect_leaks` work; leaks are reported (failures only with
+/// `ODIN_TEST_FAIL_ON_BAD_MEMORY`); `ODIN_TEST_NAMES` and `ODIN_TEST_RANDOM_SEED` apply.
+const RUNNER_PKG: &str = r#"package runner
+
+import "base:intrinsics"
+import "core:fmt"
+import "core:mem"
+import "core:testing"
+
+@(test)
+t_ok :: proc(t: ^testing.T) {
+	fmt.println("seed", t.seed)
+	testing.expect(t, true)
+}
+
+@(test)
+t_fail :: proc(t: ^testing.T) {
+	testing.expect(t, false, "meant to fail")
+}
+
+@(test)
+t_panic :: proc(t: ^testing.T) {
+	panic("boom")
+}
+
+@(test)
+t_bounds :: proc(t: ^testing.T) {
+	a := []int{1}
+	i := 5
+	fmt.println(a[i])
+}
+
+@(test)
+t_expect_assert :: proc(t: ^testing.T) {
+	testing.expect_assert(t, "expected boom")
+	panic("expected boom")
+}
+
+@(test)
+t_expect_signal :: proc(t: ^testing.T) {
+	testing.expect_signal(t, 5) // SIGTRAP
+	intrinsics.trap()
+}
+
+@(test)
+t_expect_missing :: proc(t: ^testing.T) {
+	testing.expect_assert(t, "never")
+}
+
+@(test)
+t_leak :: proc(t: ^testing.T) {
+	p := new(int)
+	p^ = 1
+}
+
+@(test)
+t_expect_leaks :: proc(t: ^testing.T) {
+	testing.expect_leaks(t, proc(t: ^testing.T) {
+		_ = new(int)
+		_ = new(i64)
+	}, proc(t: ^testing.T, ta: ^mem.Tracking_Allocator) {
+		testing.expect_value(t, len(ta.allocation_map), 2)
+	})
+}
+
+@(test)
+t_after :: proc(t: ^testing.T) {
+	fmt.println("still running")
+}
+
+// Tests in file-scope `when` branches (M7.5: not found before; tests/core/crypto).
+when !testing.INLINE {
+	@(test)
+	t_in_when :: proc(t: ^testing.T) {
+		fmt.println("in when")
+	}
+} else {
+	@(test)
+	t_in_else :: proc(t: ^testing.T) {
+		testing.fail(t)
+	}
+}
+"#;
+
+#[test]
+#[cfg_attr(not(any(feature = "native", feature = "cranelift")), ignore = "builds executables: needs a code generator")]
+fn test_runner_isolates_tests_and_tracks_memory() {
+    let d = scratch("runner");
+    write(&d.join("runner/runner.odin"), RUNNER_PKG);
+    let o = vili().arg("test").arg(d.join("runner")).arg("-define:ODIN_TEST_RANDOM_SEED=42").output().unwrap();
+    let (out, err) = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}{err}");
+    for (name, ok) in [
+        ("t_ok", true),
+        ("t_fail", false),
+        ("t_panic", false),
+        ("t_bounds", false),
+        ("t_expect_assert", true),
+        ("t_expect_signal", true),
+        ("t_expect_missing", false),
+        ("t_leak", true),
+        ("t_expect_leaks", true),
+        ("t_after", true),
+        ("t_in_when", true),
+    ] {
+        let line = format!("runner.{name} ... {}", if ok { "ok" } else { "FAILED" });
+        assert!(out.contains(&line), "{line}\n{out}{err}");
+    }
+    assert!(out.contains("seed 42") && out.contains("still running") && out.contains("7 passed, 4 failed"), "{out}");
+    assert!(out.contains("running 11 test(s)") && out.contains("in when") && !out.contains("t_in_else"), "{out}");
+    assert!(err.contains("panic: boom") && err.contains("returned without the assertion or signal it expected"), "{err}");
+    assert!(err.contains("[Warning] memory of `runner.t_leak`: 1 leak(s)") && err.contains("runner.odin:50:t_leak()"), "{err}");
+    // Leaks fail the test with ODIN_TEST_FAIL_ON_BAD_MEMORY; ODIN_TEST_NAMES selects tests.
+    let o = vili()
+        .arg("test")
+        .arg(d.join("runner"))
+        .arg("-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true")
+        .arg("-define:ODIN_TEST_NAMES=runner.t_leak,t_ok")
+        .output()
+        .unwrap();
+    let (out, err) = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}{err}");
+    assert!(out.contains("running 2 test(s)") && out.contains("runner.t_leak ... FAILED") && out.contains("1 passed, 1 failed"), "{out}");
+    let o = vili().arg("test").arg(d.join("runner")).arg("-define:ODIN_TEST_NAMES=nope").output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&d);
+}

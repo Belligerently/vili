@@ -212,6 +212,12 @@ impl<'a> Lower<'a> {
             }
         };
         let (evaluated, tys) = self.arg_values(params, srcs);
+        if let CallKind::Direct(pid) = &kind
+            && let Some(op) = ck.procs[*pid].target_op
+        {
+            let rt = ck.procs[*pid].results[0];
+            return vec![(self.target_op(op, &evaluated, &tys, rt), rt)];
+        }
         let deferred = match &kind {
             CallKind::Direct(pid) => ck.procs[*pid].deferred,
             CallKind::Indirect(..) => None,

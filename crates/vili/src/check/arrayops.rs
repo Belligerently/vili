@@ -15,17 +15,12 @@
 use super::*;
 use crate::types::TypeKind;
 
-/// The most scalar operations one array expression is unrolled into.
-pub const MAX_ELEMENT_OPS: u64 = 4096;
+pub use super::limits::MAX_ELEMENT_OPS;
 
 impl<'a> Checker<'a> {
     /// A fixed array, enumerated array or `#simd` vector: (element count, element type).
     pub(super) fn vector_like(&self, t: TypeId) -> Option<(u64, TypeId)> {
-        match self.base_kind(t)? {
-            TypeKind::Array { len, elem } | TypeKind::Simd { len, elem } => Some((len, elem)),
-            TypeKind::EnumArray { len, elem, .. } => Some((len, elem)),
-            _ => None,
-        }
+        self.out.tt.vector_shape(t)
     }
 
     /// The innermost element type and the number of scalars in a value of type `t`.
@@ -122,7 +117,7 @@ impl<'a> Checker<'a> {
     fn element_op_allowed(&self, op: BinaryOp, op_span: Span, t: TypeId, core: TypeId) -> PResult<()> {
         let bit_set = matches!(self.base_kind(core), Some(TypeKind::BitSet { .. }));
         let num = if core.core() == Core::Enum { self.enum_base(core) } else { core.native() };
-        let numeric = num.is_numeric() || num.core() == Core::F16 || num.is_complex_like();
+        let numeric = num.is_numeric_like();
         let simd = matches!(self.base_kind(t), Some(TypeKind::Simd { .. }));
         let fail = |msg: String| err(at(op_span), Category::InvalidOp, msg);
         match op {
@@ -159,7 +154,7 @@ impl<'a> Checker<'a> {
         let bit_set = matches!(self.base_kind(core), Some(TypeKind::BitSet { .. }));
         match op {
             UnaryOp::Pos | UnaryOp::Neg => {
-                if !(num.is_numeric() || num.core() == Core::F16 || num.is_complex_like()) {
+                if !num.is_numeric_like() {
                     let sym = if op == UnaryOp::Neg { "-" } else { "+" };
                     return err(at(e.span), Category::InvalidOp, format!("Operator '{sym}' is not allowed with '{}'", self.text(e).trim_start_matches(sym)));
                 }

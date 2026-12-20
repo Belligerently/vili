@@ -78,7 +78,7 @@ impl<'a> Lower<'a> {
     /// The body of the equality procedure of struct, union or array `t` (parameters: the
     /// two value pointers): upstream `lb_equal_proc_generate_body`.
     pub(super) fn equal_proc_body(&mut self, t: TypeId, pa: ValueId, pb: ValueId) {
-        if let Some(TypeKind::Array { len, elem }) = self.base_kind(t) {
+        if let Some(TypeKind::Array { len, elem } | TypeKind::EnumArray { len, elem, .. }) = self.base_kind(t) {
             let r = self.array_equal(len, elem, pa, pb);
             self.b.terminate(Term::Ret(Some(r)));
             return;

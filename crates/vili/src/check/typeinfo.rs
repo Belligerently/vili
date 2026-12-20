@@ -97,6 +97,7 @@ pub const RECORD_TYPES: &[&str] = &[
     "Type_Info_Type_Id",
     "Type_Info_Pointer",
     "Type_Info_Multi_Pointer",
+    "Type_Info_Soa_Pointer",
     "Type_Info_Procedure",
     "Type_Info_Array",
     "Type_Info_Dynamic_Array",
@@ -164,7 +165,7 @@ impl<'a> Checker<'a> {
                     _ => {}
                 },
                 TypeKind::Named { base, .. } => work.extend(base),
-                TypeKind::Pointer(e) | TypeKind::MultiPointer(e) => work.push(e),
+                TypeKind::Pointer(e) | TypeKind::MultiPointer(e) | TypeKind::SoaPointer(e) => work.push(e),
                 TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => {
                     let p = self.out.tt.pointer(elem);
                     work.extend([elem, p, int]);

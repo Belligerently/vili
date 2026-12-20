@@ -48,6 +48,7 @@ if [ "$profile" = full ]; then
   step tree_native_only  bash -c '! cargo tree -p vili --no-default-features --features native -e normal --prefix none | grep -iE "cranelift|regalloc|llvm|gimli|wasmtime"'
   step frontend_only     cargo test -p vili -p oir --no-default-features --locked --target-dir target/nofeat
   step corpus_share_homes env VILI_NATIVE_SHARE_HOMES=1 ./target/release/difftest corpus
+  step corpus_far_branches env VILI_NATIVE_FAR_BRANCHES=1 ./target/release/difftest corpus
   step gen               ./target/release/difftest gen 2100 2026
   step sem               ./target/release/difftest sem 300 2026
   step layout            ./target/release/difftest layout 300 2026

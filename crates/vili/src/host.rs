@@ -109,6 +109,8 @@ impl Host for LibcHost {
                 let s = mem.read_cstr(args[0].1).ok_or_else(|| Stop::Error("strlen: argument is not a valid string".into()))?;
                 Ok(Some(s.len() as Bits))
             }
+            // M7.5: `simd_approx_recip_sqrt` of `f64` lanes calls `fma`.
+            "fma" => Ok(Some(f64::from_bits(args[0].1).mul_add(f64::from_bits(args[1].1), f64::from_bits(args[2].1)).to_bits())),
             "putchar" => Ok(Some(sys::c_putchar(args[0].1 as u32 as i32) as u32 as Bits)),
             "exit" => Err(Stop::Exit(args[0].1 as u32 as i32)),
             // `fflush(NULL)` flushes every stream; the interpreter has no `FILE *` values.

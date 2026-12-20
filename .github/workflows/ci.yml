@@ -101,7 +101,7 @@ jobs:
 
       - name: Runtime smoke test (core:fmt, vili test, version)
         run: |
-          ./target/release/vili --version | grep -q "vili 0.1.0-alpha.2"
+          ./target/release/vili --version | grep -q "vili 0.1.0-alpha.3"
           printf 'package main\nimport "core:fmt"\nmain :: proc() { fmt.println("Hellope!", 40 + 2) }\n' > "$RUNNER_TEMP/hello.odin"
           test "$(./target/release/vili run "$RUNNER_TEMP/hello.odin")" = "Hellope! 42"
           mkdir -p "$RUNNER_TEMP/pkg"

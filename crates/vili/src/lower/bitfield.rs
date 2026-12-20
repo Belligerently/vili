@@ -75,14 +75,7 @@ impl<'a> Lower<'a> {
             let mask = self.iconst(Ty::I64, (1u64 << s) - 1);
             r = self.bin64(BinOp::And, r, mask);
         }
-        let it = if m.ty.core() == Core::Enum {
-            match self.base_kind(m.ty) {
-                Some(TypeKind::Enum(en)) => en.base,
-                _ => m.ty,
-            }
-        } else {
-            m.ty
-        };
+        let it = self.tt.enum_base(m.ty).unwrap_or(m.ty);
         if !m.ty.is_boolean() && it.native().signed() {
             let sign = self.iconst(Ty::I64, 1u64 << (s - 1));
             let x = self.bin64(BinOp::Xor, r, sign);

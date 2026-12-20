@@ -25,8 +25,8 @@
 //! Reserved registers: x16, x17, x15 (scratch), x8 (address temporary), v29–v31 (FP
 //! scratch), x29 (frame pointer), x30 (link), x18 (platform, never touched).
 
-use crate::enc::{self, Bfm, Cond, Csel, Fcvt, Fop2, Fsz, Idx, Logic, Ls, Lse, Mem, MovW, Op2, Rt, Shift, Sz, V, X};
-use oir::{AtomicOrder, BinOp, CastOp, Ext, FloatCC, Func, InstKind, IntCC, Module, RmwOp, Sig, Term, Ty, UnOp, ValueId};
+use crate::enc::{self, Bfm, Cond, Csel, Fcvt, Fop2, Fsz, Idx, Logic, Ls, Lse, Mem, MovW, Op2, Rt, Shift, Sz, V, V3, Vsz, X};
+use oir::{AtomicOrder, BinOp, CastOp, Ext, FloatCC, Func, InstKind, IntCC, Lanes, Module, RmwOp, Sig, Term, Ty, UnOp, ValueId, VecCC, VecOp, VecUn};
 
 const S0: X = X::R(16);
 const S1: X = X::R(17);
@@ -34,6 +34,8 @@ const S2: X = X::R(15);
 const AT: X = X::R(8);
 const F0: V = V(31);
 const F1: V = V(30);
+/// The third SIMD&FP scratch register (M7.5: vector selects and min/max).
+const F2: V = V(29);
 const FP: X = X::R(29);
 const LR: X = X::R(30);
 
@@ -164,6 +166,17 @@ fn mem_of(t: Ty) -> Mem {
         Ty::I64 | Ty::Ptr => Mem::X,
         Ty::F32 => Mem::S,
         Ty::F64 => Mem::D,
+        Ty::V128 => Mem::Q,
+    }
+}
+
+/// The lane size of a 128-bit vector instruction for these lanes (M7.5).
+fn vsz(l: Lanes) -> Vsz {
+    match l.lane().bits() {
+        8 => Vsz::B,
+        16 => Vsz::H,
+        32 => Vsz::S,
+        _ => Vsz::D,
     }
 }
 fn mask(bits: u32) -> u64 {
@@ -222,6 +235,20 @@ fn operands(fun: &Func, k: &InstKind, mut f: impl FnMut(ValueId)) {
             f(*len);
         }
         InstKind::Alloca { size, .. } => f(*size),
+        InstKind::VBin { a, b, .. } | InstKind::VCmp { a, b, .. } => {
+            f(*a);
+            f(*b)
+        }
+        InstKind::VUn { a, .. } | InstKind::VSplat { a, .. } => f(*a),
+        InstKind::VInsert { v, a, .. } => {
+            f(*v);
+            f(*a)
+        }
+        InstKind::VSelect { mask, a, b } => {
+            f(*mask);
+            f(*a);
+            f(*b)
+        }
         InstKind::Iconst { .. }
         | InstKind::Fconst { .. }
         | InstKind::LocalGet(_)
@@ -288,10 +315,10 @@ fn assign_args_into(sig: &Sig, arg_tys: &[Ty], fixed: usize, out: &mut Vec<ArgLo
             continue;
         }
         let t = params.get(k).map(|p| p.ty).unwrap_or(t);
-        if t.is_float() && nsrn < 8 {
+        if t.is_simd_reg() && nsrn < 8 {
             out.push(ArgLoc::F(nsrn));
             nsrn += 1;
-        } else if !t.is_float() && ngrn < 8 {
+        } else if !t.is_simd_reg() && ngrn < 8 {
             out.push(ArgLoc::G(ngrn));
             ngrn += 1;
         } else {
@@ -302,6 +329,30 @@ fn assign_args_into(sig: &Sig, arg_tys: &[Ty], fixed: usize, out: &mut Vec<ArgLo
         }
     }
     stack
+}
+
+/// Where a parameter of `sig` is passed: a general (`float == false`) or SIMD/FP register,
+/// or a byte offset in the stack-argument area (M7.5: exposed so the frontend's filler
+/// placement, `vili::abi`, can be checked against this assignment).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamLoc {
+    Reg { float: bool, n: u8 },
+    Stack(u32),
+}
+
+/// The location of each parameter of `sig` (non-variadic), as [`assign_args_into`] assigns
+/// them; an indirect result address (x8) is `Reg { float: false, n: 8 }`.
+pub fn param_locations(sig: &Sig) -> Vec<ParamLoc> {
+    let tys: Vec<Ty> = sig.params.iter().map(|p| p.ty).collect();
+    let mut out = Vec::new();
+    assign_args_into(sig, &tys, tys.len(), &mut out);
+    out.into_iter()
+        .map(|l| match l {
+            ArgLoc::G(n) => ParamLoc::Reg { float: false, n },
+            ArgLoc::F(n) => ParamLoc::Reg { float: true, n },
+            ArgLoc::Stack(o) | ArgLoc::VarStack(o) => ParamLoc::Stack(o),
+        })
+        .collect()
 }
 
 struct Cg<'a> {
@@ -331,6 +382,8 @@ struct Cg<'a> {
     slot_top: u32,
     slot_max: u32,
     free_slots: Vec<u32>,
+    /// Free 16-byte (16-aligned) spill slots for `V128` values (M7.5).
+    free_slots16: Vec<u32>,
     used_callee_g: u32,
     used_callee_f: u32,
     pool_g: u32,
@@ -586,6 +639,33 @@ impl<'a> Cg<'a> {
         }
     }
 
+    /// Load or store a value of type `t` at sp + off: 8 bytes, or 16 for a `V128` (M7.5).
+    fn slot_t(&mut self, load: bool, rt: Rt, off: u32, t: Ty) {
+        if t != Ty::V128 {
+            return self.slot(load, rt, off);
+        }
+        let op = if load { Ls::Ldr(Mem::Q) } else { Ls::Str(Mem::Q) };
+        if off <= 65520 && off.is_multiple_of(16) {
+            self.e(enc::ls_uimm(op, rt, self.fb, off as i64));
+        } else {
+            self.e(enc::add_imm(Sz::X, AT, self.fb, off >> 12, true));
+            self.e(enc::add_imm(Sz::X, AT, AT, off & 0xfff, false));
+            self.e(enc::ls_uimm(op, rt, AT, 0));
+        }
+    }
+
+    /// Copy a SIMD&FP value of type `t` between registers (all 128 bits of a `V128`).
+    fn vmove(&mut self, t: Ty, rd: V, rs: V) {
+        if rd == rs {
+            return;
+        }
+        if t == Ty::V128 {
+            self.e(enc::vmov(rd, rs));
+        } else {
+            self.e(enc::fmov_reg(fsz(t), rd, rs));
+        }
+    }
+
     fn mov_g(&mut self, t: Ty, rd: X, rs: X) {
         if rd != rs {
             self.e(enc::mov_reg(sz(t), rd, rs));
@@ -705,7 +785,8 @@ impl<'a> Cg<'a> {
         match self.loc[v.index()] {
             Loc::F(r) => V(r),
             Loc::Slot(off) => {
-                self.slot(true, Rt::V(s), off);
+                let t = self.ty(v);
+                self.slot_t(true, Rt::V(s), off, t);
                 s
             }
             Loc::FConst(bits) => {
@@ -763,6 +844,16 @@ impl<'a> Cg<'a> {
         self.slot_max = self.slot_max.max(self.slot_top);
         s
     }
+    /// A free 16-byte, 16-aligned spill slot (M7.5: `V128` values).
+    fn new_slot16(&mut self) -> u32 {
+        if let Some(s) = self.free_slots16.pop() {
+            return s;
+        }
+        let s = align(self.slot_top, 16);
+        self.slot_top = s + 16;
+        self.slot_max = self.slot_max.max(self.slot_top);
+        s
+    }
     fn alloc(&mut self, i: usize, v: ValueId) -> Loc {
         if let Some(h) = self.hint[v.index()] {
             // x0–x7/v0–v7 are never in the pools; the hint's live range ends before any call.
@@ -770,9 +861,18 @@ impl<'a> Cg<'a> {
             self.owned[v.index()] = false;
             return h;
         }
-        let float = self.ty(v).is_float();
+        let float = self.ty(v).is_simd_reg();
         let cross = self.crosses[v.index()];
-        let (free, caller, callee) = if float { (self.free_f, F_CALLER, F_CALLEE) } else { (self.free_g, G_CALLER, G_CALLEE) };
+        // A `V128` (M7.5) lives in a caller-saved register or a 16-byte slot: AAPCS64
+        // preserves only the low 64 bits of v8–v15 across calls.
+        let vector = self.ty(v) == Ty::V128;
+        if vector && (cross || self.mode == Mode::Baseline) {
+            let loc = Loc::Slot(self.new_slot16());
+            self.loc[v.index()] = loc;
+            self.owned[v.index()] = true;
+            return loc;
+        }
+        let (free, caller, callee) = if float { (self.free_f, F_CALLER, if vector { 0 } else { F_CALLEE }) } else { (self.free_g, G_CALLER, G_CALLEE) };
         let pick = |m: u32| if m == 0 { None } else { Some(m.trailing_zeros() as u8) };
         let mut r = if cross { pick(free & callee) } else { pick(free & caller).or_else(|| pick(free & callee)) };
         if r.is_none() && self.mode == Mode::Fast {
@@ -796,6 +896,7 @@ impl<'a> Cg<'a> {
                     Loc::G(r)
                 }
             }
+            None if vector => Loc::Slot(self.new_slot16()),
             None => Loc::Slot(self.new_slot()),
         };
         self.loc[v.index()] = loc;
@@ -881,13 +982,18 @@ impl<'a> Cg<'a> {
         if next <= first {
             return None;
         }
-        let off = self.new_slot();
+        let wt = self.f.value_types[w as usize];
+        let off = if wt == Ty::V128 { self.new_slot16() } else { self.new_slot() };
         if off > 32760 {
-            self.free_slots.push(off);
+            if wt == Ty::V128 {
+                self.free_slots16.push(off);
+            } else {
+                self.free_slots.push(off);
+            }
             return None;
         }
         if float {
-            self.slot(false, Rt::V(V(r)), off);
+            self.slot_t(false, Rt::V(V(r)), off, wt);
             self.free_f |= 1 << r;
         } else {
             self.slot(false, Rt::X(X::R(r)), off);
@@ -905,6 +1011,7 @@ impl<'a> Cg<'a> {
         match self.loc[v.index()] {
             Loc::G(r) => self.free_g |= 1 << r,
             Loc::F(r) => self.free_f |= 1 << r,
+            Loc::Slot(s) if self.ty(v) == Ty::V128 => self.free_slots16.push(s),
             Loc::Slot(s) => self.free_slots.push(s),
             _ => {}
         }
@@ -948,8 +1055,9 @@ impl<'a> Cg<'a> {
     /// Store the scratch result of `v` if its location is a slot.
     fn fin(&mut self, v: ValueId) {
         if let Loc::Slot(off) = self.loc[v.index()] {
-            if self.ty(v).is_float() {
-                self.slot(false, Rt::V(F0), off);
+            let t = self.ty(v);
+            if t.is_simd_reg() {
+                self.slot_t(false, Rt::V(F0), off, t);
             } else {
                 self.slot(false, Rt::X(S0), off);
             }
@@ -1063,7 +1171,7 @@ impl<'a> Cg<'a> {
             && calls.last().is_none_or(|&c| c <= self.def_pos[v.index()])
             && !reads_call_results(self.m, &insts[self.def_pos[v.index()] as usize].kind)
         {
-            self.hint[v.index()] = Some(if self.ty(v).is_float() { Loc::F(0) } else { Loc::G(0) });
+            self.hint[v.index()] = Some(if self.ty(v).is_simd_reg() { Loc::F(0) } else { Loc::G(0) });
         }
         // Coalescing candidates (forward scan): a value used only by `LocalSet(l, v)` with no
         // read or write of `l` between its definition and that set.
@@ -1439,9 +1547,7 @@ impl<'a> Cg<'a> {
     fn place_f(&mut self, v: ValueId, rd: V) {
         let t = self.ty(v);
         let src = self.use_f(v, rd);
-        if src != rd {
-            self.e(enc::fmov_reg(fsz(t), rd, src));
-        }
+        self.vmove(t, rd, src);
     }
 
     fn call(&mut self, i: usize, sig: &Sig, args: &[ValueId], fixed: usize, target: Target, result: Option<ValueId>) {
@@ -1459,7 +1565,7 @@ impl<'a> Cg<'a> {
                 ArgLoc::G(n) => self.place_g(a, X::R(n), ext),
                 ArgLoc::F(n) => self.place_f(a, V(n)),
                 ArgLoc::Stack(off) => {
-                    if t.is_float() {
+                    if t.is_simd_reg() {
                         let s = self.use_f(a, F0);
                         // `mem`: any offset (M6: areas beyond the scaled 12-bit range); AT is
                         // free here, the indirect result address goes to x8 after this loop.
@@ -1519,14 +1625,14 @@ impl<'a> Cg<'a> {
         self.call_rets.clear();
         let (mut ng, mut nf) = (0u8, 0u8);
         for p in sig.results() {
-            let n = if p.ty.is_float() { &mut nf } else { &mut ng };
+            let n = if p.ty.is_simd_reg() { &mut nf } else { &mut ng };
             self.call_rets.push((p.ty, *n));
             *n += 1;
         }
         if let Some(r) = result {
-            if self.ty(r).is_float() {
+            if self.ty(r).is_simd_reg() {
                 let rd = self.dst_f(i, r);
-                self.e(enc::fmov_reg(fsz(self.ty(r)), rd, V(0)));
+                self.vmove(self.ty(r), rd, V(0));
             } else {
                 let rd = self.dst_g(i, r);
                 self.mov_g(Ty::I64, rd, X::R(0));
@@ -1548,14 +1654,12 @@ impl<'a> Cg<'a> {
             }
             Loc::F(r) => {
                 let src = self.use_f(v, V(r));
-                if src != V(r) {
-                    self.e(enc::fmov_reg(Fsz::D, V(r), src));
-                }
+                self.vmove(if t == Ty::V128 { t } else { Ty::F64 }, V(r), src);
             }
             Loc::Slot(off) => {
-                if t.is_float() {
+                if t.is_simd_reg() {
                     let s = self.use_f(v, F0);
-                    self.slot(false, Rt::V(s), off);
+                    self.slot_t(false, Rt::V(s), off, t);
                 } else {
                     let s = self.use_g(v, S0);
                     self.slot(false, Rt::X(s), off);
@@ -1577,15 +1681,11 @@ impl<'a> Cg<'a> {
             return;
         }
         let t = self.f.locals[l as usize];
-        if t.is_float() {
+        if t.is_simd_reg() {
             let rd = self.dst_f(i, r);
             match h {
-                Loc::F(hr) => {
-                    if V(hr) != rd {
-                        self.e(enc::fmov_reg(Fsz::D, rd, V(hr)));
-                    }
-                }
-                Loc::Slot(off) => self.slot(true, Rt::V(rd), off),
+                Loc::F(hr) => self.vmove(if t == Ty::V128 { t } else { Ty::F64 }, rd, V(hr)),
+                Loc::Slot(off) => self.slot_t(true, Rt::V(rd), off, t),
                 _ => self.bug("local without a home"),
             }
         } else {
@@ -1620,6 +1720,12 @@ impl<'a> Cg<'a> {
                     | InstKind::Icmp { .. }
                     | InstKind::Fcmp { .. }
                     | InstKind::Cast { .. }
+                    | InstKind::VBin { .. }
+                    | InstKind::VUn { .. }
+                    | InstKind::VCmp { .. }
+                    | InstKind::VSplat { .. }
+                    | InstKind::VInsert { .. }
+                    | InstKind::VSelect { .. }
             ) || matches!(kind, InstKind::Bin { op, .. } if !matches!(op, BinOp::SDiv | BinOp::UDiv | BinOp::SRem | BinOp::URem));
             if pure && self.uses[r.index()] == 0 {
                 let mut ops = std::mem::take(&mut self.ops);
@@ -1685,15 +1791,18 @@ impl<'a> Cg<'a> {
             }
             InstKind::Bin { op, ty, a, b } => self.bin(i, r, *op, *ty, *a, *b),
             InstKind::Un { op, ty, a } => {
-                if matches!(op, UnOp::FNeg | UnOp::FSqrt) {
+                if matches!(op, UnOp::FNeg | UnOp::FSqrt | UnOp::FCeil | UnOp::FFloor | UnOp::FTrunc | UnOp::FNearest) {
                     let ra = self.use_f(*a, F0);
                     self.release_dying(i, &[*a]);
                     let rd = self.dst_f(i, r);
-                    if *op == UnOp::FNeg {
-                        self.e(enc::fneg(fsz(*ty), rd, ra));
-                    } else {
-                        self.e(enc::fsqrt(fsz(*ty), rd, ra));
-                    }
+                    self.e(match op {
+                        UnOp::FNeg => enc::fneg(fsz(*ty), rd, ra),
+                        UnOp::FSqrt => enc::fsqrt(fsz(*ty), rd, ra),
+                        UnOp::FNearest => enc::frint(0, fsz(*ty), rd, ra),
+                        UnOp::FCeil => enc::frint(1, fsz(*ty), rd, ra),
+                        UnOp::FFloor => enc::frint(2, fsz(*ty), rd, ra),
+                        _ => enc::frint(3, fsz(*ty), rd, ra),
+                    });
                 } else if matches!(op, UnOp::Clz | UnOp::Ctz | UnOp::Bswap) {
                     // Narrow values may carry garbage above their width; intermediate
                     // results go through S1 (the destination is written last).
@@ -1789,9 +1898,9 @@ impl<'a> Cg<'a> {
             }
             InstKind::CallResult { idx } => {
                 let (t, n) = self.call_rets[*idx as usize];
-                if t.is_float() {
+                if t.is_simd_reg() {
                     let rd = self.dst_f(i, r);
-                    self.e(enc::fmov_reg(fsz(t), rd, V(n)));
+                    self.vmove(t, rd, V(n));
                 } else {
                     let rd = self.dst_g(i, r);
                     self.mov_g(Ty::I64, rd, X::R(n));
@@ -1831,14 +1940,14 @@ impl<'a> Cg<'a> {
             InstKind::Load { ty, ptr, off } => {
                 let (base, o) = self.addr_of(*ptr, *off as i64, ty.bytes() as i64, S0);
                 self.release_dying(i, &[*ptr]);
-                let rt = if ty.is_float() { Rt::V(self.dst_f(i, r)) } else { Rt::X(self.dst_g(i, r)) };
+                let rt = if ty.is_simd_reg() { Rt::V(self.dst_f(i, r)) } else { Rt::X(self.dst_g(i, r)) };
                 self.mem(Ls::Ldr(mem_of(*ty)), rt, base, o);
                 self.fin(r);
             }
             InstKind::Store { ty, ptr, off, val } => {
                 // The value first: materializing a float constant goes through S0, which may
                 // then hold the base address.
-                let rt = if ty.is_float() { Rt::V(self.use_f(*val, F0)) } else { Rt::X(self.use_g(*val, S1)) };
+                let rt = if ty.is_simd_reg() { Rt::V(self.use_f(*val, F0)) } else { Rt::X(self.use_g(*val, S1)) };
                 let (base, o) = self.addr_of(*ptr, *off as i64, ty.bytes() as i64, S0);
                 self.mem(Ls::Str(mem_of(*ty)), rt, base, o);
                 self.release_dying(i, &[*ptr, *val]);
@@ -1877,6 +1986,63 @@ impl<'a> Cg<'a> {
                 self.fin(r);
             }
             InstKind::Alloca { size, align } => self.alloca(i, r, *size, *align),
+            InstKind::VBin { op, lanes, a, b } => self.vbin(i, r, *op, *lanes, *a, *b),
+            InstKind::VUn { op, lanes, a } => {
+                let x = self.use_f(*a, F0);
+                self.release_dying(i, &[*a]);
+                let d = self.dst_f(i, r);
+                let t = vsz(*lanes);
+                self.e(match op {
+                    VecUn::Neg if lanes.is_float() => enc::vfneg(t, d, x),
+                    VecUn::Neg => enc::vneg(t, d, x),
+                    VecUn::Not => enc::vnot(d, x),
+                });
+                self.fin(r);
+            }
+            InstKind::VCmp { cc, lanes, a, b } => self.vcmp(i, r, *cc, *lanes, *a, *b),
+            InstKind::VSplat { lanes, a } => {
+                let t = vsz(*lanes);
+                if lanes.is_float() {
+                    let x = self.use_f(*a, F0);
+                    self.release_dying(i, &[*a]);
+                    let d = self.dst_f(i, r);
+                    self.e(enc::dup_elem0(t, d, x));
+                } else {
+                    let x = self.use_g(*a, S0);
+                    self.release_dying(i, &[*a]);
+                    let d = self.dst_f(i, r);
+                    self.e(enc::dup_gp(t, d, x));
+                }
+                self.fin(r);
+            }
+            InstKind::VInsert { lanes, v, lane, a } => {
+                // Into a scratch register first: the destination may be `a`'s register.
+                let t = vsz(*lanes);
+                let x = self.use_f(*v, F0);
+                self.vmove(Ty::V128, F2, x);
+                if lanes.is_float() {
+                    let s = self.use_f(*a, F1);
+                    self.e(enc::ins_elem0(t, F2, *lane, s));
+                } else {
+                    let s = self.use_g(*a, S0);
+                    self.e(enc::ins_gp(t, F2, *lane, s));
+                }
+                self.release_dying(i, &[*v, *a]);
+                let d = self.dst_f(i, r);
+                self.vmove(Ty::V128, d, F2);
+                self.fin(r);
+            }
+            InstKind::VSelect { mask, a, b } => {
+                let x = self.use_f(*a, F0);
+                let y = self.use_f(*b, F1);
+                let m = self.use_f(*mask, F2);
+                self.vmove(Ty::V128, F2, m);
+                self.release_dying(i, &[*mask, *a, *b]);
+                let d = self.dst_f(i, r);
+                self.e(enc::v3(V3::Bsl, Vsz::B, F2, x, y));
+                self.vmove(Ty::V128, d, F2);
+                self.fin(r);
+            }
             InstKind::Fence { order, thread } => {
                 // A signal fence (`thread` false) only keeps the compiler from moving
                 // accesses across it, which this backend never does: it emits nothing.
@@ -1892,8 +2058,92 @@ impl<'a> Cg<'a> {
     /// alignment exceeds sp's), keeping the outgoing-argument area at the new sp; the memory
     /// starts just above that area. Slots are addressed from x28 (`fb`), which does not move.
     /// Like official Odin's LLVM output (`LLVMBuildArrayAlloca`), no stack probe is emitted.
+    /// A lane-wise vector operation (M7.5). Operands in F0/F1 when not in registers; the
+    /// `Min`/`Max` of floats is `a < b ? a : b` (`fcmgt` then `bsl`, ordered like Odin's
+    /// `simd_min`), computed in F2 and moved to the destination last.
+    fn vbin(&mut self, i: usize, r: ValueId, op: VecOp, l: Lanes, a: ValueId, b: ValueId) {
+        let x = self.use_f(a, F0);
+        let y = self.use_f(b, F1);
+        self.release_dying(i, &[a, b]);
+        let d = self.dst_f(i, r);
+        let t = vsz(l);
+        let fl = l.is_float();
+        let simple = match op {
+            VecOp::Add => Some(if fl { V3::Fadd } else { V3::Add }),
+            VecOp::Sub => Some(if fl { V3::Fsub } else { V3::Sub }),
+            VecOp::Mul => Some(if fl { V3::Fmul } else { V3::Mul }),
+            VecOp::Div => Some(V3::Fdiv),
+            VecOp::And => Some(V3::And),
+            VecOp::Or => Some(V3::Orr),
+            VecOp::Xor => Some(V3::Eor),
+            VecOp::AndNot => Some(V3::Bic),
+            VecOp::SMin => Some(V3::Smin),
+            VecOp::SMax => Some(V3::Smax),
+            VecOp::UMin => Some(V3::Umin),
+            VecOp::UMax => Some(V3::Umax),
+            VecOp::SAddSat => Some(V3::Sqadd),
+            VecOp::UAddSat => Some(V3::Uqadd),
+            VecOp::SSubSat => Some(V3::Sqsub),
+            VecOp::USubSat => Some(V3::Uqsub),
+            VecOp::Ushl => Some(V3::Ushl),
+            VecOp::Sshl => Some(V3::Sshl),
+            VecOp::FMin | VecOp::FMax => None,
+        };
+        match simple {
+            Some(o) => self.e(enc::v3(o, t, d, x, y)),
+            None => {
+                // FMin: mask = b > a (a < b); FMax: mask = a > b.
+                let (p, q) = if op == VecOp::FMin { (y, x) } else { (x, y) };
+                self.e(enc::v3(V3::Fcmgt, t, F2, p, q));
+                self.e(enc::v3(V3::Bsl, Vsz::B, F2, x, y));
+                self.vmove(Ty::V128, d, F2);
+            }
+        }
+        self.fin(r);
+    }
+
+    /// A lane-wise comparison (M7.5): all-ones lanes where `cc` holds. `<`/`<=` swap the
+    /// operands of `>`/`>=`; `!=` complements `==` (unordered for floats).
+    fn vcmp(&mut self, i: usize, r: ValueId, cc: VecCC, l: Lanes, a: ValueId, b: ValueId) {
+        let x = self.use_f(a, F0);
+        let y = self.use_f(b, F1);
+        self.release_dying(i, &[a, b]);
+        let d = self.dst_f(i, r);
+        let t = vsz(l);
+        let (op, swap, not) = match cc {
+            VecCC::Int(c) => match c {
+                IntCC::Eq => (V3::Cmeq, false, false),
+                IntCC::Ne => (V3::Cmeq, false, true),
+                IntCC::Sgt => (V3::Cmgt, false, false),
+                IntCC::Sge => (V3::Cmge, false, false),
+                IntCC::Slt => (V3::Cmgt, true, false),
+                IntCC::Sle => (V3::Cmge, true, false),
+                IntCC::Ugt => (V3::Cmhi, false, false),
+                IntCC::Uge => (V3::Cmhs, false, false),
+                IntCC::Ult => (V3::Cmhi, true, false),
+                IntCC::Ule => (V3::Cmhs, true, false),
+            },
+            VecCC::Float(c) => match c {
+                FloatCC::Eq => (V3::Fcmeq, false, false),
+                FloatCC::Ne => (V3::Fcmeq, false, true),
+                FloatCC::Gt => (V3::Fcmgt, false, false),
+                FloatCC::Ge => (V3::Fcmge, false, false),
+                FloatCC::Lt => (V3::Fcmgt, true, false),
+                FloatCC::Le => (V3::Fcmge, true, false),
+            },
+        };
+        let (p, q) = if swap { (y, x) } else { (x, y) };
+        if not {
+            self.e(enc::v3(op, t, F2, p, q));
+            self.e(enc::vnot(d, F2));
+        } else {
+            self.e(enc::v3(op, t, d, p, q));
+        }
+        self.fin(r);
+    }
+
     fn alloca(&mut self, i: usize, r: ValueId, size: ValueId, align: u32) {
-        debug_assert!(self.fb != X::Sp, "alloca without a frame base");
+        assert!(self.fb != X::Sp, "alloca without a frame base");
         let extra = align.saturating_sub(16) as u64;
         // Not the zero register: in `add` (immediate) register 31 is sp (M7 audit: a constant
         // size 0 failed to encode).
@@ -2430,7 +2680,7 @@ fn local_interference(f: &Func, nparams: usize, zeroed: &[bool], words: usize, l
             }
             operands(f, &inst.kind, |v| read(&mut live, &mut pend, v));
         }
-        debug_assert!(pend.is_empty(), "a local set to a value defined in another block");
+        assert!(pend.is_empty(), "a local set to a value defined in another block");
         if b == 0 {
             // The prologue's writes, at entry.
             for (l, &z) in zeroed.iter().enumerate() {
@@ -2487,6 +2737,7 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
         slot_top: 0,
         slot_max: 0,
         free_slots: reuse(&mut sc.free_slots, 0, 0),
+        free_slots16: Vec::new(),
         used_callee_g: 0,
         used_callee_f: 0,
         pool_g: 0,
@@ -2654,7 +2905,8 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
         callee_g &= !(1 << 28);
     }
     let mut order = reuse(&mut sc.order, 0, 0usize);
-    order.extend((0..nl).filter(|&l| weight[l] >= 2));
+    // `V128` locals (M7.5) always live in 16-byte stack homes.
+    order.extend((0..nl).filter(|&l| weight[l] >= 2 && f.locals[l] != Ty::V128));
     order.sort_by(|&a, &b| weight[b].cmp(&weight[a]).then(a.cmp(&b)));
     // Liveness of locals (bit sets per block): for the call-crossing rule (M6) and, when
     // more locals want a register than there are home registers, for sharing homes between
@@ -2750,6 +3002,12 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
     let first_slot_grp = grp_home.len();
     for l in 0..nl {
         // Locals that are never accessed (e.g. an unused context parameter) get no home.
+        if cg.home[l] == Loc::Unset && weight[l] > (l < nparams) as u64 && f.locals[l] == Ty::V128 {
+            cg.slot_top = align(cg.slot_top, 16);
+            cg.home[l] = Loc::Slot(cg.slot_top);
+            cg.slot_top += 16;
+            continue;
+        }
         if cg.home[l] == Loc::Unset && weight[l] > (l < nparams) as u64 {
             // A stack home another local without a register already has, if they never
             // interfere (M6.5; the most recent few, to bound the search).
@@ -2823,16 +3081,16 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
             }
             (ArgLoc::G(n), Loc::Slot(off)) => cg.slot(false, Rt::X(X::R(n)), off),
             (ArgLoc::F(n), Loc::F(r)) => cg.e(enc::fmov_reg(Fsz::D, V(r), V(n))),
-            (ArgLoc::F(n), Loc::Slot(off)) => cg.slot(false, Rt::V(V(n)), off),
+            (ArgLoc::F(n), Loc::Slot(off)) => cg.slot_t(false, Rt::V(V(n)), off, t),
             (ArgLoc::Stack(off), h) => {
                 let o = 16 + off as i64;
-                if t.is_float() {
+                if t.is_simd_reg() {
                     let rt = if let Loc::F(r) = h { V(r) } else { F0 };
                     // Any offset (M6); AT (x8) is free: an indirect result address is
                     // parameter 0 and was moved out of x8 above.
                     cg.mem(Ls::Ldr(mem_of(t)), Rt::V(rt), FP, o);
                     if let Loc::Slot(s) = h {
-                        cg.slot(false, Rt::V(F0), s);
+                        cg.slot_t(false, Rt::V(F0), s, t);
                     }
                 } else {
                     let rt = if let Loc::G(r) = h { X::R(r) } else { S0 };
@@ -2854,7 +3112,12 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
         match cg.home[l] {
             Loc::G(r) => cg.e(enc::movw(MovW::Movz, Sz::X, X::R(r), 0, 0)),
             Loc::F(r) => cg.e(enc::fmov_from_gp(Fsz::D, V(r), X::Zr)),
-            Loc::Slot(off) => cg.slot(false, Rt::X(X::Zr), off),
+            Loc::Slot(off) => {
+                cg.slot(false, Rt::X(X::Zr), off);
+                if f.locals[l] == Ty::V128 {
+                    cg.slot(false, Rt::X(X::Zr), off + 8);
+                }
+            }
             _ => {}
         }
     }
@@ -2877,6 +3140,7 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
         cg.free_f = cg.pool_f;
         // Spill slots are block-local (values never cross blocks): reuse them per block.
         cg.free_slots.clear();
+        cg.free_slots16.clear();
         cg.slot_top = homes_end;
         cg.cur_block = bi;
         cg.nu_built = false;
@@ -2933,7 +3197,7 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
             Term::Ret(v) => {
                 if let Some(v) = v {
                     let p = f.sig.ret.expect("verified");
-                    if p.ty.is_float() {
+                    if p.ty.is_simd_reg() {
                         cg.place_f(*v, V(0));
                     } else {
                         cg.place_g(*v, X::R(0), p.ext);
@@ -2949,7 +3213,7 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
                 // registers can be written in order.
                 let (mut ng, mut nf) = (0u8, 0u8);
                 for (&v, p) in f.args(*a).iter().zip(f.sig.results()) {
-                    if p.ty.is_float() {
+                    if p.ty.is_simd_reg() {
                         cg.place_f(v, V(nf));
                         nf += 1;
                     } else {
@@ -3085,7 +3349,7 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
             Err(e) => return Err(format!("{}: {e} (function too large for the far-branch layout)", f.name)),
         }
     }
-    debug_assert_eq!(epi_pos, base + body_len);
+    assert_eq!(epi_pos, base + body_len, "epilogue not at the end of the body");
     let mut relocs = reuse(&mut sc.out_relocs, 0, (0, RelocKind::Branch26, Sym::Func(0)));
     relocs.extend(cg.relocs.iter().map(|&(off, k, s)| (off + 4 * base as u32, k, s)));
     give(&mut sc.pro, pro);

@@ -565,6 +565,9 @@ impl<'a> Checker<'a> {
             self.out.c_vararg_elems.insert(self.out.procs.len(), t);
         }
         self.out.procs.push(ProcInfo {
+            target_op: None,
+            features: self.pending_features.take(),
+            force_inline: lit.inline == Some(true),
             name: pname,
             link_name,
             cc,

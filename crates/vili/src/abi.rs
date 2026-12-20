@@ -138,11 +138,63 @@ pub fn hfa(tt: &mut TypeTable, t: TypeId) -> Option<(Ty, u32)> {
     }
 }
 
+/// The homogeneous short-vector aggregate classification of `t` in the C convention
+/// (M7.5, AAPCS64 §5.9.5 and upstream `lbAbiArm64::is_homogenous_aggregate`): a `#simd`
+/// vector of 8 or 16 bytes, or an array or struct (without padding) whose members are
+/// all the same such vector. Returns the part type (`F64` holds an 8-byte vector's bits
+/// in a d register, `V128` a 16-byte one in a q register), its size and the member count.
+/// Upstream compares the LLVM vector types, so vectors with different lanes are not
+/// homogeneous; Vili requires identical `#simd` types.
+pub fn hva(tt: &mut TypeTable, t: TypeId) -> Option<(Ty, u32, u32)> {
+    fn rec(tt: &mut TypeTable, t: TypeId, key: &mut Option<TypeId>) -> Option<u32> {
+        let b = tt.base(t)?;
+        match tt.kind(b).clone() {
+            TypeKind::Simd { .. } => {
+                let size = tt.size_of(b).ok()?;
+                if size != 8 && size != 16 {
+                    return None;
+                }
+                match *key {
+                    None => *key = Some(b),
+                    Some(k) if tt.identical(k, b) => {}
+                    Some(_) => return None,
+                }
+                Some(1)
+            }
+            TypeKind::Array { len, elem } | TypeKind::EnumArray { len, elem, .. } => {
+                if len == 0 {
+                    return None;
+                }
+                rec(tt, elem, key)?.checked_mul(u32::try_from(len).ok()?)
+            }
+            TypeKind::Struct(s) if !s.raw_union && s.soa.is_none() => {
+                let mut n = 0u32;
+                for f in s.fields.iter() {
+                    n += rec(tt, f.ty, key)?;
+                }
+                (n > 0).then_some(n)
+            }
+            _ => None,
+        }
+    }
+    if !matches!(t.core(), Core::Simd | Core::Array | Core::EnumArray | Core::Struct) {
+        return None;
+    }
+    let mut key = None;
+    let n = rec(tt, t, &mut key)?;
+    let vsize = tt.size_of(key?).ok()? as u32;
+    // No padding.
+    if tt.size_of(t).ok()? != vsize as u64 * n as u64 {
+        return None;
+    }
+    Some((if vsize == 16 { Ty::V128 } else { Ty::F64 }, vsize, n))
+}
+
 /// Is `t` passed as an aggregate (not a single scalar register value)?
 pub fn is_aggregate(t: TypeId) -> bool {
-    // `#simd` vectors are memory aggregates in Vili (M4): lane operations are lowered
-    // per lane, and Odin-convention procedures pass them like arrays (Vili-internal; C
-    // signatures with vectors are refused by the checker).
+    // `#simd` vectors are memory aggregates in Vili (M4): Odin-convention procedures pass
+    // them like arrays (Vili-internal); the C convention passes vectors of 8 or 16 bytes
+    // in SIMD registers (M7.5, `hva`).
     matches!(
         t.core(),
         Core::String
@@ -157,6 +209,8 @@ pub fn is_aggregate(t: TypeId) -> bool {
             | Core::Simd
             | Core::EnumArray
             | Core::FixedDynArray
+            // M7.5: `{data, index}`.
+            | Core::SoaPointer
             // M7: in memory, like a struct of its backing type's size.
             | Core::BitField
             | Core::Complex(_)
@@ -223,6 +277,13 @@ pub fn classify_arg(tt: &mut TypeTable, t: TypeId, mode: Mode) -> Pass {
         return Pass::Scalar(scalar_param(tt, t, mode));
     }
     let size = tt.size_of(t).expect("checked types have a layout");
+    // C: short vectors and their homogeneous aggregates go in SIMD registers (M7.5).
+    if mode == Mode::C
+        && let Some((ty, vsize, n)) = hva(tt, t)
+        && n <= 4
+    {
+        return Pass::Parts((0..n).map(|i| Part { ty, off: i * vsize }).collect());
+    }
     if let Some((e, n)) = hfa(tt, t)
         && n <= 4
     {
@@ -258,18 +319,32 @@ struct Alloc {
     ngrn: u32,
     nsrn: u32,
     nsaa: u32,
+    /// Where this simulation puts each parameter (M7.5): a register (class, number) or a
+    /// stack offset; compared with the native backend's assignment (`check_locations`).
+    locs: Vec<Loc>,
+}
+
+/// A parameter location as [`Alloc`] predicts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Loc {
+    Reg { float: bool, n: u8 },
+    Stack(u32),
 }
 
 impl Alloc {
     fn push(&mut self, ty: Ty, ext: Ext) -> u32 {
         let idx = self.params.len() as u32;
         self.params.push(AbiParam { ty, ext });
-        let n = if ty.is_float() { &mut self.nsrn } else { &mut self.ngrn };
+        let float = ty.is_simd_reg();
+        let n = if float { &mut self.nsrn } else { &mut self.ngrn };
         if *n < 8 {
+            self.locs.push(Loc::Reg { float, n: *n as u8 });
             *n += 1;
         } else {
             let size = ty.bytes();
-            self.nsaa = self.nsaa.div_ceil(size) * size + size;
+            let off = self.nsaa.div_ceil(size) * size;
+            self.locs.push(Loc::Stack(off));
+            self.nsaa = off + size;
         }
         idx
     }
@@ -281,7 +356,7 @@ impl Alloc {
     }
     /// Add the parts of one aggregate as a unit; returns the index of the first part.
     fn parts(&mut self, parts: &[Part], align16: bool) -> u32 {
-        let float = parts[0].ty.is_float();
+        let float = parts[0].ty.is_simd_reg();
         let n = parts.len() as u32;
         // Darwin: a 16-byte-aligned aggregate (an `i128` in clang's and the official
         // compiler's lowering) takes the next two registers without the AAPCS64 C.9
@@ -313,7 +388,7 @@ pub fn lower_sig(tt: &mut TypeTable, params: &[TypeId], results: &[TypeId], mode
 /// [`lower_sig`] with an explicit choice of the `context` parameter: `"contextless"`
 /// procedures use the Odin rules without it (M4).
 pub fn lower_sig_ctx(tt: &mut TypeTable, params: &[TypeId], results: &[TypeId], mode: Mode, has_ctx: bool) -> Lowered {
-    let mut a = Alloc { params: Vec::new(), ngrn: 0, nsrn: 0, nsaa: 0 };
+    let mut a = Alloc { params: Vec::new(), ngrn: 0, nsrn: 0, nsaa: 0, locs: Vec::new() };
     // Results first: an indirect result occupies OIR parameter 0 (x8).
     let mut results_l = match results.len() {
         0 => Results::Single(RetPass::Void),
@@ -332,6 +407,7 @@ pub fn lower_sig_ctx(tt: &mut TypeTable, params: &[TypeId], results: &[TypeId], 
     let sret = matches!(results_l, Results::Single(RetPass::Sret) | Results::Split { last: RetPass::Sret, .. });
     if sret {
         a.params.push(AbiParam::new(Ty::Ptr)); // x8: does not consume x0
+        a.locs.push(Loc::Reg { float: false, n: 8 });
     }
     let mut lp = Vec::with_capacity(params.len());
     for &t in params {
@@ -366,7 +442,32 @@ pub fn lower_sig_ctx(tt: &mut TypeTable, params: &[TypeId], results: &[TypeId], 
     };
     // "contextless" procedures use the Odin aggregate rules without a context: C in OIR.
     let cc = if mode == Mode::Odin && has_ctx { CallConv::Odin } else { CallConv::C };
-    Lowered { sig: Sig { params: a.params, ret, rets, sret, cc }, params: lp, results: results_l, ctx }
+    let sig = Sig { params: a.params, ret, rets, sret, cc };
+    if cfg!(any(debug_assertions, test)) {
+        check_locations(&sig, &a.locs);
+    }
+    Lowered { sig, params: lp, results: results_l, ctx }
+}
+
+/// The filler placement above is only right if [`Alloc`] assigns registers and stack
+/// exactly as the backends do (M7.5: INVARIANTS §9 item 3; the two algorithms were
+/// duplicated with nothing comparing them). Checked in debug builds against the native
+/// backend's assignment, when it is built in.
+fn check_locations(sig: &Sig, locs: &[Loc]) {
+    #[cfg(feature = "native")]
+    {
+        use codegen_native::ParamLoc;
+        let backend: Vec<Loc> = codegen_native::param_locations(sig)
+            .into_iter()
+            .map(|l| match l {
+                ParamLoc::Reg { float, n } => Loc::Reg { float, n },
+                ParamLoc::Stack(o) => Loc::Stack(o),
+            })
+            .collect();
+        assert_eq!(locs, &backend[..], "abi::Alloc and the native backend place the parameters of {sig:?} differently");
+    }
+    #[cfg(not(feature = "native"))]
+    let _ = (sig, locs);
 }
 
 /// The tuple of several results: a struct with fields `0`, `1`, ... (natural layout).
@@ -389,6 +490,40 @@ mod tests {
     const I64: TypeId = TypeId::int(IntTy::I64);
     const I32: TypeId = TypeId::int(IntTy::I32);
     const U8: TypeId = TypeId::int(IntTy::U8);
+
+    /// M7.5: `abi::Alloc`'s register and stack assignment (which places the fillers) agrees
+    /// with the native backend's for many signatures mixing scalars, HFAs, small and 16-byte
+    /// aligned aggregates, indirect arguments and results, in both conventions
+    /// (`check_locations`, run by `lower_sig_ctx` in tests and debug builds).
+    #[test]
+    #[cfg(feature = "native")]
+    fn filler_placement_matches_the_backend() {
+        let mut tt = TypeTable::new();
+        let hfa4 = st(&mut tt, &[TypeId::F32; 4]);
+        let hfa3d = st(&mut tt, &[TypeId::F64; 3]);
+        let s3 = st(&mut tt, &[U8, U8, U8]);
+        let s12 = st(&mut tt, &[I32, I32, I32]);
+        let wide = TypeId::int(IntTy::I128);
+        let w2 = st(&mut tt, &[wide]);
+        let big = st(&mut tt, &[I64, I64, I64]);
+        let pool = [I64, I32, U8, TypeId::F64, TypeId::F32, hfa4, hfa3d, s3, s12, wide, w2, big, TypeId::STRING];
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..4000 {
+            let np = next(14);
+            let params: Vec<TypeId> = (0..np).map(|_| pool[next(pool.len())]).collect();
+            let nr = next(3);
+            let results: Vec<TypeId> = (0..nr).map(|_| pool[next(pool.len())]).collect();
+            let mode = if next(2) == 0 { Mode::C } else { Mode::Odin };
+            // Panics (with both assignments) on any difference.
+            lower_sig_ctx(&mut tt, &params, &results, mode, mode == Mode::Odin && next(2) == 0);
+        }
+    }
 
     #[test]
     fn classification() {

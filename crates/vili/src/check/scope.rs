@@ -221,6 +221,15 @@ impl<'a> Checker<'a> {
         (self.cur_pkg, self.cur_file) = prev;
     }
 
+    /// Whether the current file is the runner `vili test` generates (M7.5): it reads
+    /// `core:testing`'s private expected-assertion state, as upstream's runner (part of
+    /// that package) does. No source file can have its name: it does not end in `.odin`.
+    fn in_test_runner(&self) -> bool {
+        let Some(src) = &self.prog.source else { return false };
+        let Some(&start) = self.file.file_starts.get(self.cur_file) else { return false };
+        src.file_offset(start).1.ends_with(crate::loader::TEST_RUNNER_FILE)
+    }
+
     /// A member `name` of package `pkg` (resolved on demand).
     /// `at_span` is the selector's position (upstream reports there).
     pub(super) fn pkg_member(&mut self, pkg: usize, name: &Name, at_span: Span) -> PResult<SymId> {
@@ -228,6 +237,12 @@ impl<'a> Checker<'a> {
             let pname = self.nm(&self.file.packages[pkg].name).to_string();
             return err(at(at_span), Category::Undeclared, format!("'{}' is not declared by '{pname}'", self.nm(name)));
         };
+        // A declaration another package cannot see (M7.5, upstream `is_entity_exported`;
+        // found by M7's sweep of upstream tests).
+        if pkg != self.cur_pkg && (self.not_exported.contains(&s) || self.nm(name) == "_") && !self.in_test_runner() {
+            let pname = self.nm(&self.file.packages[pkg].name).to_string();
+            return err(at(at_span), Category::InvalidOp, format!("'{}' is not exported by '{pname}'", self.nm(name)));
+        }
         self.resolve_sym(s)?;
         Ok(s)
     }

@@ -17,11 +17,8 @@ impl<'a> Lower<'a> {
     /// `e` (of type `from`) converted to `any`.
     pub(super) fn box_any(&mut self, e: &'a Expr, from: TypeId) -> V {
         if self.ck.any_refs.contains(&self.ck.key(e.id.0)) {
-            let p = match self.place(e) {
-                Place::Var(var) => Some(self.var_addr(var)),
-                Place::Mem(p) => Some(p),
-                Place::Discard | Place::Map { .. } | Place::Swizzle { .. } | Place::Soa { .. } | Place::BitField { .. } => None,
-            };
+            let p = self.place(e);
+            let p = self.place_addr(p);
             if let Some(p) = p {
                 return self.make_any(p, from);
             }
@@ -279,7 +276,7 @@ impl<'a> Lower<'a> {
                 }
                 _ => {}
             },
-            TypeKind::Pointer(e) | TypeKind::MultiPointer(e) => {
+            TypeKind::Pointer(e) | TypeKind::MultiPointer(e) | TypeKind::SoaPointer(e) => {
                 let o = f(self, "elem");
                 self.ti_addr(&mut rec, o, TiEntry::Type(e));
             }
@@ -475,6 +472,7 @@ fn record_name(tt: &TypeTable, t: TypeId) -> &'static str {
         },
         TypeKind::Pointer(_) => "Type_Info_Pointer",
         TypeKind::MultiPointer(_) => "Type_Info_Multi_Pointer",
+        TypeKind::SoaPointer(_) => "Type_Info_Soa_Pointer",
         TypeKind::Array { .. } => "Type_Info_Array",
         TypeKind::Slice(_) => "Type_Info_Slice",
         TypeKind::DynArray(_) => "Type_Info_Dynamic_Array",

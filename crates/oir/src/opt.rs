@@ -205,6 +205,20 @@ fn each_operand_mut(args_buf: &mut [ValueId], k: &mut InstKind, mut f: impl FnMu
             f(len)
         }
         InstKind::Alloca { size, .. } => f(size),
+        InstKind::VBin { a, b, .. } | InstKind::VCmp { a, b, .. } => {
+            f(a);
+            f(b);
+        }
+        InstKind::VUn { a, .. } | InstKind::VSplat { a, .. } => f(a),
+        InstKind::VInsert { v, a, .. } => {
+            f(v);
+            f(a);
+        }
+        InstKind::VSelect { mask, a, b } => {
+            f(mask);
+            f(a);
+            f(b);
+        }
         InstKind::Iconst { .. }
         | InstKind::Fconst { .. }
         | InstKind::LocalGet(_)
@@ -472,6 +486,8 @@ pub fn optimize(m: &Module, f: &mut Func, sc: &mut OptScratch) -> OptStats {
                                 inst.kind = InstKind::Cast { op, from: ft, to: ty, a: v };
                                 st.forwarded_loads += 1;
                             }
+                            // No vector constant exists in OIR (M7.5): the load stays.
+                            Some(None) if ty == Ty::V128 => push_fact(&mut sc.facts, Fact::Val { slot: s, off: at, ty, v: r }),
                             Some(None) => {
                                 inst.kind = if ty.is_float() { InstKind::Fconst { ty, value: 0.0 } } else { InstKind::Iconst { ty, imm: 0 } };
                                 if is_int(ty) {
@@ -867,7 +883,13 @@ fn dce(m: &Module, f: &Func, sc: &mut OptScratch, st: &mut OptStats) {
                     | InstKind::Un { .. }
                     | InstKind::Icmp { .. }
                     | InstKind::Fcmp { .. }
-                    | InstKind::Cast { .. } => true,
+                    | InstKind::Cast { .. }
+                    | InstKind::VBin { .. }
+                    | InstKind::VUn { .. }
+                    | InstKind::VCmp { .. }
+                    | InstKind::VSplat { .. }
+                    | InstKind::VInsert { .. }
+                    | InstKind::VSelect { .. } => true,
                     InstKind::StaticAddr(s) => !m.statics[s.index()].thread_local,
                     InstKind::Bin { op, .. } => !matches!(op, BinOp::SDiv | BinOp::UDiv | BinOp::SRem | BinOp::URem),
                     InstKind::Load { ptr, .. } => matches!(sc.ptr[ptr.index()], Ptr::Slot(s, _) if !sc.escaped[s as usize]),

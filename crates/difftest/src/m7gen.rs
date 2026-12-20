@@ -14,7 +14,12 @@
 //! * foreign calls: libc procedures returning structs, out-pointers, float varargs;
 //! * compile-time evaluation: big untyped constants, `when`, `size_of`/`offset_of`;
 //! * register pressure: many parameters and values live across calls;
-//! * M7 types: `bit_field`, `#soa` arrays, array arithmetic, `swizzle`.
+//! * M7 types: `bit_field`, `#soa` arrays, array arithmetic, `swizzle`;
+//! * M7.5 (`m75types`): `#simd` vectors of every integer lane type and of floats through
+//!   their operators and the `simd_*` intrinsics (saturating arithmetic, per-lane shifts,
+//!   comparisons and `select`, shuffles, lane rotation, extract/replace, reductions); bit_sets
+//!   wider than 64 bits; `#soa` pointers, `for &v in` over `#soa` arrays and
+//!   `#soa[dynamic; N]`; elements of constant aggregates, union elements included.
 //!
 //! Programs use `base:runtime` (Vili's `--runtime` mode) and print through libc `printf`.
 //! Every value is defined: indices are reduced modulo lengths at run time, divisors are
@@ -94,7 +99,8 @@ struct Snippet {
 }
 
 fn snippet(r: &mut Rng, i: usize) -> Snippet {
-    let kinds: &[fn(&mut Rng, usize) -> String] = &[poly, aggregate, aliasing, control, conversions, dynamic, atomics, ffi, consts, pressure, m7types];
+    let kinds: &[fn(&mut Rng, usize) -> String] =
+        &[poly, aggregate, aliasing, control, conversions, dynamic, atomics, ffi, consts, pressure, m7types, m75types];
     let k = r.below(kinds.len());
     Snippet { text: kinds[k](r, i) }
 }
@@ -561,10 +567,107 @@ snip_{i} :: proc() {{
     )
 }
 
+/// M7.5 constructs (module docs). Integer lanes fill 8 or 16 bytes; shift counts are
+/// below the lane width and shuffle indices are in range, so every value is defined.
+fn m75types(r: &mut Rng, i: usize) -> String {
+    let seed = r.next();
+    let lanes: &[(&str, &str)] = &[("i8", "u8"), ("u8", "u8"), ("i16", "u16"), ("u16", "u16"), ("i32", "u32"), ("u32", "u32"), ("i64", "u64"), ("u64", "u64")];
+    let (t, ut) = lanes[r.below(lanes.len())];
+    let b = bits(t) as usize;
+    let n = if r.below(2) == 0 && b < 64 { 64 / b } else { 128 / b };
+    let a: Vec<String> = (0..n).map(|_| lit(r, t)).collect();
+    let bv: Vec<String> = (0..n).map(|_| lit(r, t)).collect();
+    let sh: Vec<String> = (0..n).map(|_| format!("{}", r.below(b))).collect();
+    let mask = lit(r, t);
+    let shuf: Vec<String> = (0..n).map(|_| format!("{}", r.below(2 * n))).collect();
+    let (x, rot) = (r.below(n), 1 + r.below(n - 1));
+    let rep = lit(r, t);
+    let fl: Vec<String> = (0..4).map(|_| format!("{}.{}", r.below(200) as i64 - 100, r.below(100))).collect();
+    let fm: Vec<String> = (0..4).map(|_| format!("{}.{}", r.below(9) + 1, r.below(100))).collect();
+    let bits_set: Vec<String> = (0..1 + r.below(6)).map(|_| format!("{}", r.below(200))).collect();
+    let m = 2 + r.below(5);
+    let cv: Vec<String> = (0..4).map(|_| format!("{}", r.below(1000))).collect();
+    let (ci, cu) = (r.below(4), r.below(3));
+    format!(
+        "V_{i} :: #simd[{n}]{t}
+U_{i} :: #simd[{n}]{ut}
+Q_{i} :: struct {{ k: i32, w: f32 }}
+W_{i} :: union {{ int, f32 }}
+CA_{i} :: [4]int{{{cv}}}
+CU_{i} :: [3]W_{i}{{1, f32(2.5), 3}}
+snip_{i} :: proc() {{
+	acc: u64 = {seed}
+	a := V_{i}{{{a}}}
+	b := V_{i}{{{bv}}}
+	sh := U_{i}{{{sh}}}
+	vs := [?]V_{i}{{
+		intrinsics.simd_saturating_add(a, b),
+		intrinsics.simd_saturating_sub(a, b),
+		intrinsics.simd_shl(a, sh),
+		intrinsics.simd_shr(b, sh),
+		intrinsics.simd_min(a, b),
+		intrinsics.simd_max(a, b),
+		intrinsics.simd_select(intrinsics.simd_lanes_lt(a, b), a, b),
+		a * b + a - (b & {mask}),
+		intrinsics.simd_shuffle(a, b, {shuf}),
+		intrinsics.simd_lanes_rotate_left(a, {rot}),
+		intrinsics.simd_lanes_reverse(b),
+		intrinsics.simd_replace(a, {x}, {rep}),
+		intrinsics.simd_bit_and_not(a, b) ~ (a | b),
+	}}
+	for v in vs {{
+		for e in transmute([{n}]{t})v {{ mix(&acc, u64(e)) }}
+	}}
+	mix(&acc, u64(intrinsics.simd_extract(b, {x})))
+	mix(&acc, u64(intrinsics.simd_reduce_xor(a * b)))
+	mix(&acc, u64(intrinsics.simd_reduce_add_ordered(a)))
+	mix(&acc, u64(intrinsics.simd_reduce_max(b)))
+	fa := #simd[4]f32{{{fl}}}
+	fb := #simd[4]f32{{{fm}}}
+	fs := [?]#simd[4]f32{{fa + fb, fa * fb, fa / fb, intrinsics.simd_min(fa, fb), intrinsics.simd_abs(fa), intrinsics.simd_neg(fb)}}
+	for v in fs {{
+		for e in transmute([4]u32)v {{ mix(&acc, u64(e)) }}
+	}}
+	big: bit_set[0..<256; [4]u64]
+	for k in ([?]int{{{bits_set}}}) {{ big += {{k}} }}
+	big2 := big ~ {{3, 130, 255}}
+	mix(&acc, u64(card(big))); mix(&acc, u64(card(big2))); mix(&acc, u64(130 in big2))
+	for k in 0..<256 {{ if k in big2 {{ mix(&acc, u64(k)) }} }}
+	soa: #soa[{m}]Q_{i}
+	for &q, k in soa {{ q.k = i32(k) * 7 - 3; q.w = f32(k) * 1.5 }}
+	sp := &soa[{m} - 1]
+	sp.k += 100
+	for q in soa {{ mix(&acc, u64(q.k)); mix(&acc, u64(transmute(u32)q.w)) }}
+	fd: [dynamic; {m}]int
+	for k in 0..<{m} + 3 {{ if len(fd) < cap(fd) {{ append(&fd, k * k) }} }}
+	for v in fd {{ mix(&acc, u64(v)) }}
+	mix(&acc, u64(CA_{i}[{ci}])); mix(&acc, u64(len(CA_{i})))
+	switch w in CU_{i}[{cu}] {{
+	case int: mix(&acc, u64(w))
+	case f32: mix(&acc, u64(transmute(u32)w))
+	}}
+	report(\"snip_{i}\", acc)
+}}
+",
+        a = a.join(", "),
+        bv = bv.join(", "),
+        sh = sh.join(", "),
+        shuf = shuf.join(", "),
+        fl = fl.join(", "),
+        fm = fm.join(", "),
+        bits_set = bits_set.join(", "),
+        cv = cv.join(", "),
+    )
+}
+
 /// One error, as a procedure (with the error at a known place) for `--invalid`.
 fn invalid(r: &mut Rng) -> String {
     let n = r.below(1000);
-    let body = match r.below(26) {
+    let body = match r.below(30) {
+        26 => format!("\tA :: struct {{ x: int }}\n\tB :: struct {{ x: f32, y: int }}\n\tS :: struct {{ using a: A, using b: B }}\n\ts: S\n\t_ = s.y + {n}"),
+        27 => format!("\tU :: union {{ int, f32 }}\n\tUA :: [2]U{{{n}, f32(1)}}\n\t_ = UA[0].(int)"),
+        28 => format!("\tv: #simd[{}]i32\n\t_ = v", 3 + 2 * (n % 2)),
+        29 => format!("\tv: #simd[4]u128\n\t_ = v[{}]", n % 4),
         14 => format!("\tlim :: proc(x: $T) -> T where size_of(T) < 4 {{ return x }}\n\t_ = lim(i64({n}))"),
         15 => format!("\tv := [4]i32{{1, 2, 3, {n}}}\n\t_ = swizzle(v, 0, {})", 4 + n % 3),
         16 => "\tE :: enum { A, B, C }\n\te := [E]int{.A = 1, .C = 2}\n\t_ = e".to_string(),
@@ -657,16 +760,7 @@ fn check_valid(env: &Env, path: &Path, name: &str) -> Outcome {
 
 /// `path(line:col)` of the first diagnostic.
 fn first_pos(text: &str) -> Option<(u32, u32)> {
-    for line in text.lines() {
-        let Some(open) = line.find(".odin(") else { continue };
-        if line.contains(" Warning:") {
-            continue; // official's atomics analysis warns before its errors
-        }
-        let rest = &line[open + 6..];
-        let (l, c) = rest[..rest.find(')')?].split_once(':')?;
-        return Some((l.parse().ok()?, c.parse().ok()?));
-    }
-    None
+    crate::first_diag(text).map(|(l, c, _)| (l, c))
 }
 
 fn check_invalid(env: &Env, path: &Path) -> Outcome {

@@ -16,6 +16,44 @@ impl<'a> Lower<'a> {
             return self.simd(op, e);
         }
         match i {
+            // `fused_mul_add` and `sqrt` of `#simd` vectors (M7.5): the C library's
+            // correctly rounded `fma`/`fmaf` (upstream: `llvm.fma`, the same function) and
+            // `fsqrt`, lane by lane for vectors.
+            Intr::FusedMulAdd | Intr::Sqrt if i == Intr::FusedMulAdd || t.core() == Core::Simd => {
+                let nargs = if i == Intr::Sqrt { 1 } else { 3 };
+                let tys = vec![t; nargs];
+                let vals = self.vals_list(&args[..nargs], Some(&tys));
+                let simd = (t.core() == Core::Simd).then(|| self.simd_parts(t));
+                let (n, elem) = simd.unwrap_or((1, t));
+                let ety = self.sty(elem);
+                let lane = |s: &mut Self, xs: &[ValueId]| -> ValueId {
+                    if i == Intr::Sqrt {
+                        return s.b.ins(InstKind::Un { op: UnOp::FSqrt, ty: ety, a: xs[0] }, ety);
+                    }
+                    let p = AbiParam::new(ety);
+                    let f = s.libc(if ety == Ty::F32 { "fmaf" } else { "fma" }, vec![p, p, p], Some(p));
+                    s.b.call_extern(f, xs, 3, Some(ety)).expect("fma result")
+                };
+                if simd.is_none() {
+                    let xs: Vec<ValueId> = vals.into_iter().map(Self::scalar).collect();
+                    let r = lane(self, &xs);
+                    return vec![(V::S(r), t)];
+                }
+                let ps: Vec<ValueId> = vals.into_iter().map(|v| self.mem_of(v, t)).collect();
+                let es = self.size(elem);
+                let slot = self.temp(t);
+                let res = self.slot_addr(slot);
+                for k in 0..n {
+                    let xs: Vec<ValueId> = ps.iter().map(|&p| self.load(ety, p, k * es)).collect();
+                    let r = lane(self, &xs);
+                    self.store_at(ety, res, k * es, r);
+                }
+                vec![(V::M(self.slot_addr(slot)), t)]
+            }
+            Intr::SoaCopyFromSlice => {
+                self.soa_copy_from_slice(args[0], args[1], args[2]);
+                Vec::new()
+            }
             Intr::CpuRelax => {
                 self.b.ins_void(InstKind::SpinHint);
                 Vec::new()
@@ -193,6 +231,12 @@ impl<'a> Lower<'a> {
             Intr::OverflowAdd | Intr::OverflowSub | Intr::OverflowMul => {
                 let vt = self.ty(args[0]);
                 let vt = if vt.is_untyped() { self.ty(args[1]) } else { vt };
+                // 128-bit operands (M7.5: an internal error, found by tests/core/runtime).
+                if is_wide(vt) {
+                    let vals = self.vals_list(&args, Some(&[vt, vt]));
+                    let (r, ovf) = self.wide_overflow(i, vt, vals[0], vals[1]);
+                    return vec![(r, vt), (V::S(ovf), TypeId::BOOL)];
+                }
                 let vals: Vec<ValueId> = self.vals_list(&args, Some(&[vt, vt])).into_iter().map(Self::scalar).collect();
                 let (r, ovf) = self.overflow(i, vt, vals[0], vals[1]);
                 vec![(V::S(r), vt), (V::S(ovf), TypeId::BOOL)]
@@ -276,15 +320,10 @@ impl<'a> Lower<'a> {
             Intr::CountLeadingZeros => un(self, UnOp::Clz, x),
             Intr::Sqrt => un(self, UnOp::FSqrt, x),
             Intr::ByteSwap if ty.is_float() => {
-                // Reinterpret through memory.
                 let it = if ty == Ty::F32 { Ty::I32 } else { Ty::I64 };
-                let s = self.raw_temp(ty.bytes(), ty.bytes());
-                let a = self.slot_addr(s);
-                self.store_at(ty, a, 0, x);
-                let bits = self.load(it, a, 0);
+                let bits = self.bits_as(ty, it, x);
                 let sw = self.b.ins(InstKind::Un { op: UnOp::Bswap, ty: it, a: bits }, it);
-                self.store_at(it, a, 0, sw);
-                self.load(ty, a, 0)
+                self.bits_as(it, ty, sw)
             }
             Intr::ByteSwap => un(self, UnOp::Bswap, x),
             Intr::ReverseBits => self.reverse_bits(ty, x),
@@ -426,14 +465,7 @@ impl<'a> Lower<'a> {
         let x = Self::scalar(v);
         match st {
             Ty::Ptr => self.b.ins(InstKind::Cast { op: CastOp::PtrToInt, from: Ty::Ptr, to: Ty::I64, a: x }, Ty::I64),
-            Ty::F32 | Ty::F64 => {
-                // OIR has no bitcast: through a temporary.
-                let n = st.bytes();
-                let s = self.raw_temp(n, n);
-                let p = self.slot_addr(s);
-                self.b.ins_void(InstKind::Store { ty: st, ptr: p, off: 0, val: x });
-                self.b.ins(InstKind::Load { ty: bt, ptr: p, off: 0 }, bt)
-            }
+            Ty::F32 | Ty::F64 => self.bits_as(st, bt, x),
             _ => x,
         }
     }
@@ -444,13 +476,7 @@ impl<'a> Lower<'a> {
         let bt = self.atomic_ty(t);
         V::S(match st {
             Ty::Ptr => self.b.ins(InstKind::Cast { op: CastOp::IntToPtr, from: Ty::I64, to: Ty::Ptr, a: bits }, Ty::Ptr),
-            Ty::F32 | Ty::F64 => {
-                let n = st.bytes();
-                let s = self.raw_temp(n, n);
-                let p = self.slot_addr(s);
-                self.b.ins_void(InstKind::Store { ty: bt, ptr: p, off: 0, val: bits });
-                self.b.ins(InstKind::Load { ty: st, ptr: p, off: 0 }, st)
-            }
+            Ty::F32 | Ty::F64 => self.bits_as(bt, st, bits),
             _ => bits,
         })
     }

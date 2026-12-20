@@ -119,7 +119,14 @@ impl<'a> Checker<'a> {
             ExprKind::HexFloat(bits) => Ok(Operand::value(TypeId::UNTYPED_FLOAT, Some(ConstVal::Float(FVal::F64(f64::from_bits(self.file.hex_bits(bits))))))),
             ExprKind::Rune(r) => Ok(Operand::value(TypeId::UNTYPED_RUNE, Some(ConstVal::Int(BigInt::from_i128(r as i128))))),
             ExprKind::Str(s) => Ok(Operand::value(TypeId::UNTYPED_STRING, Some(ConstVal::Str(Rc::from(self.file.lit(s)))))),
-            ExprKind::Paren(inner) | ExprKind::InlineCall { x: inner, .. } => self.expr(self.ex(inner), hint),
+            ExprKind::Paren(inner) => self.expr(self.ex(inner), hint),
+            ExprKind::InlineCall { x: inner, inline } => {
+                // Read by the call it wraps (M7.5).
+                self.inline_call = Some(inline);
+                let r = self.expr(self.ex(inner), hint);
+                self.inline_call = None;
+                r
+            }
             ExprKind::Asm => err(at(e.span), Category::Unsupported, "inline assembly ('asm') is not supported by Vili yet"),
             ExprKind::MustTail(_) => err(at(e.span), Category::Unsupported, "'#must_tail' calls are not supported by Vili yet"),
             ExprKind::Ident(sym) => {
@@ -143,7 +150,7 @@ impl<'a> Checker<'a> {
                 let c = self.ex(cond);
                 let co = self.expr(c, Some(TypeId::BOOL))?;
                 let Some(ConstVal::Bool(t)) = co.val.filter(|_| co.ty.is_boolean()) else {
-                    return err(at(c.span), Category::InvalidOp, format!("Non-constant boolean 'when' condition: '{}'", self.text(c)));
+                    return self.not_constant(c, c.span, Category::InvalidOp, format!("Non-constant boolean 'when' condition: '{}'", self.text(c)));
                 };
                 let chosen = self.ex(if t { then_ } else { else_ });
                 let o = self.expr(chosen, hint)?;
@@ -158,8 +165,11 @@ impl<'a> Checker<'a> {
             ExprKind::Binary { op, op_span, l, r } => {
                 let (l, r) = (self.ex(l), self.ex(r));
                 if op.is_logical() {
+                    let mark = self.deferred_calls.len();
                     let lo = self.expr(l, Some(TypeId::BOOL))?;
                     let ro = self.expr(r, Some(TypeId::BOOL))?;
+                    self.no_deferred_call(mark, l, "within logical binary expressions")?;
+                    self.no_deferred_call(mark, r, "within logical binary expressions")?;
                     for (x, o) in [(l, &lo), (r, &ro)] {
                         self.expect_value(x, o)?;
                         if matches!(o.ty.core(), Core::Array | Core::EnumArray) {
@@ -216,6 +226,7 @@ impl<'a> Checker<'a> {
             ExprKind::Ternary { cond, then_, else_ } => {
                 let (cond, then_, else_) = (self.ex(cond), self.ex(then_), self.ex(else_));
                 self.condition(cond, "ternary")?;
+                let mark = self.deferred_calls.len();
                 let a = self.expr(then_, hint)?;
                 // Without a hint, a typed first branch is the hint of the second (upstream
                 // `check_ternary_if_expr`; M5.5, found by `--check-all` in core:mem:
@@ -225,6 +236,8 @@ impl<'a> Checker<'a> {
                     h => h,
                 };
                 let b = self.expr(else_, else_hint)?;
+                self.no_deferred_call(mark, then_, "within ternary expressions")?;
+                self.no_deferred_call(mark, else_, "within ternary expressions")?;
                 self.expect_value(then_, &a)?;
                 self.expect_value(else_, &b)?;
                 // Two typed branches that both convert to a (non-`any`) hint take its type
@@ -319,20 +332,12 @@ impl<'a> Checker<'a> {
         let Some(crate::types::TypeKind::BitSet { elem, lo, hi, .. }) = self.base_kind(ro.ty) else {
             return err(at(op_span), Category::InvalidOp, format!("Expected a bit_set on the right of '{}', got '{}'", op.symbol(), self.tname(ro.ty)));
         };
-        if self.out.tt.is_wide_bit_set(ro.ty) {
-            return err(
-                at(op_span),
-                Category::Unsupported,
-                "operations on bit_sets of more than 64 bits are not supported by Vili yet (only copies, transmutes and 'for in')",
-            );
-        }
         let lo_ = self.expr(l, Some(elem))?;
         self.expect_value_for(l, &lo_, elem)?;
         self.convert(l, &lo_, elem, "'in' expression")?;
         if let (Some(ConstVal::Int(x)), Some(ConstVal::Int(m))) = (self.out.const_of(l.id).cloned(), &ro.val) {
             let x = x.to_i128().unwrap_or(i128::MAX);
-            let m = m.to_i128().unwrap_or(0) as u128;
-            let inside = x >= lo as i128 && x <= hi as i128 && (m >> (x - lo as i128)) & 1 == 1;
+            let inside = x >= lo as i128 && x <= hi as i128 && m.shr((x - lo as i128) as u64).is_odd();
             return Ok(Operand::value(TypeId::UNTYPED_BOOL, Some(ConstVal::Bool(inside == (op == BinaryOp::In)))));
         }
         Ok(Operand::value(TypeId::BOOL, None))
@@ -400,11 +405,13 @@ impl<'a> Checker<'a> {
                 // A union against one of its variants (M5, upstream `check_comparison`: either
                 // operand assignable to the other's type): the variant converts to the union
                 // (core:os `read_err == .EOF`).
-                if lt.core() == Core::Union && rt.core() != Core::Union && self.implicitly(rt, lt) {
+                // M7.5 (tests/core/archive): a variant that is itself a union too
+                // (`archive.Error` against `compress.Error(..)`).
+                if lt.core() == Core::Union && self.implicitly(rt, lt) {
                     self.convert(r, ro, lt, "binary expression")?;
                     return Ok(lt);
                 }
-                if rt.core() == Core::Union && lt.core() != Core::Union && self.implicitly(lt, rt) {
+                if rt.core() == Core::Union && self.implicitly(lt, rt) {
                     self.convert(l, lo, rt, "binary expression")?;
                     return Ok(rt);
                 }
@@ -458,7 +465,7 @@ impl<'a> Checker<'a> {
 
     /// Upstream `arg_is_deferrable_untyped_expr`: an implicit selector, a compound literal
     /// without a type (or its address), or a ternary of such.
-    fn deferrable_untyped(&self, e: &Expr) -> bool {
+    pub(super) fn deferrable_untyped(&self, e: &Expr) -> bool {
         match strip_parens(self.file, e).kind {
             ExprKind::ImplicitSel(_) => true,
             ExprKind::Compound { ty: None, .. } => true,
@@ -527,13 +534,6 @@ impl<'a> Checker<'a> {
         let rv = self.out.const_of(r.id).cloned().or(ro.val.clone());
         let lv = lv.map(|v| self.coerce_untyped(&v, lo.ty, t));
         let rv = rv.map(|v| self.coerce_untyped(&v, ro.ty, t));
-        if self.out.tt.is_wide_bit_set(t) {
-            return err(
-                at(op_span),
-                Category::Unsupported,
-                "operations on bit_sets of more than 64 bits are not supported by Vili yet (only copies, transmutes and 'for in')",
-            );
-        }
         if op.is_comparison() {
             let ordered = !matches!(op, BinaryOp::Eq | BinaryOp::NotEq);
             let nil_cmp = (lo.ty == TypeId::UNTYPED_NIL || ro.ty == TypeId::UNTYPED_NIL) && !ordered;
@@ -566,10 +566,13 @@ impl<'a> Checker<'a> {
                 Core::Pointer | Core::MultiPointer | Core::Rawptr | Core::Typeid => true,
                 // Procedure values: `==` and `!=` (M5).
                 Core::Proc if !ordered => true,
-                Core::Struct | Core::Array | Core::Union | Core::BitField if !ordered => self.out.tt.comparable(t),
+                // `#soa` pointers (M7.5): by array address and index.
+                Core::SoaPointer if !ordered => true,
+                // Enumerated arrays too (M7.5: `[Dim]int == [Dim]int` was refused).
+                Core::Struct | Core::Array | Core::EnumArray | Core::Union | Core::BitField if !ordered => self.out.tt.comparable(t),
                 // Complex and quaternion values are not ordered (upstream `is_type_ordered`).
                 _ if ordered => t.native().is_numeric() || t.native().core() == Core::F16,
-                _ => numeric_like(t.native()) || t.is_boolean(),
+                _ => t.native().is_numeric_like() || t.is_boolean(),
             };
             if !ok {
                 let lt = lo.ty.default_type();
@@ -593,15 +596,15 @@ impl<'a> Checker<'a> {
             let res_ty = if lo.ty.is_untyped() && ro.ty.is_untyped() { TypeId::UNTYPED_BOOL } else { TypeId::BOOL };
             if t.core() == Core::BitSet {
                 if let (Some(ConstVal::Int(a)), Some(ConstVal::Int(b))) = (&lv, &rv) {
-                    // bit_sets above 64 bits are refused before folding.
-                    let (a, b) = (a.to_i128().expect("a bit_set of at most 64 bits"), b.to_i128().expect("a bit_set of at most 64 bits"));
+                    // Any width (M7.5: array-backed sets): subset is `a &~ b == 0`.
+                    let sub = |x: &BigInt, y: &BigInt| x.bitwise(y, |p, q| p & !q).is_zero();
                     let v = match op {
                         BinaryOp::Eq => a == b,
                         BinaryOp::NotEq => a != b,
-                        BinaryOp::LtEq => a & !b == 0,
-                        BinaryOp::GtEq => b & !a == 0,
-                        BinaryOp::Lt => a & !b == 0 && a != b,
-                        _ => b & !a == 0 && a != b,
+                        BinaryOp::LtEq => sub(a, b),
+                        BinaryOp::GtEq => sub(b, a),
+                        BinaryOp::Lt => sub(a, b) && a != b,
+                        _ => sub(b, a) && a != b,
                     };
                     return Ok(Operand::value(TypeId::BOOL, Some(ConstVal::Bool(v))));
                 }
@@ -623,6 +626,16 @@ impl<'a> Checker<'a> {
             if let (Some(a), Some(b)) = (&lv, &rv) {
                 return Ok(Operand::value(res_ty, Some(ConstVal::Bool(fold_compare(op, a, b)))));
             }
+            // Two constant compound literals of an array type whose elements are constant
+            // types (M7.5, `constagg`; upstream `check_comparison`, `is_type_constant_type`).
+            if matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
+                && matches!(t.core(), Core::Array | Core::EnumArray)
+                && self.is_constant_type(t)
+                && let (Some(a), Some(b)) = (self.const_lit_of(l), self.const_lit_of(r))
+                && let Some(v) = self.compare_const_lits(op, a, b)
+            {
+                return Ok(Operand::value(TypeId::BOOL, Some(ConstVal::Bool(v))));
+            }
             return Ok(Operand::value(TypeId::BOOL, None));
         }
         // Arithmetic / bitwise.
@@ -639,15 +652,13 @@ impl<'a> Checker<'a> {
                 _ => return err(at(op_span), Category::InvalidOp, format!("Operator '{}' is not allowed with bit_set values", op.symbol())),
             }
             if let (Some(ConstVal::Int(a)), Some(ConstVal::Int(b))) = (&lv, &rv) {
-                // bit_sets above 64 bits are refused before folding.
-                let (a, b) = (a.to_i128().expect("a bit_set of at most 64 bits"), b.to_i128().expect("a bit_set of at most 64 bits"));
                 let v = match op {
-                    BinaryOp::Or | BinaryOp::Add => a | b,
-                    BinaryOp::And => a & b,
-                    BinaryOp::Xor => a ^ b,
-                    _ => a & !b,
+                    BinaryOp::Or | BinaryOp::Add => a.bitwise(b, |p, q| p | q),
+                    BinaryOp::And => a.bitwise(b, |p, q| p & q),
+                    BinaryOp::Xor => a.bitwise(b, |p, q| p ^ q),
+                    _ => a.bitwise(b, |p, q| p & !q),
                 };
-                return Ok(Operand::value(t, Some(ConstVal::Int(BigInt::from_i128(v)))));
+                return Ok(Operand::value(t, Some(ConstVal::Int(v))));
             }
             return Ok(Operand::value(t, None));
         }
@@ -674,7 +685,7 @@ impl<'a> Checker<'a> {
         let num = if t.core() == Core::Enum { self.enum_base(t) } else { t.native() };
         match op {
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Quo => {
-                if !numeric_like(num) {
+                if !num.is_numeric_like() {
                     return err(at(op_span), Category::InvalidOp, format!("Operator '{}' is only allowed with numeric expressions", op.symbol()));
                 }
             }
@@ -846,6 +857,9 @@ impl<'a> Checker<'a> {
                     self.convert(x, &o, t, "ternary expression")?;
                 }
             }
+            // `simd_reduce_any/all` (M7.5) give an untyped boolean: it takes the boolean
+            // type of its context.
+            ExprKind::Call { .. } if t.is_boolean() => {}
             _ => return err(at(e.span), Category::Unsupported, "this untyped non-constant expression is not supported by Vili yet"),
         }
         self.out.set_ty(e.id, t);
@@ -858,8 +872,12 @@ impl<'a> Checker<'a> {
         let ts: Vec<TypeId> = match self.base_kind(o.ty) {
             Some(crate::types::TypeKind::Struct(st)) if st.soa.is_none() => st.fields.iter().map(|f| f.ty).collect(),
             Some(crate::types::TypeKind::Array { len, elem }) => {
-                if len > 1 << 12 {
-                    return err(at(e.span), Category::Unsupported, "'**' of an array of more than 4096 elements is not supported by Vili");
+                if len > super::limits::MAX_EXPAND_VALUES {
+                    return err(
+                        at(e.span),
+                        Category::Unsupported,
+                        format!("'**' of an array of more than {} elements is not supported by Vili", super::limits::MAX_EXPAND_VALUES),
+                    );
                 }
                 vec![elem; len as usize]
             }
@@ -905,7 +923,7 @@ impl<'a> Checker<'a> {
                     return err(at(e.span), Category::Unsupported, format!("unary operators on '{}' values are not supported by Vili yet", self.tname(t)));
                 }
                 // An enum through its base integer (upstream `is_type_numeric`, M7).
-                if !(numeric_like(t.native()) || t.core() == Core::Enum) {
+                if !(t.native().is_numeric_like() || t.core() == Core::Enum) {
                     return err(
                         at(e.span),
                         Category::InvalidOp,
@@ -949,21 +967,16 @@ impl<'a> Checker<'a> {
                 ))
             }
             UnaryOp::BitNot if matches!(t.core(), Core::Array | Core::EnumArray | Core::Simd) => self.array_unary(e, op, t),
-            UnaryOp::BitNot if self.out.tt.is_wide_bit_set(t) => err(
-                at(e.span),
-                Category::Unsupported,
-                "operations on bit_sets of more than 64 bits are not supported by Vili yet (only copies, transmutes and 'for in')",
-            ),
-            // The complement within the set's range (M7: core:rexcode `~Feature_Set{}`; Vili
-            // refused `~` on every bit_set, though the lowering had it).
+            // The complement within the set (M7: core:rexcode `~Feature_Set{}`; Vili refused
+            // `~` on every bit_set, though the lowering had it). M7.5: upstream
+            // `exact_bit_set_all_set_mask`: bits no member names are cleared too.
             UnaryOp::BitNot if t.core() == Core::BitSet => {
-                let Some(crate::types::TypeKind::BitSet { lo, hi, .. }) = self.base_kind(t) else { unreachable!("a bit_set") };
-                let bits = (hi - lo + 1) as u32;
-                let full: i128 = if bits >= 64 { u64::MAX as i128 } else { (1i128 << bits) - 1 };
-                let v = match o.val {
-                    Some(ConstVal::Int(a)) => Some(ConstVal::Int(BigInt::from_i128(full & !a.to_i128().expect("a bit_set of at most 64 bits")))),
-                    _ => None,
-                };
+                let bits = 8 * self.size_of(t, e.span)?;
+                let mask = self.out.tt.bit_set_mask(t, bits);
+                let v = o.val.map(|v| match v {
+                    ConstVal::Int(a) => ConstVal::Int(mask.bitwise(&a, |m, x| m & !x)),
+                    other => other,
+                });
                 Ok(Operand::value(t, v))
             }
             UnaryOp::BitNot => {
@@ -1005,11 +1018,7 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// Largest integer constant Vili folds, in bits (M5.5, audit A-13). Upstream has no limit
-/// and grows without bound (`X :: X0*X0*X0*X0` repeated needs gigabytes); Vili refuses,
-/// as unsupported, any constant integer result wider than this, far beyond any type
-/// (128 bits) and any shift (1,024 bits).
-pub(super) const MAX_CONST_INT_BITS: u64 = 1 << 16;
+use super::limits::MAX_CONST_INT_BITS;
 
 pub(super) fn big_enough(v: BigInt, at_span: Span) -> PResult<BigInt> {
     if v.bits() > MAX_CONST_INT_BITS {
@@ -1034,25 +1043,9 @@ impl<'a> Checker<'a> {
                 self.runtime_proc(h, span)?;
             }
         }
-        let name = match (n.core(), op) {
-            (Core::Complex(32), BinaryOp::Quo) => "quo_complex32",
-            (Core::Complex(64), BinaryOp::Quo) => "quo_complex64",
-            (Core::Complex(_), BinaryOp::Quo) => "quo_complex128",
-            (Core::Quaternion(64), BinaryOp::Mul) => "mul_quaternion64",
-            (Core::Quaternion(128), BinaryOp::Mul) => "mul_quaternion128",
-            (Core::Quaternion(_), BinaryOp::Mul) => "mul_quaternion256",
-            (Core::Quaternion(64), BinaryOp::Quo) => "quo_quaternion64",
-            (Core::Quaternion(128), BinaryOp::Quo) => "quo_quaternion128",
-            (Core::Quaternion(_), BinaryOp::Quo) => "quo_quaternion256",
-            _ => return Ok(()),
-        };
-        self.runtime_proc(name, span)?;
+        if let Some(name) = n.arith_runtime_proc(op) {
+            self.runtime_proc(name, span)?;
+        }
         Ok(())
     }
-}
-
-/// A number: an integer, float, `f16`, complex or quaternion (upstream `is_type_numeric`;
-/// Vili's `TypeId::is_numeric` leaves out the M5 types).
-fn numeric_like(t: TypeId) -> bool {
-    t.is_numeric() || t.core() == Core::F16 || t.is_complex_like()
 }

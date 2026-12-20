@@ -16,13 +16,14 @@ impl<'a> Checker<'a> {
                 let a0 = self.ex(args[0]);
                 let o = self.expr(a0, None)?;
                 let Some(ConstVal::Bool(ok)) = o.val.filter(|_| o.ty.is_boolean()) else {
-                    return err(at(a0.span), Category::InvalidOp, format!("'{}' is not a constant boolean", self.text(a0)));
+                    // Reported at the directive, as upstream (M7.5).
+                    return self.not_constant(a0, e.span, Category::InvalidOp, format!("'{}' is not a constant boolean", self.text(a0)));
                 };
                 if args.len() == 2 {
                     let a1 = self.ex(args[1]);
                     let m = self.expr(a1, None)?;
                     if !matches!(m.val, Some(ConstVal::Str(_))) {
-                        return err(at(a1.span), Category::InvalidOp, format!("'{}' is not a constant string", self.text(a1)));
+                        return err(at(e.span), Category::InvalidOp, format!("'{}' is not a constant string", self.text(a1)));
                     }
                 }
                 if !ok {

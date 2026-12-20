@@ -161,15 +161,9 @@ impl<'a> Checker<'a> {
                 self.expect_value(a, &o)?;
                 // Complex and quaternion values (M7, core:math/cmplx): their magnitude, through
                 // the runtime's `abs_complex*`/`abs_quaternion*` as upstream.
-                if o.ty.is_complex_like() && o.val.is_none() {
-                    let (name, ft) = match o.ty.core() {
-                        Core::Complex(32) => ("abs_complex32", TypeId::F16),
-                        Core::Complex(64) => ("abs_complex64", TypeId::F32),
-                        Core::Complex(_) => ("abs_complex128", TypeId::F64),
-                        Core::Quaternion(64) => ("abs_quaternion64", TypeId::F16),
-                        Core::Quaternion(128) => ("abs_quaternion128", TypeId::F32),
-                        _ => ("abs_quaternion256", TypeId::F64),
-                    };
+                if o.val.is_none()
+                    && let Some((name, ft)) = o.ty.abs_runtime_proc()
+                {
                     self.runtime_proc(name, a.span)?;
                     return Ok(Operand::value(ft, None));
                 }

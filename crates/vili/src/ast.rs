@@ -609,8 +609,8 @@ pub enum StmtKind {
     /// A declaration inside a procedure body that has no statement form (a local
     /// `foreign` block or `foreign import`): index into [`File::local_decls`].
     LocalDecl(u32),
-    /// `#unroll for ...`.
-    Unroll(StmtId),
+    /// `#unroll for ...` and `#unroll(N) for ...` (the count, M7.5).
+    Unroll(StmtId, Option<ExprId>),
 }
 
 /// Parameter flags (`#directive`s and forms before or in a parameter).

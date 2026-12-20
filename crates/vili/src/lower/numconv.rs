@@ -49,7 +49,9 @@ pub(super) fn component_offset(t: TypeId, k: u32) -> u32 {
 }
 
 impl<'a> Lower<'a> {
-    /// The bits of `v` (of type `from`) as a value of type `to`, of the same width.
+    /// The bits of `v` (of type `from`) as a value of type `to`, of the same width, through
+    /// a stack temporary: OIR has no bitcast. (M7.5, MR-16: `abs` and `byte_swap` of a
+    /// float and the atomic bit conversions had their own copies; they use this now.)
     pub(super) fn bits_as(&mut self, from: Ty, to: Ty, v: ValueId) -> ValueId {
         if from == to {
             return v;
@@ -244,14 +246,8 @@ impl<'a> Lower<'a> {
     /// `* /` through the runtime. `f16` components operate in `f32` (`arith_any`).
     pub(super) fn complex_arith(&mut self, op: BinaryOp, t: TypeId, a: V, b: V) -> V {
         let n = t.native();
-        let rt = match (n.core(), op) {
-            (Core::Complex(bits), BinaryOp::Quo) => Some(format!("quo_complex{bits}")),
-            (Core::Quaternion(bits), BinaryOp::Mul) => Some(format!("mul_quaternion{bits}")),
-            (Core::Quaternion(bits), BinaryOp::Quo) => Some(format!("quo_quaternion{bits}")),
-            _ => None,
-        };
-        if let Some(name) = rt {
-            let r = self.runtime_call(&name, vec![a, b]);
+        if let Some(name) = n.arith_runtime_proc(op) {
+            let r = self.runtime_call(name, vec![a, b]);
             return r.into_iter().next().expect("one result").0;
         }
         let (count, e) = components(n);

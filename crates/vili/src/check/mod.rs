@@ -30,12 +30,14 @@ pub use load::{FileAccess, FileDep};
 mod attrs;
 mod builtins;
 mod call;
+mod constagg;
 mod consteval;
 mod convert;
 mod decl;
 mod directive;
 mod expr;
 pub mod intrinsics;
+pub mod limits;
 pub mod load;
 pub mod maps;
 mod orexpr;
@@ -243,6 +245,12 @@ pub struct ProcInfo {
     pub disabled: bool,
     /// The body has been checked (library procedures are checked only when reached).
     pub body_checked: bool,
+    /// A foreign `llvm.aarch64.*` intrinsic that calls expand inline (M7.5).
+    pub target_op: Option<crate::check::intrinsics::TargetOp>,
+    /// `@(enable_target_feature=...)` and `#force_inline` (M7.5: a caller of an inlined
+    /// procedure must enable its features).
+    pub features: Option<String>,
+    pub force_inline: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -359,6 +367,9 @@ pub struct Checked {
     /// Calls of `#optional_ok`/`#optional_allocator_error` procedures typed as their first
     /// result (M4).
     pub optional_calls: FxHashSet<u64>,
+    /// Diverging right operands of `or_else` (a `-> !` call, `panic`, `trap`), parentheses
+    /// stripped: they give no value and end the block (M7.5, MR-13).
+    pub diverging_exprs: FxHashSet<u64>,
     /// With the runtime: the source position (file, line, column) reported by the bounds
     /// check of each index expression (keyed by the index operand) and slice expression
     /// (keyed by the slice, at its `[`) (M4, upstream `lb_set_file_line_col`).
@@ -425,6 +436,11 @@ pub struct Checked {
     pub ok_asserts: FxHashSet<u64>,
     /// Type switch operands that are pointers to the union or `any` switched on (M7).
     pub switch_derefs: FxHashSet<u64>,
+    /// Selectors of a field through an `#soa` pointer (`p.x`, M7.5).
+    pub soa_ptr_sels: FxHashSet<u64>,
+    /// The element variables of `for &v in` over an `#soa` array, and the array type
+    /// (M7.5): `&v` is an `#soa` pointer.
+    pub soa_ref_vars: FxHashMap<SymId, TypeId>,
     /// The link name of each foreign variable (`foreign lib { name: T }`; M7).
     pub foreign_vars: Vec<String>,
     /// Every compile-time file access (`#load`, `#exists`, `#load_directory`; M7), for
@@ -440,9 +456,9 @@ pub struct Checked {
     pub load_dirs: FxHashMap<u64, (TypeId, LoadedFiles)>,
     /// Warnings (M7): (source offset, message), reported when the program compiles.
     pub warnings: Vec<(u32, String)>,
-    /// The implicit first argument of each selector call `x->f(..)` (keyed by the
-    /// `ArrowArg`): 0 `x`, 1 `x^`, 2 `&x` (M7); 3 keyed by `x` itself when it is `&x`.
-    pub arrow_args: FxHashMap<u64, u8>,
+    /// The implicit first argument of each selector call `x->f(..)` (M7), keyed by the
+    /// `ArrowArg` expression; [`ArrowArg::ReceiverByAddr`] is keyed by `x` itself.
+    pub arrow_args: FxHashMap<u64, ArrowArg>,
     /// M5: `for a, b in f()` over a call whose last result is a boolean (the iterator
     /// form), keyed by the iterated expression.
     pub iter_calls: FxHashSet<u64>,
@@ -652,6 +668,21 @@ impl Checked {
     }
 }
 
+/// How the implicit first argument of a selector call `x->f(..)` is passed (M7; named in
+/// M7.5, MR-08: the checker and lowering used the numbers 0-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrowArg {
+    /// `x` itself.
+    Value,
+    /// `x^`.
+    Deref,
+    /// `&x`.
+    AddrOf,
+    /// Recorded on `x` itself when the argument is `&x`: the receiver is evaluated by
+    /// address for the callee too.
+    ReceiverByAddr,
+}
+
 /// What the checker needs to know about a program besides its syntax (M4).
 #[derive(Clone, Debug, Default)]
 pub struct ProgramInfo {
@@ -764,14 +795,18 @@ fn new_checker<'a>(file: &'a File, prog: &ProgramInfo) -> Checker<'a> {
         cur_pkg: 0,
         cur_file: 0,
         work: Vec::new(),
+        field_spans: FxHashMap::default(),
+        const_variant_elems: FxHashSet::default(),
         file_asserts: Vec::new(),
         foreign_path_exprs: Vec::new(),
         foreign_syms: FxHashMap::default(),
         in_progress_decls: FxHashMap::default(),
         reresolving: Vec::new(),
         intrinsic_syms: FxHashMap::default(),
-        intrinsic_enums: FxHashMap::default(),
+        intrinsic_types: FxHashMap::default(),
         poly_instances: FxHashMap::default(),
+        instance_bindings: FxHashMap::default(),
+        file_deps_seen: FxHashSet::default(),
         inst_depth: FxHashMap::default(),
         record_depth: 0,
         nested_depth: 0,
@@ -785,6 +820,9 @@ fn new_checker<'a>(file: &'a File, prog: &ProgramInfo) -> Checker<'a> {
         next_inst: 1,
         deferred_lits: Vec::new(),
         local_consts: FxHashMap::default(),
+        const_aggs: FxHashMap::default(),
+        not_exported: FxHashSet::default(),
+        deferred_calls: Vec::new(),
         poly_score: 0,
         dep_stack: Vec::new(),
         out: Checked {
@@ -816,6 +854,7 @@ fn new_checker<'a>(file: &'a File, prog: &ProgramInfo) -> Checker<'a> {
             check_locs: FxHashMap::default(),
             no_bounds_check: prog.no_bounds_check,
             optional_calls: FxHashSet::default(),
+            diverging_exprs: FxHashSet::default(),
             uses_entry_point: false,
             proc_lits: FxHashMap::default(),
             proc_types: FxHashMap::default(),
@@ -836,6 +875,8 @@ fn new_checker<'a>(file: &'a File, prog: &ProgramInfo) -> Checker<'a> {
             clause_syms: FxHashMap::default(),
             ok_asserts: FxHashSet::default(),
             switch_derefs: FxHashSet::default(),
+            soa_ptr_sels: FxHashSet::default(),
+            soa_ref_vars: FxHashMap::default(),
             foreign_vars: Vec::new(),
             file_deps: Vec::new(),
             locations: FxHashMap::default(),
@@ -859,6 +900,8 @@ fn new_checker<'a>(file: &'a File, prog: &ProgramInfo) -> Checker<'a> {
         scopes: Vec::new(),
         breakables: Vec::new(),
         cur_proc: None,
+        inline_call: None,
+        pending_features: None,
         no_bc: false,
         scope_lo: Vec::new(),
         or_breaks: Vec::new(),
@@ -890,6 +933,14 @@ struct Checker<'a> {
     cur_file: usize,
     /// Library procedures reached but not yet checked.
     work: Vec<usize>,
+    /// Where each field of a struct or bit_field type is declared, by the named type (or
+    /// the literal's type when it has no name): the position upstream reports a name made
+    /// ambiguous by a `using` field at (M7.5). Identical anonymous literals share a type;
+    /// the first one's positions are kept.
+    field_spans: FxHashMap<TypeId, std::rc::Rc<[Span]>>,
+    /// Union and `any` elements of constant aggregates (`UA[0]`): constants upstream, but
+    /// read from the constant's data by Vili, which has no constant union values (M7.5).
+    const_variant_elems: FxHashSet<u64>,
     out: Checked,
     /// `scopes[0]` is the universe; the rest are the local scopes of the procedure
     /// being checked (innermost last).
@@ -897,6 +948,10 @@ struct Checker<'a> {
     breakables: Vec<Breakable>,
     /// The procedure whose body is being checked.
     cur_proc: Option<usize>,
+    /// `#force_inline`/`#force_no_inline` on the call being checked (M7.5).
+    inline_call: Option<bool>,
+    /// `@(enable_target_feature)` of the local procedure constant being declared (M7.5).
+    pending_features: Option<String>,
     /// Bounds checks are off in the code being checked (`#no_bounds_check` on the
     /// procedure or an enclosing statement; M6.5, upstream `StateFlag_no_bounds_check`):
     /// constant indices into non-constant operands are then not range-checked.
@@ -935,9 +990,18 @@ struct Checker<'a> {
     intrinsic_syms: FxHashMap<Sym, SymId>,
     /// The enum types `base:intrinsics` declares, by name, created on first use (M7: the
     /// atomics name `Atomic_Memory_Order` without the program naming it).
-    intrinsic_enums: FxHashMap<&'static str, TypeId>,
+    /// The types `base:intrinsics` declares (`Atomic_Memory_Order`, `c_va_list`, ...), one
+    /// per program (M7.5, MR-09: named `intrinsic_enums` while it held a struct too).
+    intrinsic_types: FxHashMap<&'static str, TypeId>,
     /// Instances of polymorphic procedures by (template, bindings) (M4).
     poly_instances: FxHashMap<(usize, String), usize>,
+    /// Debug builds (M7.5, INVARIANTS §9 item 7): the bindings behind each instance key of
+    /// `poly_instances` and `record_instances` (`false` = procedure, `true` = record), to
+    /// check that equal keys come only from equal bindings.
+    instance_bindings: FxHashMap<(bool, usize, String), poly::Bindings>,
+    /// The entries of `Checked::file_deps`, for constant-time deduplication (M7.5, MR-28:
+    /// a linear search per `#load`).
+    file_deps_seen: FxHashSet<load::FileDep>,
     /// Instantiation depth of each polymorphic procedure instance (M5.5, audit A-04):
     /// a call in an instance's body creates instances one level deeper.
     inst_depth: FxHashMap<usize, u32>,
@@ -970,6 +1034,14 @@ struct Checker<'a> {
     /// The symbols of block constants declared ahead of their statements (M7), by the
     /// position of the declared name.
     local_consts: FxHashMap<u32, SymId>,
+    /// Index and selector expressions that denote a constant compound literal nested in a
+    /// constant aggregate: the literal and its instance (M7.5, `constagg`).
+    const_aggs: FxHashMap<u64, (ExprId, u32)>,
+    /// Package-level declarations other packages cannot use (`@(private)`, `#+private`).
+    not_exported: FxHashSet<SymId>,
+    /// The positions of calls to procedures with a `deferred_*` attribute, in checking order
+    /// (M7.5: upstream `ViralStateFlag_ContainsDeferredProcedure`, see `no_deferred_call`).
+    deferred_calls: Vec<u32>,
     /// The fit score of the last template candidate of a procedure group (see
     /// `poly::group_fit`).
     poly_score: u32,

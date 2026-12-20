@@ -20,7 +20,7 @@ pub mod layout;
 pub mod table;
 
 pub use layout::{Layout, LayoutError};
-pub use table::{BitFieldMember, BitFieldType, EnumType, Field, ProcSig, SoaInfo, SoaKind, StructType, TypeKind, TypeTable, UnionType};
+pub use table::{BitFieldMember, BitFieldType, EnumType, Field, ProcSig, SoaInfo, SoaKind, StructType, SubStep, SubtypePath, TypeKind, TypeTable, UnionType};
 
 use crate::bignum::{BigInt, Rat};
 use std::rc::Rc;
@@ -166,6 +166,8 @@ pub enum Core {
     FixedDynArray,
     /// `bit_field Backing {..}` (M7).
     BitField,
+    /// `#soa^#soa[N]T` and the like (M7.5): an element of an `#soa` array.
+    SoaPointer,
 }
 
 const INT_TYS: [IntTy; 14] = [
@@ -185,7 +187,7 @@ const INT_TYS: [IntTy; 14] = [
     IntTy::U128,
 ];
 const TAG_BOOL: u8 = 14;
-const TAGS: [Core; 37] = [
+const TAGS: [Core; 38] = [
     Core::Bool,
     Core::F32,
     Core::F64,
@@ -223,6 +225,7 @@ const TAGS: [Core; 37] = [
     Core::EnumArray,
     Core::FixedDynArray,
     Core::BitField,
+    Core::SoaPointer,
 ];
 /// The M5 predeclared types, after `B64` in tag order.
 const EXTRA: [Core; 28] = [
@@ -426,9 +429,45 @@ impl TypeId {
     pub fn is_endian(self) -> bool {
         matches!(self.core(), Core::EndianInt(..) | Core::EndianFloat(..))
     }
+    /// A number as upstream's `is_type_numeric` has it: `is_numeric`, `f16`, complex and
+    /// quaternion types (M7.5, MR-14: one predicate for the copies in the checker).
+    pub fn is_numeric_like(self) -> bool {
+        self.is_numeric() || self.core() == Core::F16 || self.is_complex_like()
+    }
     /// A complex or quaternion type (M5).
     pub fn is_complex_like(self) -> bool {
         matches!(self.core(), Core::Complex(_) | Core::Quaternion(_))
+    }
+    /// The `base:runtime` procedure upstream calls for `abs` of a complex or quaternion
+    /// value (`abs_complex128`, ...) and the float type it returns. One table for the
+    /// checker, which requires the procedure, and lowering, which calls it (M7.5, MR-07).
+    pub fn abs_runtime_proc(self) -> Option<(&'static str, TypeId)> {
+        Some(match self.core() {
+            Core::Complex(32) => ("abs_complex32", TypeId::F16),
+            Core::Complex(64) => ("abs_complex64", TypeId::F32),
+            Core::Complex(_) => ("abs_complex128", TypeId::F64),
+            Core::Quaternion(64) => ("abs_quaternion64", TypeId::F16),
+            Core::Quaternion(128) => ("abs_quaternion128", TypeId::F32),
+            Core::Quaternion(_) => ("abs_quaternion256", TypeId::F64),
+            _ => return None,
+        })
+    }
+    /// The `base:runtime` procedure upstream calls for complex `/` and quaternion `*` and
+    /// `/` (`lb_emit_arith`), if `op` on this type needs one (M7.5, MR-07).
+    pub fn arith_runtime_proc(self, op: crate::ast::BinaryOp) -> Option<&'static str> {
+        use crate::ast::BinaryOp::{Mul, Quo};
+        Some(match (self.native().core(), op) {
+            (Core::Complex(32), Quo) => "quo_complex32",
+            (Core::Complex(64), Quo) => "quo_complex64",
+            (Core::Complex(_), Quo) => "quo_complex128",
+            (Core::Quaternion(64), Mul) => "mul_quaternion64",
+            (Core::Quaternion(128), Mul) => "mul_quaternion128",
+            (Core::Quaternion(_), Mul) => "mul_quaternion256",
+            (Core::Quaternion(64), Quo) => "quo_quaternion64",
+            (Core::Quaternion(128), Quo) => "quo_quaternion128",
+            (Core::Quaternion(_), Quo) => "quo_quaternion256",
+            _ => return None,
+        })
     }
     /// The platform-order type of an endian-specific type (`i32be` -> `i32`); otherwise the
     /// type itself (named types keep their name).

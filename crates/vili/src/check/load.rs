@@ -146,7 +146,7 @@ impl<'a> Checker<'a> {
 
     fn note_dep(&mut self, path: &str, access: FileAccess, present: bool) {
         let d = FileDep { path: path.to_string(), access, present };
-        if !self.out.file_deps.contains(&d) {
+        if self.file_deps_seen.insert(d.clone()) {
             self.out.file_deps.push(d);
         }
     }

@@ -28,7 +28,7 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage as CLinkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
-use oir::{BinOp, CastOp, Ext, FloatCC, InstKind, IntCC, Linkage, RmwOp, Term, Ty, UnOp};
+use oir::{BinOp, CastOp, Ext, FloatCC, InstKind, IntCC, Lanes, Linkage, RmwOp, Term, Ty, UnOp, VecCC, VecOp, VecUn};
 
 pub const TRIPLE: &str = "aarch64-apple-darwin";
 
@@ -94,7 +94,9 @@ pub fn compile_with_stats(m: &oir::verify::Verified) -> Result<(Vec<u8>, Stats),
     // `read_cycle_counter[_frequency]` (M7): Cranelift has no instruction for them, so local
     // helpers of fixed bytes (`mrs x0, CNTVCT_EL0` or `CNTFRQ_EL0`; `ret`) are called instead.
     let mut cycle = [None; 2];
-    for (k, (name, mrs)) in [("vili.read_cycle_counter", 0xd53b_e040u32), ("vili.read_cycle_counter_frequency", 0xd53b_e000)].into_iter().enumerate() {
+    for (k, (name, mrs)) in
+        [("vili.read_cycle_counter", oir::aarch64::MRS_CNTVCT_EL0), ("vili.read_cycle_counter_frequency", oir::aarch64::MRS_CNTFRQ_EL0)].into_iter().enumerate()
+    {
         let frequency = k == 1;
         if m.funcs.iter().any(|f| f.insts.iter().any(|i| i.kind == InstKind::ReadCycleCounter { frequency })) {
             let mut sig = module.make_signature();
@@ -196,7 +198,113 @@ fn cty(t: Ty) -> Type {
         Ty::I64 | Ty::Ptr => types::I64,
         Ty::F32 => types::F32,
         Ty::F64 => types::F64,
+        Ty::V128 => types::I8X16,
     }
+}
+
+/// The Cranelift vector type of these lanes (M7.5). An OIR `V128` is an `I8X16` between
+/// instructions and is reinterpreted (`bitcast`, little-endian lane order) for each one.
+fn vty(l: Lanes) -> Type {
+    match l {
+        Lanes::I8x16 => types::I8X16,
+        Lanes::I16x8 => types::I16X8,
+        Lanes::I32x4 => types::I32X4,
+        Lanes::I64x2 => types::I64X2,
+        Lanes::F32x4 => types::F32X4,
+        Lanes::F64x2 => types::F64X2,
+    }
+}
+
+fn le() -> MemFlagsData {
+    let mut f = MemFlagsData::new();
+    f.set_endianness(cranelift_codegen::ir::Endianness::Little);
+    f
+}
+
+/// `v` (any 128-bit vector) as type `t`.
+fn vcast(b: &mut FunctionBuilder, t: Type, v: Value) -> Value {
+    if b.func.dfg.value_type(v) == t { v } else { b.ins().bitcast(t, le(), v) }
+}
+
+/// NEON `ushl`/`sshl` (M7.5), lane by lane: Cranelift's shifts take one amount and
+/// reduce it modulo the lane width.
+fn vshl(b: &mut FunctionBuilder, op: VecOp, l: Lanes, x: Value, y: Value) -> Value {
+    let t = vty(l);
+    let (x, y) = (vcast(b, t, x), vcast(b, t, y));
+    let lt = cty(l.lane());
+    let bits = l.lane().bits() as i64;
+    let signed = op == VecOp::Sshl;
+    let mut r = x;
+    for i in 0..l.count() as u8 {
+        let xi = b.ins().extractlane(x, i);
+        let yi = b.ins().extractlane(y, i);
+        let a8 = if lt == types::I8 { yi } else { b.ins().ireduce(types::I8, yi) };
+        let a = b.ins().sextend(types::I64, a8);
+        let xw = if lt == types::I64 {
+            xi
+        } else if signed {
+            b.ins().sextend(types::I64, xi)
+        } else {
+            b.ins().uextend(types::I64, xi)
+        };
+        let zero = b.ins().iconst(types::I64, 0);
+        let left = b.ins().ishl(xw, a);
+        let in_range = b.ins().icmp_imm_s(CIntCC::SignedLessThan, a, bits);
+        let left = b.ins().select(in_range, left, zero);
+        let n = b.ins().ineg(a);
+        let right = if signed {
+            let c63 = b.ins().iconst(types::I64, 63);
+            let n = b.ins().umin(n, c63);
+            b.ins().sshr(xw, n)
+        } else {
+            let sh = b.ins().ushr(xw, n);
+            let ok = b.ins().icmp_imm_s(CIntCC::SignedLessThan, n, 64);
+            b.ins().select(ok, sh, zero)
+        };
+        let nonneg = b.ins().icmp_imm_s(CIntCC::SignedGreaterThanOrEqual, a, 0);
+        let v = b.ins().select(nonneg, left, right);
+        let v = if lt == types::I64 { v } else { b.ins().ireduce(lt, v) };
+        r = b.ins().insertlane(r, v, i);
+    }
+    vcast(b, types::I8X16, r)
+}
+
+fn vbin(b: &mut FunctionBuilder, op: VecOp, l: Lanes, x: Value, y: Value) -> Value {
+    if matches!(op, VecOp::Ushl | VecOp::Sshl) {
+        return vshl(b, op, l, x, y);
+    }
+    let t = vty(l);
+    let (x, y) = (vcast(b, t, x), vcast(b, t, y));
+    let r = match op {
+        VecOp::Add if l.is_float() => b.ins().fadd(x, y),
+        VecOp::Sub if l.is_float() => b.ins().fsub(x, y),
+        VecOp::Mul if l.is_float() => b.ins().fmul(x, y),
+        VecOp::Add => b.ins().iadd(x, y),
+        VecOp::Sub => b.ins().isub(x, y),
+        VecOp::Mul => b.ins().imul(x, y),
+        VecOp::Div => b.ins().fdiv(x, y),
+        VecOp::And => b.ins().band(x, y),
+        VecOp::Or => b.ins().bor(x, y),
+        VecOp::Xor => b.ins().bxor(x, y),
+        VecOp::AndNot => b.ins().band_not(x, y),
+        VecOp::SMin => b.ins().smin(x, y),
+        VecOp::SMax => b.ins().smax(x, y),
+        VecOp::UMin => b.ins().umin(x, y),
+        VecOp::UMax => b.ins().umax(x, y),
+        VecOp::SAddSat => b.ins().sadd_sat(x, y),
+        VecOp::UAddSat => b.ins().uadd_sat(x, y),
+        VecOp::SSubSat => b.ins().ssub_sat(x, y),
+        VecOp::USubSat => b.ins().usub_sat(x, y),
+        VecOp::Ushl | VecOp::Sshl => unreachable!("vshl"),
+        // `a < b ? a : b` (ordered), not Cranelift's NaN-propagating `fmin`.
+        VecOp::FMin | VecOp::FMax => {
+            let cc = if op == VecOp::FMin { CFloatCC::LessThan } else { CFloatCC::GreaterThan };
+            let m = b.ins().fcmp(cc, x, y);
+            let m = vcast(b, t, m);
+            b.ins().bitselect(m, x, y)
+        }
+    };
+    vcast(b, types::I8X16, r)
 }
 
 fn abi(p: &oir::AbiParam) -> CAbiParam {
@@ -297,10 +405,43 @@ fn translate(
                     UnOp::Bswap if *ty == Ty::I8 => get(*a),
                     UnOp::Bswap => b.ins().bswap(get(*a)),
                     UnOp::FSqrt => b.ins().sqrt(get(*a)),
+                    UnOp::FCeil => b.ins().ceil(get(*a)),
+                    UnOp::FFloor => b.ins().floor(get(*a)),
+                    UnOp::FTrunc => b.ins().trunc(get(*a)),
+                    UnOp::FNearest => b.ins().nearest(get(*a)),
                 }),
                 InstKind::Icmp { cc, a, b: y, .. } => Some(b.ins().icmp(intcc(*cc), get(*a), get(*y))),
                 InstKind::Fcmp { cc, a, b: y, .. } => Some(b.ins().fcmp(floatcc(*cc), get(*a), get(*y))),
                 InstKind::Cast { op, from, to, a } => Some(cast(&mut b, *op, *from, *to, get(*a))),
+                InstKind::VBin { op, lanes, a, b: y } => Some(vbin(&mut b, *op, *lanes, get(*a), get(*y))),
+                InstKind::VUn { op, lanes, a } => {
+                    let x = vcast(&mut b, vty(*lanes), get(*a));
+                    let r = match op {
+                        VecUn::Neg if lanes.is_float() => b.ins().fneg(x),
+                        VecUn::Neg => b.ins().ineg(x),
+                        VecUn::Not => b.ins().bnot(x),
+                    };
+                    Some(vcast(&mut b, types::I8X16, r))
+                }
+                InstKind::VCmp { cc, lanes, a, b: y } => {
+                    let t = vty(*lanes);
+                    let (x, y) = (vcast(&mut b, t, get(*a)), vcast(&mut b, t, get(*y)));
+                    let r = match cc {
+                        VecCC::Int(c) => b.ins().icmp(intcc(*c), x, y),
+                        VecCC::Float(c) => b.ins().fcmp(floatcc(*c), x, y),
+                    };
+                    Some(vcast(&mut b, types::I8X16, r))
+                }
+                InstKind::VSplat { lanes, a } => {
+                    let r = b.ins().splat(vty(*lanes), get(*a));
+                    Some(vcast(&mut b, types::I8X16, r))
+                }
+                InstKind::VInsert { lanes, v, lane, a } => {
+                    let x = vcast(&mut b, vty(*lanes), get(*v));
+                    let r = b.ins().insertlane(x, get(*a), *lane);
+                    Some(vcast(&mut b, types::I8X16, r))
+                }
+                InstKind::VSelect { mask, a, b: y } => Some(b.ins().bitselect(get(*mask), get(*a), get(*y))),
                 InstKind::Call { func, args } => {
                     let fref = module.declare_func_in_func(items.funcs[func.index()], b.func);
                     let args: Vec<Value> = f.args(*args).iter().map(|v| get(*v)).collect();
@@ -448,6 +589,10 @@ fn zero(b: &mut FunctionBuilder, t: Ty) -> Value {
     match t {
         Ty::F32 => b.ins().f32const(0.0),
         Ty::F64 => b.ins().f64const(0.0),
+        Ty::V128 => {
+            let z = b.ins().iconst(types::I8, 0);
+            b.ins().splat(types::I8X16, z)
+        }
         _ => b.ins().iconst(cty(t), 0),
     }
 }
@@ -506,7 +651,10 @@ fn mem_copy(b: &mut FunctionBuilder, cfg: cranelift_codegen::isa::TargetFrontend
         match src {
             Some(s) => b.call_memmove(cfg, dst, s, n),
             None => {
-                let z = b.ins().iconst(types::I32, 0);
+                // `call_memset` takes the byte as an i8 and widens it itself (M7.5: an i32
+                // here is invalid IR that only Cranelift's verifier, on in debug builds,
+                // reported; found by running the corpus with a debug build).
+                let z = b.ins().iconst(types::I8, 0);
                 b.call_memset(cfg, dst, z, n);
             }
         }

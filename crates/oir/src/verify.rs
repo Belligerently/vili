@@ -94,6 +94,9 @@ pub fn verify_module(m: &Module) -> Result<(), Vec<VerifyError>> {
         }
     }
     for g in &m.globals {
+        if g.ty == Ty::V128 {
+            errs.push(VerifyError { func: g.name.clone(), block: None, msg: "global of type v128".into() });
+        }
         if g.ty.bits() < 64 && g.init >> g.ty.bits() != 0 {
             errs.push(VerifyError { func: g.name.clone(), block: None, msg: format!("global initialiser {:#x} not truncated to {}", g.init, g.ty.name()) });
         }
@@ -129,14 +132,32 @@ pub fn verify_module(m: &Module) -> Result<(), Vec<VerifyError>> {
             }
         }
     }
+    // Indirect-call signatures (M7.5: INVARIANTS §9 item 2; V6-V9 ran only on functions and
+    // externs).
+    for (i, sig) in m.sigs.iter().enumerate() {
+        check_sig(sig, &format!("<indirect-call signature {i}>"), &mut errs);
+    }
     for f in &m.funcs {
         verify_func(m, f, &mut errs);
     }
     if errs.is_empty() { Ok(()) } else { Err(errs) }
 }
 
+/// Verify one function of `m` (M7.5: the native backend checks each function `oir::opt`
+/// produced, which is not part of `m`, before compiling it).
+pub fn verify_func_of(m: &Module, f: &Func) -> Result<(), Vec<VerifyError>> {
+    let mut errs = Vec::new();
+    verify_func(m, f, &mut errs);
+    if errs.is_empty() { Ok(()) } else { Err(errs) }
+}
+
 /// The largest alignment of data and statics (M7: `#align(N)` globals, upstream's limit).
 const MAX_STATIC_ALIGN: u32 = 4096;
+
+/// The types an atomic instruction accesses (M7.5, MR-24: written out four times before).
+fn atomic_ty(ty: Ty) -> bool {
+    matches!(ty, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64)
+}
 
 fn valid_align(a: u32) -> bool {
     a.is_power_of_two() && a <= 16
@@ -315,7 +336,7 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
                 InstKind::Un { op, ty, a } => {
                     let at = use_val!(*a, live);
                     let ok = match op {
-                        UnOp::FNeg | UnOp::FSqrt => ty.is_float(),
+                        UnOp::FNeg | UnOp::FSqrt | UnOp::FCeil | UnOp::FFloor | UnOp::FTrunc | UnOp::FNearest => ty.is_float(),
                         UnOp::Clz | UnOp::Ctz | UnOp::Bswap => ty.is_int(),
                         _ => ty.is_int(),
                     };
@@ -525,7 +546,7 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
                     None
                 }
                 InstKind::AtomicLoad { ty, ptr, order } => {
-                    if !matches!(ty, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64) {
+                    if !atomic_ty(*ty) {
                         err(Some(bi32), format!("atomic.load of {ty:?}"));
                     }
                     if order.releases() && *order != AtomicOrder::SeqCst {
@@ -535,7 +556,7 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
                     Some(*ty)
                 }
                 InstKind::AtomicStore { ty, ptr, val, order } => {
-                    if !matches!(ty, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64) {
+                    if !atomic_ty(*ty) {
                         err(Some(bi32), format!("atomic.store of {ty:?}"));
                     }
                     if order.acquires() && *order != AtomicOrder::SeqCst {
@@ -546,16 +567,21 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
                     None
                 }
                 InstKind::AtomicRmw { ty, ptr, val, .. } => {
-                    if !matches!(ty, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64) {
+                    if !atomic_ty(*ty) {
                         err(Some(bi32), format!("atomic.rmw of {ty:?}"));
                     }
                     expect_ty!(*ptr, Ty::Ptr, "atomic.rmw address");
                     expect_ty!(*val, *ty, "atomic.rmw value");
                     Some(*ty)
                 }
-                InstKind::AtomicCas { ty, ptr, expected, new, .. } => {
-                    if !matches!(ty, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64) {
+                InstKind::AtomicCas { ty, ptr, expected, new, failure, .. } => {
+                    if !atomic_ty(*ty) {
                         err(Some(bi32), format!("atomic.cas of {ty:?}"));
+                    }
+                    // A failed exchange only loads (M7.5: INVARIANTS §9 item 4; upstream's
+                    // checker refuses these failure orderings).
+                    if failure.releases() && *failure != AtomicOrder::SeqCst {
+                        err(Some(bi32), format!("atomic.cas with failure ordering {}", failure.name()));
                     }
                     expect_ty!(*ptr, Ty::Ptr, "atomic.cas address");
                     expect_ty!(*expected, *ty, "atomic.cas expected value");
@@ -570,6 +596,44 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
                         err(Some(bi32), format!("alloca alignment {align} is not a power of two"));
                     }
                     Some(Ty::Ptr)
+                }
+                InstKind::VBin { op, lanes, a, b } => {
+                    expect_ty!(*a, Ty::V128, "vector operand");
+                    expect_ty!(*b, Ty::V128, "vector operand");
+                    if !op.allows(*lanes) {
+                        err(Some(bi32), format!("vector {} on {}", op.name(), lanes.name()));
+                    }
+                    Some(Ty::V128)
+                }
+                InstKind::VUn { a, .. } => {
+                    expect_ty!(*a, Ty::V128, "vector operand");
+                    Some(Ty::V128)
+                }
+                InstKind::VCmp { cc, lanes, a, b } => {
+                    expect_ty!(*a, Ty::V128, "vector operand");
+                    expect_ty!(*b, Ty::V128, "vector operand");
+                    if matches!(cc, VecCC::Float(_)) != lanes.is_float() {
+                        err(Some(bi32), format!("vector compare kind does not match {}", lanes.name()));
+                    }
+                    Some(Ty::V128)
+                }
+                InstKind::VSplat { lanes, a } => {
+                    expect_ty!(*a, lanes.lane(), "splatted scalar");
+                    Some(Ty::V128)
+                }
+                InstKind::VInsert { lanes, v, lane, a } => {
+                    expect_ty!(*v, Ty::V128, "vector operand");
+                    expect_ty!(*a, lanes.lane(), "inserted scalar");
+                    if u32::from(*lane) >= lanes.count() {
+                        err(Some(bi32), format!("lane {lane} out of range for {}", lanes.name()));
+                    }
+                    Some(Ty::V128)
+                }
+                InstKind::VSelect { mask, a, b } => {
+                    expect_ty!(*mask, Ty::V128, "select mask");
+                    expect_ty!(*a, Ty::V128, "vector operand");
+                    expect_ty!(*b, Ty::V128, "vector operand");
+                    Some(Ty::V128)
                 }
                 InstKind::Fence { order, .. } => {
                     if *order == AtomicOrder::Relaxed {

@@ -210,25 +210,24 @@ impl<'a> Lower<'a> {
                     }
                 }
             }
+            // Order (M7.5, upstream `lb_build_assign_stmt`): every target's address, left to
+            // right (index expressions, map keys and the pointers they go through), then the
+            // values, then the stores. Vili evaluated the values first, so assignments whose
+            // two sides both have side effects (`a[next()] = next()`) differed.
             StmtKind::Assign { lhs, op: None, rhs, .. } => {
                 if let (&[l], &[r]) = (self.ls(lhs), self.ls(rhs)) {
-                    // `x = y`, the common case, without the list machinery below (same order:
-                    // the value, then the target).
+                    // `x = y`, the common case, without the list machinery below.
                     let (l, r) = (self.ex(l), self.ex(r));
                     if self.writes_context(l) {
                         self.context_for_write();
                     }
                     let t = if self.is_discard(l) { self.ty(r) } else { self.ty(l) };
+                    // The target's address is held across the value, which may create
+                    // blocks (OIR values are block-local).
+                    let h = self.place(l);
+                    let h = self.hold_place(h);
                     let v = self.val_as(r, t);
-                    // The value is held across a target that creates blocks (OIR values are
-                    // block-local; M5.5: bounds-checked indices branch).
-                    let (p, v) = if self.has_cf(l) {
-                        let k = self.keep(&[(v, t)])[0];
-                        let p = self.place(l);
-                        (p, self.restore(k))
-                    } else {
-                        (self.place(l), v)
-                    };
+                    let p = self.unhold_place(h);
                     self.store_place(p, t, v);
                     return;
                 }
@@ -237,13 +236,18 @@ impl<'a> Lower<'a> {
                     self.context_for_write();
                 }
                 let refs = self.exprs(rhs);
+                // The targets, each held across the later targets and the values.
+                let mut held = Vec::with_capacity(lhs.len());
+                for l in &lhs {
+                    let p = self.place(l);
+                    held.push(self.hold_place(p));
+                }
                 if refs.len() == 1 && lhs.len() > 1 {
                     let vs = self.multi(refs[0]);
                     let kept = self.keep(&vs);
-                    for ((l, (_, t)), k) in lhs.into_iter().zip(vs).zip(kept) {
+                    for ((l, (_, t)), (k, h)) in lhs.into_iter().zip(vs).zip(kept.into_iter().zip(held)) {
                         let lt = self.ty(l);
-                        // The target first: it may create blocks (M5.5: checked indices).
-                        let p = self.place(l);
+                        let p = self.unhold_place(h);
                         let v = self.restore(k);
                         let v = self.coerce(v, t, lt);
                         self.store_place(p, lt, v);
@@ -252,22 +256,13 @@ impl<'a> Lower<'a> {
                 }
                 let tys: Vec<TypeId> = lhs.iter().zip(&refs).map(|(l, r)| if self.is_discard(l) { self.ty(r) } else { self.ty(l) }).collect();
                 let vals = self.vals_list(&refs, Some(&tys));
-                if lhs.len() == 1 {
-                    let (p, v) = if self.has_cf(lhs[0]) {
-                        let k = self.keep(&[(vals[0], tys[0])])[0];
-                        let p = self.place(lhs[0]);
-                        (p, self.restore(k))
-                    } else {
-                        (self.place(lhs[0]), vals[0])
-                    };
-                    self.store_place(p, tys[0], v);
-                    return;
-                }
-                // Parallel assignment: every value is read before any store.
+                // Parallel assignment: every value is read before any store (`keep` copies
+                // aggregates, which are otherwise references to memory a store may change:
+                // `a, b = b, a`).
                 let pairs: Vec<(V, TypeId)> = vals.into_iter().zip(tys.iter().copied()).collect();
                 let kept = self.keep(&pairs);
-                for ((l, k), &t) in lhs.into_iter().zip(kept).zip(&tys) {
-                    let p = self.place(l);
+                for ((h, k), &t) in held.into_iter().zip(kept).zip(&tys) {
+                    let p = self.unhold_place(h);
                     let v = self.restore(k);
                     self.store_place(p, t, v);
                 }
@@ -306,19 +301,14 @@ impl<'a> Lower<'a> {
                 }
                 let rhs0 = self.ex(self.ls(rhs)[0]);
                 let t = self.ty(target);
-                // Upstream evaluates the right-hand side before loading the target
-                // (`g += f()` sees f's write to g).
+                // As upstream: the target's address, then the right-hand side, then the load
+                // of the target (`g += f()` sees f's write to g; M7.5: `a[next()] += next()`
+                // takes the index first).
                 let rt = self.ty(rhs0);
+                let h = self.place(target);
+                let h = self.hold_place(h);
                 let b = self.val(rhs0);
-                // The value is held across the target's evaluation only when that creates
-                // blocks (OIR values are block-local); map places and loads do not.
-                let (p, b) = if self.has_cf(target) {
-                    let kb = self.keep(&[(b, rt)])[0];
-                    let p = self.place(target);
-                    (p, self.restore(kb))
-                } else {
-                    (self.place(target), b)
-                };
+                let p = self.unhold_place(h);
                 let a = self.load_place(p, t);
                 let v = if self.vector_parts(t).is_some() {
                     // Element by element (M7): `b` is of type `t` or broadcast.
@@ -333,6 +323,8 @@ impl<'a> Lower<'a> {
                     self.endian_arith(op, t, a, b)
                 } else if matches!(op, BinaryOp::Shl | BinaryOp::Shr) && (t.is_endian() || rt.is_endian()) {
                     self.endian_shift(op, t, rt, a, b)
+                } else if self.tt.is_wide_bit_set(t) {
+                    self.wbs_arith(op, t, a, b)
                 } else if is_wide(t) {
                     self.wide_arith(op, t, rt, a, b)
                 } else if is_wide(rt) {
@@ -479,7 +471,7 @@ impl<'a> Lower<'a> {
             StmtKind::Attributed { stmt, .. } if matches!(self.st(stmt).kind, StmtKind::Const { .. }) => self.stmt(self.st(stmt)),
             StmtKind::Attributed { stmt, .. } if matches!(self.st(stmt).kind, StmtKind::Var { .. }) => {}
             // Run as an ordinary loop (see the checker).
-            StmtKind::Unroll(inner) => self.stmt(self.st(inner)),
+            StmtKind::Unroll(inner, _) => self.stmt(self.st(inner)),
             StmtKind::Using(_) | StmtKind::Attributed { .. } => {
                 guard::fail(s.span.lo, "Vili cannot lower this statement yet".into());
             }
@@ -722,6 +714,9 @@ impl<'a> Lower<'a> {
     /// zero for sets of at most 64 bits.
     pub(super) fn for_in_bit_set(&mut self, label: Option<Name>, names: &'a [Name], x: &'a Expr, body: Block) {
         let t = self.ty(x);
+        if self.agg(t) && self.size(t) != 16 {
+            return self.for_in_wide_bit_set(label, names, x, body);
+        }
         let Some(TypeKind::BitSet { elem, lo, hi, .. }) = self.base_kind(t) else { unreachable!("checked bit_set") };
         let v = self.val(x);
         let (w0, w1) = if self.agg(t) {
@@ -900,7 +895,12 @@ impl<'a> Lower<'a> {
             return self.for_in_map(label, names, second_ref, x, body);
         }
         if self.soa_info(mt).is_some() {
-            return self.for_in_soa(label, names, x, body);
+            return self.for_in_soa(label, names, by_ref, x, body);
+        }
+        // The lanes of an `#soa` element of an array type, in place (M7.5): each read when
+        // its iteration starts, as for an ordinary array.
+        if xt.core() == Core::SoaPointer || self.is_soa_elem(x) {
+            return self.for_in_soa_lanes(label, names, by_ref, x, body);
         }
         // A pointer to an array or a slice is iterated through.
         let (xt, via_ptr) = match self.base_kind(xt) {
@@ -929,11 +929,7 @@ impl<'a> Lower<'a> {
         let xp = if via_ptr {
             self.expr(x)
         } else if dynamic && !self.ck.dyn_array_values.contains(&self.ck.key(x.id.0)) {
-            match self.place(x) {
-                Place::Mem(p) => p,
-                Place::Var(var) => self.var_addr(var),
-                Place::Discard | Place::Map { .. } | Place::Swizzle { .. } | Place::Soa { .. } | Place::BitField { .. } => unreachable!("checked: addressable"),
-            }
+            self.addr_of_place(x)
         } else {
             let xv = self.val(x);
             self.mem_of(xv, xt)

@@ -176,7 +176,10 @@ impl<'a> Lower<'a> {
                 // and the default bind the switched `any` itself.
                 let items = self.ls(cl.items);
                 let single = items.len() == 1 && matches!(items[0], CaseItem::Single(te) if self.ty(self.ex(te)) != TypeId::UNTYPED_NIL);
-                let up = if is_any && single { self.load(Ty::Ptr, up, 0) } else { up };
+                // A by-value case on `Type_Info.variant` (M7.5): the variant is a pointer to
+                // the value the clause binds.
+                let shim = single && !is_any && items.iter().any(|&it| matches!(it, CaseItem::Single(te) if self.ty(self.ex(te)) != ty));
+                let up = if (is_any && single) || shim { self.load(Ty::Ptr, up, 0) } else { up };
                 if by_ref {
                     let l = self.local_of(up);
                     self.vars.insert(sid, Var::Ind(l));

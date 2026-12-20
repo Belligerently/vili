@@ -10,6 +10,20 @@ use crate::*;
 /// (`F32` values hold their IEEE single-precision bits).
 pub type Bits = u64;
 
+/// A value inside the interpreter: 128 bits, so a `V128` fits (M7.5); scalars are
+/// zero-extended `Bits`.
+pub type Val = u128;
+
+/// A frame's values.
+struct Vals(Vec<Val>);
+
+impl Vals {
+    /// Value `v` as a scalar.
+    fn s(&self, v: ValueId) -> Bits {
+        self.0[v.index()] as Bits
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrapKind {
     DivisionByZero,
@@ -28,6 +42,18 @@ pub enum Stop {
     Trap(TrapKind),
     /// Interpreter limitation or host error (never a program behaviour).
     Error(String),
+}
+
+/// The address of an atomic access of `ty`, which must be aligned to its size (M7.5). An
+/// interpreter address is an object number and an offset (`enc`, whose bias is 2^31), so
+/// this checks the offset within the object: the machine address is aligned when the
+/// object's own alignment is at least the access size, as the checker ensures.
+fn atomic_addr(ty: Ty, p: Bits) -> Result<Bits, Stop> {
+    let size = ty.bytes() as Bits;
+    if !p.is_multiple_of(size) {
+        return Err(Stop::Error(format!("misaligned atomic access of {} at {p:#x}", ty.name())));
+    }
+    Ok(p)
 }
 
 /// Outcome of running a program's C `main`.
@@ -310,6 +336,19 @@ impl<'m> Heap<'m> {
         Ok(u64::from_le_bytes(buf))
     }
 
+    /// Read 16 bytes as a vector (M7.5).
+    pub fn load128(&self, addr: Bits) -> Result<u128, Stop> {
+        let (b, init) = self.read("load", addr, 16)?;
+        if init.contains(&0) {
+            return Err(bad(format!("load: read of uninitialized memory (16 bytes at {addr:#x})")));
+        }
+        Ok(u128::from_le_bytes(b.try_into().expect("16 bytes")))
+    }
+
+    pub fn store128(&mut self, addr: Bits, v: u128) -> Result<(), Stop> {
+        self.write("store", addr, &v.to_le_bytes(), None)
+    }
+
     pub fn store(&mut self, ty: Ty, addr: Bits, v: Bits) -> Result<(), Stop> {
         let n = ty.bytes() as usize;
         self.write("store", addr, &v.to_le_bytes()[..n], None)
@@ -464,11 +503,27 @@ pub fn eval_un(op: UnOp, ty: Ty, a: Bits) -> Bits {
             let bits = ty.bits();
             (a & mask(ty)).swap_bytes() >> (64 - bits)
         }
-        UnOp::FSqrt => {
+        UnOp::FSqrt | UnOp::FCeil | UnOp::FFloor | UnOp::FTrunc | UnOp::FNearest => {
             if ty == Ty::F32 {
-                (f32::from_bits(a as u32).sqrt()).to_bits() as u64
+                let x = f32::from_bits(a as u32);
+                (match op {
+                    UnOp::FSqrt => x.sqrt(),
+                    UnOp::FCeil => x.ceil(),
+                    UnOp::FFloor => x.floor(),
+                    UnOp::FTrunc => x.trunc(),
+                    _ => x.round_ties_even(),
+                })
+                .to_bits() as u64
             } else {
-                f64::from_bits(a).sqrt().to_bits()
+                let x = f64::from_bits(a);
+                (match op {
+                    UnOp::FSqrt => x.sqrt(),
+                    UnOp::FCeil => x.ceil(),
+                    UnOp::FFloor => x.floor(),
+                    UnOp::FTrunc => x.trunc(),
+                    _ => x.round_ties_even(),
+                })
+                .to_bits()
             }
         }
     }
@@ -532,6 +587,132 @@ pub fn eval_cast(op: CastOp, from: Ty, to: Ty, a: Bits) -> Bits {
     }
 }
 
+/// Lane `i` of `v` read as `l` (its bits, zero-extended).
+fn lane_of(v: u128, l: Lanes, i: u32) -> Bits {
+    let b = l.lane().bits();
+    ((v >> (i * b)) as u64) & mask(l.lane())
+}
+
+/// `v` with lane `i` replaced by the low bits of `x`.
+fn with_lane(v: u128, l: Lanes, i: u32, x: Bits) -> u128 {
+    let b = l.lane().bits();
+    let m = (mask(l.lane()) as u128) << (i * b);
+    (v & !m) | (((x & mask(l.lane())) as u128) << (i * b))
+}
+
+fn lanewise(l: Lanes, a: u128, b: u128, mut f: impl FnMut(Bits, Bits) -> Bits) -> u128 {
+    (0..l.count()).fold(0u128, |r, i| with_lane(r, l, i, f(lane_of(a, l, i), lane_of(b, l, i))))
+}
+
+/// A lane-wise vector operation (M7.5), defined by the scalar operations.
+pub fn eval_vbin(op: VecOp, l: Lanes, a: u128, b: u128) -> u128 {
+    let t = l.lane();
+    let ord = |c: IntCC, x: Bits, y: Bits| eval_icmp(c, t, x, y);
+    lanewise(l, a, b, |x, y| match op {
+        VecOp::Add if l.is_float() => eval_bin(BinOp::FAdd, t, x, y).expect("no trap"),
+        VecOp::Sub if l.is_float() => eval_bin(BinOp::FSub, t, x, y).expect("no trap"),
+        VecOp::Mul if l.is_float() => eval_bin(BinOp::FMul, t, x, y).expect("no trap"),
+        VecOp::Div => eval_bin(BinOp::FDiv, t, x, y).expect("no trap"),
+        VecOp::Add => eval_bin(BinOp::Add, t, x, y).expect("no trap"),
+        VecOp::Sub => eval_bin(BinOp::Sub, t, x, y).expect("no trap"),
+        VecOp::Mul => eval_bin(BinOp::Mul, t, x, y).expect("no trap"),
+        VecOp::And => x & y,
+        VecOp::Or => x | y,
+        VecOp::Xor => x ^ y,
+        VecOp::AndNot => x & !y & mask(t),
+        VecOp::SMin => {
+            if ord(IntCC::Slt, x, y) {
+                x
+            } else {
+                y
+            }
+        }
+        VecOp::SMax => {
+            if ord(IntCC::Sgt, x, y) {
+                x
+            } else {
+                y
+            }
+        }
+        VecOp::UMin => {
+            if ord(IntCC::Ult, x, y) {
+                x
+            } else {
+                y
+            }
+        }
+        VecOp::UMax => {
+            if ord(IntCC::Ugt, x, y) {
+                x
+            } else {
+                y
+            }
+        }
+        VecOp::SAddSat | VecOp::SSubSat => {
+            let bits = t.bits();
+            let (lo, hi) = (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1);
+            let (a, b) = (sext(x, t) as i128, sext(y, t) as i128);
+            let r = if op == VecOp::SAddSat { a + b } else { a - b };
+            (r.clamp(lo, hi) as u64) & (u64::MAX >> (64 - bits))
+        }
+        VecOp::Ushl | VecOp::Sshl => {
+            let bits = t.bits() as i64;
+            let m = u64::MAX >> (64 - bits);
+            let a = y as u8 as i8 as i64;
+            if a >= 0 {
+                if a >= bits { 0 } else { (x << a) & m }
+            } else if op == VecOp::Ushl {
+                if -a >= bits { 0 } else { (x & m) >> -a }
+            } else {
+                ((sext(x, t) >> (-a).min(63)) as u64) & m
+            }
+        }
+        VecOp::UAddSat | VecOp::USubSat => {
+            let bits = t.bits();
+            let m = u64::MAX >> (64 - bits);
+            if op == VecOp::UAddSat { (x as u128 + y as u128).min(m as u128) as u64 } else { x.saturating_sub(y) }
+        }
+        VecOp::FMin => {
+            if eval_fcmp(FloatCC::Lt, t, x, y) {
+                x
+            } else {
+                y
+            }
+        }
+        VecOp::FMax => {
+            if eval_fcmp(FloatCC::Gt, t, x, y) {
+                x
+            } else {
+                y
+            }
+        }
+    })
+}
+
+pub fn eval_vun(op: VecUn, l: Lanes, a: u128) -> u128 {
+    let t = l.lane();
+    lanewise(l, a, 0, |x, _| match op {
+        VecUn::Neg if l.is_float() => eval_un(UnOp::FNeg, t, x),
+        VecUn::Neg => eval_un(UnOp::Neg, t, x),
+        VecUn::Not => !x & mask(t),
+    })
+}
+
+pub fn eval_vcmp(cc: VecCC, l: Lanes, a: u128, b: u128) -> u128 {
+    let t = l.lane();
+    lanewise(l, a, b, |x, y| {
+        let r = match cc {
+            VecCC::Int(c) => eval_icmp(c, t, x, y),
+            VecCC::Float(c) => eval_fcmp(c, t, x, y),
+        };
+        if r { mask(t) } else { 0 }
+    })
+}
+
+pub fn eval_vsplat(l: Lanes, x: Bits) -> u128 {
+    (0..l.count()).fold(0u128, |r, i| with_lane(r, l, i, x))
+}
+
 /// Maximum OIR call depth. Deeper recursion is reported as an interpreter limitation
 /// (`Stop::Error`), never as a program behaviour: whether a compiled program overflows
 /// its 8 MiB native stack depends on the backend's frame sizes.
@@ -551,7 +732,7 @@ pub struct Interpreter<'m, H: Host> {
     heap: Heap<'m>,
     depth: usize,
     /// Further results (`Sig::rets`) of the most recent return, read by `CallResult`.
-    extra: Vec<Bits>,
+    extra: Vec<Val>,
     /// Number of OIR instructions executed (a deterministic work counter).
     pub steps: u64,
 }
@@ -573,7 +754,7 @@ impl<'m, H: Host> Interpreter<'m, H> {
         let f = self.module.func_by_name(entry).ok_or_else(|| format!("no entry function `{entry}`"))?;
         let nparams = self.module.funcs[f.index()].sig.params.len();
         match self.call(f, &vec![0; nparams]) {
-            Ok(v) => Ok(Outcome::Exit(sext(v.unwrap_or(0), Ty::I32) as i32)),
+            Ok(v) => Ok(Outcome::Exit(sext(v.unwrap_or(0) as Bits, Ty::I32) as i32)),
             Err(Stop::Exit(c)) => Ok(Outcome::Exit(c)),
             Err(Stop::Trap(t)) => Ok(Outcome::Trap(t)),
             Err(Stop::Error(e)) => Err(e),
@@ -596,7 +777,14 @@ impl<'m, H: Host> Interpreter<'m, H> {
         }
     }
 
+    /// Call function `fid` with scalar arguments; its scalar result (M7.5: vectors are
+    /// passed only between OIR functions, through `call_v`).
     pub fn call(&mut self, fid: FuncId, args: &[Bits]) -> Result<Option<Bits>, Stop> {
+        let a: Vec<Val> = args.iter().map(|&b| b as Val).collect();
+        Ok(self.call_v(fid, &a)?.map(|v| v as Bits))
+    }
+
+    fn call_v(&mut self, fid: FuncId, args: &[Val]) -> Result<Option<Val>, Stop> {
         if self.depth >= MAX_DEPTH {
             return Err(Stop::Error(format!("call depth exceeds the interpreter's limit of {MAX_DEPTH}")));
         }
@@ -621,172 +809,216 @@ impl<'m, H: Host> Interpreter<'m, H> {
         r
     }
 
-    fn exec(&mut self, fid: FuncId, args: &[Bits], slot_base: u32) -> Result<Option<Bits>, Stop> {
+    fn exec(&mut self, fid: FuncId, args: &[Val], slot_base: u32) -> Result<Option<Val>, Stop> {
         let m = self.module;
         let f = &m.funcs[fid.index()];
-        let mut locals = vec![0u64; f.locals.len()];
+        let mut locals = vec![0 as Val; f.locals.len()];
         locals[..args.len()].copy_from_slice(args);
-        let mut vals = vec![0u64; f.value_types.len()];
+        // Values are 128 bits wide so a `V128` fits (M7.5); a scalar is zero-extended, and
+        // `vals.s(v)` reads one as `Bits`.
+        let mut vals = Vals(vec![0 as Val; f.value_types.len()]);
         let mut bb = BlockId(0);
         loop {
             let block = &f.blocks[bb.index()];
             for inst in f.insts_of(block) {
                 self.steps += 1;
-                let r: Option<Bits> = match &inst.kind {
-                    InstKind::Iconst { imm, .. } => Some(*imm),
-                    InstKind::Fconst { ty, value } => Some(float_bits(*ty, *value)),
+                let r: Option<Val> = match &inst.kind {
                     InstKind::LocalGet(l) => Some(locals[l.index()]),
                     InstKind::LocalSet(l, v) => {
-                        locals[l.index()] = vals[v.index()];
+                        locals[l.index()] = vals.0[v.index()];
                         None
                     }
-                    InstKind::GlobalGet(g) => Some(self.globals[g.index()]),
-                    InstKind::GlobalSet(g, v) => {
-                        self.globals[g.index()] = vals[v.index()];
+                    InstKind::Load { ty: Ty::V128, ptr, off } => Some(self.heap.load128(vals.s(*ptr).wrapping_add(*off as i64 as u64))?),
+                    InstKind::Store { ty: Ty::V128, ptr, off, val } => {
+                        self.heap.store128(vals.s(*ptr).wrapping_add(*off as i64 as u64), vals.0[val.index()])?;
                         None
                     }
-                    InstKind::DataAddr(d) => Some(data_ptr(*d, 0)),
-                    InstKind::Bin { op, ty, a, b } => Some(eval_bin(*op, *ty, vals[a.index()], vals[b.index()]).map_err(Stop::Trap)?),
-                    InstKind::Un { op, ty, a } => Some(eval_un(*op, *ty, vals[a.index()])),
-                    InstKind::Icmp { cc, ty, a, b } => Some(eval_icmp(*cc, *ty, vals[a.index()], vals[b.index()]) as u64),
-                    InstKind::Fcmp { cc, ty, a, b } => Some(eval_fcmp(*cc, *ty, vals[a.index()], vals[b.index()]) as u64),
-                    InstKind::Cast { op, from, to, a } => Some(eval_cast(*op, *from, *to, vals[a.index()])),
+                    InstKind::VBin { op, lanes, a, b } => Some(eval_vbin(*op, *lanes, vals.0[a.index()], vals.0[b.index()])),
+                    InstKind::VUn { op, lanes, a } => Some(eval_vun(*op, *lanes, vals.0[a.index()])),
+                    InstKind::VCmp { cc, lanes, a, b } => Some(eval_vcmp(*cc, *lanes, vals.0[a.index()], vals.0[b.index()])),
+                    InstKind::VSplat { lanes, a } => Some(eval_vsplat(*lanes, vals.s(*a))),
+                    InstKind::VInsert { lanes, v, lane, a } => Some(with_lane(vals.0[v.index()], *lanes, u32::from(*lane), vals.s(*a))),
+                    InstKind::VSelect { mask, a, b } => {
+                        let k = vals.0[mask.index()];
+                        Some((k & vals.0[a.index()]) | (!k & vals.0[b.index()]))
+                    }
                     InstKind::Call { func, args } => {
-                        let a: Vec<Bits> = f.args(*args).iter().map(|v| vals[v.index()]).collect();
-                        self.call(*func, &a)?
+                        let a: Vec<Val> = f.args(*args).iter().map(|v| vals.0[v.index()]).collect();
+                        self.call_v(*func, &a)?
                     }
-                    InstKind::CallExtern { ext, args, fixed } => {
-                        let e = &m.externs[ext.index()];
-                        let a: Vec<(Ty, Bits)> = f.args(*args).iter().map(|v| (f.value_types[v.index()], vals[v.index()])).collect();
-                        if !e.sig.rets.is_empty() {
-                            return Err(Stop::Error(format!(
-                                "the interpreter cannot call `{}`: foreign functions with several results are not modelled",
-                                e.name
-                            )));
-                        }
-                        let r = match self.libc_memory(&e.name, &a)? {
-                            Some(r) => Some(r),
-                            None => {
-                                let mem = Memory { heap: &self.heap };
-                                self.host.call_extern(&e.name, &a, *fixed as usize, &mem)?
-                            }
-                        };
-                        // Narrow C results are only defined in their low bits.
-                        r.map(|bits| bits & e.sig.ret.map(|p| mask(p.ty)).unwrap_or(u64::MAX))
-                    }
-                    InstKind::FuncAddr(fi) => Some(func_ptr(*fi)),
-                    InstKind::ExternAddr(x) => Some(extern_ptr(*x)),
-                    InstKind::CallIndirect { callee, args, sig } => {
-                        let p = vals[callee.index()];
-                        if p >> 32 != FUNC_OBJ {
-                            return Err(Stop::Error(format!("indirect call through a non-function address {p:#x}")));
-                        }
-                        if p & EXTERN_BIT != 0 {
-                            let x = ExternId((p & 0x7fff_ffff) as u32);
-                            let e = &m.externs[x.index()];
-                            let a: Vec<(Ty, Bits)> = f.args(*args).iter().map(|v| (f.value_types[v.index()], vals[v.index()])).collect();
-                            let r = match self.libc_memory(&e.name, &a)? {
-                                Some(r) => Some(r),
-                                None => {
-                                    let mem = Memory { heap: &self.heap };
-                                    self.host.call_extern(&e.name, &a, a.len(), &mem)?
-                                }
-                            };
-                            r.map(|bits| bits & m.sigs[sig.index()].ret.map(|p| mask(p.ty)).unwrap_or(u64::MAX))
-                        } else {
-                            let a: Vec<Bits> = f.args(*args).iter().map(|v| vals[v.index()]).collect();
-                            self.call(FuncId((p & 0xffff_ffff) as u32), &a)?
-                        }
+                    InstKind::CallIndirect { callee, args, .. } if vals.s(*callee) >> 32 == FUNC_OBJ && vals.s(*callee) & EXTERN_BIT == 0 => {
+                        let a: Vec<Val> = f.args(*args).iter().map(|v| vals.0[v.index()]).collect();
+                        self.call_v(FuncId((vals.s(*callee) & 0xffff_ffff) as u32), &a)?
                     }
                     InstKind::CallResult { idx } => Some(self.extra[*idx as usize - 1]),
-                    InstKind::SlotAddr(sl) => Some(enc(slot_base + sl.0, 0)),
-                    InstKind::StaticAddr(st) => Some(enc(m.data.len() as u32 + st.0, 0)),
-                    InstKind::PtrAdd { ptr, idx, scale, off } => {
-                        let i = idx.map_or(0, |i| vals[i.index()]);
-                        Some(vals[ptr.index()].wrapping_add(i.wrapping_mul(*scale as u64)).wrapping_add(*off as i64 as u64))
-                    }
-                    InstKind::Load { ty, ptr, off } => Some(self.heap.load(*ty, vals[ptr.index()].wrapping_add(*off as i64 as u64))?),
-                    InstKind::Store { ty, ptr, off, val } => {
-                        self.heap.store(*ty, vals[ptr.index()].wrapping_add(*off as i64 as u64), vals[val.index()] & mask(*ty))?;
-                        None
-                    }
-                    InstKind::MemCopy { dst, src, size } => {
-                        self.heap.copy(vals[dst.index()], vals[src.index()], *size as usize)?;
-                        None
-                    }
-                    InstKind::MemZero { dst, size } => {
-                        self.heap.zero(vals[dst.index()], *size as usize)?;
-                        None
-                    }
-                    InstKind::BoundsCheck { idx, len } => {
-                        if vals[idx.index()] >= vals[len.index()] {
-                            return Err(Stop::Trap(TrapKind::Bounds));
-                        }
-                        None
-                    }
-                    InstKind::SliceCheck { lo, hi, len } => {
-                        let (lo, hi, len) = (vals[lo.index()], vals[hi.index()], vals[len.index()]);
-                        if lo > hi || hi > len {
-                            return Err(Stop::Trap(TrapKind::Bounds));
-                        }
-                        None
-                    }
-                    // M7: the interpreter runs one thread, so atomics are plain accesses.
-                    InstKind::AtomicLoad { ty, ptr, .. } => Some(self.heap.load(*ty, vals[ptr.index()])?),
-                    InstKind::AtomicStore { ty, ptr, val, .. } => {
-                        self.heap.store(*ty, vals[ptr.index()], vals[val.index()] & mask(*ty))?;
-                        None
-                    }
-                    InstKind::AtomicRmw { op, ty, ptr, val, .. } => {
-                        let p = vals[ptr.index()];
-                        let old = self.heap.load(*ty, p)?;
-                        let v = vals[val.index()];
-                        let new = match op {
-                            RmwOp::Add => old.wrapping_add(v),
-                            RmwOp::Sub => old.wrapping_sub(v),
-                            RmwOp::And => old & v,
-                            RmwOp::Nand => !(old & v),
-                            RmwOp::Or => old | v,
-                            RmwOp::Xor => old ^ v,
-                            RmwOp::Xchg => v,
-                        };
-                        self.heap.store(*ty, p, new & mask(*ty))?;
-                        Some(old)
-                    }
-                    InstKind::AtomicCas { ty, ptr, expected, new, .. } => {
-                        let p = vals[ptr.index()];
-                        let old = self.heap.load(*ty, p)?;
-                        if old & mask(*ty) == vals[expected.index()] & mask(*ty) {
-                            self.heap.store(*ty, p, vals[new.index()] & mask(*ty))?;
-                        }
-                        Some(old)
-                    }
-                    InstKind::Fence { .. } | InstKind::SpinHint => None,
-                    // The executed-instruction count (M7): it only increases, as a hardware
-                    // counter does; the interpreter has no clock. Its "frequency": the
-                    // arm64 Apple silicon counter's 24 MHz.
-                    InstKind::ReadCycleCounter { frequency: false } => Some(self.steps as Bits),
-                    InstKind::ReadCycleCounter { frequency: true } => Some(24_000_000),
-                    // A fresh stack object, released when the calling function returns.
-                    InstKind::Alloca { size, .. } => Some(self.heap.push_object(vals[size.index()] as usize)?),
+                    kind => self.scalar_inst(f, kind, &mut vals, slot_base)?.map(Val::from),
                 };
                 if let (Some(dst), Some(v)) = (inst.result, r) {
-                    vals[dst.index()] = v;
+                    vals.0[dst.index()] = v;
                 }
             }
             match &block.term {
                 Term::Jump(t) => bb = *t,
-                Term::Br { cond, then_, else_ } => bb = if vals[cond.index()] != 0 { *then_ } else { *else_ },
-                Term::Ret(v) => return Ok(v.map(|v| vals[v.index()])),
+                Term::Br { cond, then_, else_ } => bb = if vals.s(*cond) != 0 { *then_ } else { *else_ },
+                Term::Ret(v) => return Ok(v.map(|v| vals.0[v.index()])),
                 Term::RetN(a) => {
                     let r = f.args(*a);
                     self.extra.clear();
-                    self.extra.extend(r[1..].iter().map(|v| vals[v.index()]));
-                    return Ok(Some(vals[r[0].index()]));
+                    self.extra.extend(r[1..].iter().map(|v| vals.0[v.index()]));
+                    return Ok(Some(vals.0[r[0].index()]));
                 }
                 Term::Unreachable => return Err(Stop::Trap(TrapKind::Unreachable)),
             }
         }
+    }
+
+    /// An instruction with scalar operands and result (everything but locals, vectors and
+    /// calls to OIR functions).
+    fn scalar_inst(&mut self, f: &Func, kind: &InstKind, vals: &mut Vals, slot_base: u32) -> Result<Option<Bits>, Stop> {
+        let m = self.module;
+        Ok(match kind {
+            InstKind::Iconst { imm, .. } => Some(*imm),
+            InstKind::Fconst { ty, value } => Some(float_bits(*ty, *value)),
+            InstKind::GlobalGet(g) => Some(self.globals[g.index()]),
+            InstKind::GlobalSet(g, v) => {
+                self.globals[g.index()] = vals.s(*v);
+                None
+            }
+            InstKind::DataAddr(d) => Some(data_ptr(*d, 0)),
+            InstKind::Bin { op, ty, a, b } => Some(eval_bin(*op, *ty, vals.s(*a), vals.s(*b)).map_err(Stop::Trap)?),
+            InstKind::Un { op, ty, a } => Some(eval_un(*op, *ty, vals.s(*a))),
+            InstKind::Icmp { cc, ty, a, b } => Some(eval_icmp(*cc, *ty, vals.s(*a), vals.s(*b)) as u64),
+            InstKind::Fcmp { cc, ty, a, b } => Some(eval_fcmp(*cc, *ty, vals.s(*a), vals.s(*b)) as u64),
+            InstKind::Cast { op, from, to, a } => Some(eval_cast(*op, *from, *to, vals.s(*a))),
+            InstKind::CallExtern { ext, args, fixed } => {
+                let e = &m.externs[ext.index()];
+                let a: Vec<(Ty, Bits)> = f.args(*args).iter().map(|v| (f.value_types[v.index()], vals.s(*v))).collect();
+                if a.iter().any(|&(t, _)| t == Ty::V128) || e.sig.ret.is_some_and(|r| r.ty == Ty::V128) {
+                    return Err(Stop::Error(format!(
+                        "the interpreter cannot call `{}`: vector arguments and results of foreign functions are not modelled",
+                        e.name
+                    )));
+                }
+                if !e.sig.rets.is_empty() {
+                    return Err(Stop::Error(format!("the interpreter cannot call `{}`: foreign functions with several results are not modelled", e.name)));
+                }
+                let r = match self.libc_memory(&e.name, &a)? {
+                    Some(r) => Some(r),
+                    None => {
+                        let mem = Memory { heap: &self.heap };
+                        self.host.call_extern(&e.name, &a, *fixed as usize, &mem)?
+                    }
+                };
+                // Narrow C results are only defined in their low bits.
+                r.map(|bits| bits & e.sig.ret.map(|p| mask(p.ty)).unwrap_or(u64::MAX))
+            }
+            InstKind::FuncAddr(fi) => Some(func_ptr(*fi)),
+            InstKind::ExternAddr(x) => Some(extern_ptr(*x)),
+            InstKind::CallIndirect { callee, args, sig } => {
+                let p = vals.s(*callee);
+                if p >> 32 != FUNC_OBJ {
+                    return Err(Stop::Error(format!("indirect call through a non-function address {p:#x}")));
+                }
+                if p & EXTERN_BIT != 0 {
+                    let x = ExternId((p & 0x7fff_ffff) as u32);
+                    let e = &m.externs[x.index()];
+                    let a: Vec<(Ty, Bits)> = f.args(*args).iter().map(|v| (f.value_types[v.index()], vals.s(*v))).collect();
+                    let r = match self.libc_memory(&e.name, &a)? {
+                        Some(r) => Some(r),
+                        None => {
+                            let mem = Memory { heap: &self.heap };
+                            self.host.call_extern(&e.name, &a, a.len(), &mem)?
+                        }
+                    };
+                    r.map(|bits| bits & m.sigs[sig.index()].ret.map(|p| mask(p.ty)).unwrap_or(u64::MAX))
+                } else {
+                    unreachable!("a call to an OIR function is handled by `exec`")
+                }
+            }
+            InstKind::SlotAddr(sl) => Some(enc(slot_base + sl.0, 0)),
+            InstKind::StaticAddr(st) => Some(enc(m.data.len() as u32 + st.0, 0)),
+            InstKind::PtrAdd { ptr, idx, scale, off } => {
+                let i = idx.map_or(0, |i| vals.s(i));
+                Some(vals.s(*ptr).wrapping_add(i.wrapping_mul(*scale as u64)).wrapping_add(*off as i64 as u64))
+            }
+            InstKind::Load { ty, ptr, off } => Some(self.heap.load(*ty, vals.s(*ptr).wrapping_add(*off as i64 as u64))?),
+            InstKind::Store { ty, ptr, off, val } => {
+                self.heap.store(*ty, vals.s(*ptr).wrapping_add(*off as i64 as u64), vals.s(*val) & mask(*ty))?;
+                None
+            }
+            InstKind::MemCopy { dst, src, size } => {
+                self.heap.copy(vals.s(*dst), vals.s(*src), *size as usize)?;
+                None
+            }
+            InstKind::MemZero { dst, size } => {
+                self.heap.zero(vals.s(*dst), *size as usize)?;
+                None
+            }
+            InstKind::BoundsCheck { idx, len } => {
+                if vals.s(*idx) >= vals.s(*len) {
+                    return Err(Stop::Trap(TrapKind::Bounds));
+                }
+                None
+            }
+            InstKind::SliceCheck { lo, hi, len } => {
+                let (lo, hi, len) = (vals.s(*lo), vals.s(*hi), vals.s(*len));
+                if lo > hi || hi > len {
+                    return Err(Stop::Trap(TrapKind::Bounds));
+                }
+                None
+            }
+            // M7: the interpreter runs one thread, so atomics are plain accesses.
+            // M7.5: their addresses must be aligned to their size (INVARIANTS §9
+            // item 4: the checker requires it; arm64 faults on a misaligned
+            // exclusive or LSE access), checked here as an interpreter error.
+            InstKind::AtomicLoad { ty, ptr, .. } => Some(self.heap.load(*ty, atomic_addr(*ty, vals.s(*ptr))?)?),
+            InstKind::AtomicStore { ty, ptr, val, .. } => {
+                self.heap.store(*ty, atomic_addr(*ty, vals.s(*ptr))?, vals.s(*val) & mask(*ty))?;
+                None
+            }
+            InstKind::AtomicRmw { op, ty, ptr, val, .. } => {
+                let p = atomic_addr(*ty, vals.s(*ptr))?;
+                let old = self.heap.load(*ty, p)?;
+                let v = vals.s(*val);
+                let new = match op {
+                    RmwOp::Add => old.wrapping_add(v),
+                    RmwOp::Sub => old.wrapping_sub(v),
+                    RmwOp::And => old & v,
+                    RmwOp::Nand => !(old & v),
+                    RmwOp::Or => old | v,
+                    RmwOp::Xor => old ^ v,
+                    RmwOp::Xchg => v,
+                };
+                self.heap.store(*ty, p, new & mask(*ty))?;
+                Some(old)
+            }
+            InstKind::AtomicCas { ty, ptr, expected, new, .. } => {
+                let p = atomic_addr(*ty, vals.s(*ptr))?;
+                let old = self.heap.load(*ty, p)?;
+                if old & mask(*ty) == vals.s(*expected) & mask(*ty) {
+                    self.heap.store(*ty, p, vals.s(*new) & mask(*ty))?;
+                }
+                Some(old)
+            }
+            InstKind::Fence { .. } | InstKind::SpinHint => None,
+            // The executed-instruction count (M7): it only increases, as a hardware
+            // counter does; the interpreter has no clock. Its "frequency": the
+            // arm64 Apple silicon counter's 24 MHz.
+            InstKind::ReadCycleCounter { frequency: false } => Some(self.steps as Bits),
+            InstKind::ReadCycleCounter { frequency: true } => Some(24_000_000),
+            // A fresh stack object, released when the calling function returns.
+            InstKind::Alloca { size, .. } => Some(self.heap.push_object(vals.s(*size) as usize)?),
+            InstKind::LocalGet(_)
+            | InstKind::LocalSet(..)
+            | InstKind::Call { .. }
+            | InstKind::CallResult { .. }
+            | InstKind::VBin { .. }
+            | InstKind::VUn { .. }
+            | InstKind::VCmp { .. }
+            | InstKind::VSplat { .. }
+            | InstKind::VInsert { .. }
+            | InstKind::VSelect { .. } => unreachable!("handled by `exec`"),
+        })
     }
 }
 
@@ -847,6 +1079,27 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    /// M7.5 (INVARIANTS §9 item 4): an atomic access at an address not aligned to its size
+    /// stops the interpreter; aligned ones run.
+    #[test]
+    fn misaligned_atomics_are_refused() {
+        let run = |offset: u64| {
+            let mut main = FuncBuilder::new("main".into(), Sig::simple(vec![], Some(AbiParam::new(Ty::I32)), CallConv::C), Linkage::Export);
+            let sl = main.new_slot(16, 8);
+            let base = main.ins(InstKind::SlotAddr(sl), Ty::Ptr);
+            let p = main.ins(InstKind::PtrAdd { ptr: base, idx: None, scale: 1, off: offset as i32 }, Ty::Ptr);
+            let z = main.ins(InstKind::Iconst { ty: Ty::I32, imm: 0 }, Ty::I32);
+            main.ins_void(InstKind::AtomicStore { ty: Ty::I32, ptr: p, val: z, order: AtomicOrder::SeqCst });
+            let v = main.ins(InstKind::AtomicLoad { ty: Ty::I32, ptr: p, order: AtomicOrder::SeqCst }, Ty::I32);
+            main.terminate(Term::Ret(Some(v)));
+            let m = Module { name: "atomic".into(), funcs: vec![main.finish()], externs: vec![], globals: vec![], data: vec![], statics: vec![], sigs: vec![] };
+            let m = crate::verify::verify(m).unwrap();
+            Interpreter::new(&m, NoHost).run_main("main")
+        };
+        assert_eq!(run(4), Ok(Outcome::Exit(0)));
+        assert!(matches!(run(2), Err(ref e) if e.contains("misaligned atomic access of i32")), "{:?}", run(2));
     }
 
     #[test]

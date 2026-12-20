@@ -8,11 +8,7 @@ use super::*;
 impl<'a> Lower<'a> {
     /// (count, element) of a fixed array, enumerated array or `#simd` vector.
     pub(super) fn vector_parts(&self, t: TypeId) -> Option<(u64, TypeId)> {
-        match self.base_kind(t)? {
-            TypeKind::Array { len, elem } | TypeKind::Simd { len, elem } => Some((len, elem)),
-            TypeKind::EnumArray { len, elem, .. } => Some((len, elem)),
-            _ => None,
-        }
+        self.tt.vector_shape(t)
     }
 
     /// The innermost element type of `t`.
@@ -44,6 +40,10 @@ impl<'a> Lower<'a> {
             let (x, y) = (self.scalar_of(a.0, t), self.scalar_of(b.0, t));
             return V::S(self.arith_any(op, t, t, x, y));
         };
+        // A 128-bit `#simd` vector: one vector instruction (M7.5).
+        if let Some(v) = self.v128_binary(op, t, a, b) {
+            return v;
+        }
         let es = self.size(elem);
         let res = self.temp(t);
         let (pa, pb) = (self.part_base(a, t), self.part_base(b, t));
@@ -97,6 +97,14 @@ impl<'a> Lower<'a> {
             let x = self.scalar_of(v, t);
             return V::S(self.unary_scalar(op, t, x));
         };
+        if let (Some((l, _)), UnaryOp::Neg | UnaryOp::BitNot) = (self.v128_lanes(t), op) {
+            // One vector instruction (M7.5).
+            let p = self.mem_of(v, t);
+            let x = self.load(Ty::V128, p, 0);
+            let vop = if op == UnaryOp::Neg { VecUn::Neg } else { VecUn::Not };
+            let r = self.b.ins(InstKind::VUn { op: vop, lanes: l, a: x }, Ty::V128);
+            return self.v128_result(t, r);
+        }
         let es = self.size(elem);
         let res = self.temp(t);
         let p = self.mem_of(v, t);

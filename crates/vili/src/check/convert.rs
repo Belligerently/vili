@@ -404,8 +404,10 @@ impl<'a> Checker<'a> {
             return Ok(Operand::value(to, None));
         }
         // An untyped constant to a union: as an assignment, to the variant it is
-        // representable in (M5.5: `U(1)`; upstream `check_is_castable_to`).
-        if from.is_untyped() && from != TypeId::UNTYPED_NIL && to.core() == Core::Union && self.fits_hint(x, &o, to) {
+        // representable in (M5.5: `U(1)`; upstream `check_is_castable_to`). M7.5: the one
+        // variant it fits, not only its default type (`Maybe(u64)(2)`, tests/core/archive),
+        // and the assignment's ambiguity error otherwise.
+        if from.is_untyped() && from != TypeId::UNTYPED_NIL && to.core() == Core::Union {
             self.convert(x, &o, to, "cast")?;
             return Ok(Operand::value(to, None));
         }
@@ -581,6 +583,31 @@ impl<'a> Checker<'a> {
         vs.into_iter().find(|&v| matches!(self.base_kind(v), Some(TypeKind::Array { elem, .. }) if self.out.tt.identical(elem, from)))
     }
 
+    /// Upstream `type_info_variant_shim_type` (M7.5): `runtime.Type_Info.variant` holds
+    /// `^Type_Info_X`, and the deprecated by-value `case Type_Info_X:` and `.(Type_Info_X)`
+    /// on it stand for the variant `^Type_Info_X` (upstream warns; Vili accepts silently).
+    /// The variant, when `t` is such a value type on that union.
+    pub(super) fn variant_shim(&mut self, u: TypeId, t: TypeId) -> Option<TypeId> {
+        let variants = self.union_variants(u);
+        if variants.contains(&t) {
+            return None;
+        }
+        let p = self.out.tt.pointer(t);
+        if !variants.contains(&p) {
+            return None;
+        }
+        // `base:runtime`, also when it is only imported (without `--runtime`).
+        let rt = self.prog.runtime.or_else(|| self.prog.pkg_dirs.iter().position(|d| d.ends_with("base/runtime")))?;
+        let n = self.file.names.lookup("Type_Info")?;
+        let sym = self.pkg_scopes.get(rt)?.get(&n).copied()?;
+        self.resolve_sym(sym).ok()?;
+        let SymKind::TypeName(ti) = self.out.syms[sym].kind else { return None };
+        let Some(crate::types::TypeKind::Struct(st)) = self.base_kind(ti) else { return None };
+        let name = self.out.tt.names.lookup("variant")?;
+        let field = st.fields.iter().find(|f| f.name == name)?;
+        (self.out.tt.base(field.ty) == self.out.tt.base(u)).then_some(p)
+    }
+
     pub(super) fn union_variants(&self, t: TypeId) -> Vec<TypeId> {
         match self.base_kind(t) {
             Some(crate::types::TypeKind::Union(u)) => u.variants.to_vec(),
@@ -595,10 +622,7 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn enum_base(&self, t: TypeId) -> TypeId {
-        match self.base_kind(t) {
-            Some(crate::types::TypeKind::Enum(e)) => e.base,
-            _ => TypeId::int(IntTy::Int),
-        }
+        self.out.tt.enum_base(t).unwrap_or(TypeId::int(IntTy::Int))
     }
 
     /// Typed constant results must be representable (Odin does not wrap constants).

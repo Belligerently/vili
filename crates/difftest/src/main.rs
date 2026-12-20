@@ -195,10 +195,16 @@ pub fn vili(env: &Env, args: &[&str]) -> std::process::Output {
     Command::new(&env.vili).args(args).args(subset).output().unwrap()
 }
 
-/// First `path(line:col)` and `[category]` of a diagnostic text.
-fn first_diag(text: &str) -> Option<(u32, u32, Option<String>)> {
+/// First `path(line:col)` and `[category]` of a diagnostic text. Warnings are skipped:
+/// official's atomics analysis warns before its errors (M7.5, MR-26: the fuzzer had its own
+/// copy of this function for that; the corpus's reject suite gives the same results either
+/// way, checked when they were merged).
+pub(crate) fn first_diag(text: &str) -> Option<(u32, u32, Option<String>)> {
     for line in text.lines() {
         let Some(open) = line.find(".odin(") else { continue };
+        if line.contains(" Warning:") {
+            continue;
+        }
         let rest = &line[open + 6..];
         let close = rest.find(')')?;
         let (l, c) = rest[..close].split_once(':')?;

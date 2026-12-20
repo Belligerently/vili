@@ -134,6 +134,117 @@ impl<'a> Lower<'a> {
         self.widen_i64(mt, v)
     }
 
+    /// `overflow_add`/`overflow_sub`/`overflow_mul` of 128-bit integers (M7.5, as LLVM's
+    /// `*.with.overflow.i128`): the wrapped result and whether it overflowed, branch-free from
+    /// the 64-bit halves.
+    pub(super) fn wide_overflow(&mut self, i: crate::check::intrinsics::Intr, t: TypeId, a: V, b: V) -> (V, ValueId) {
+        use crate::check::intrinsics::Intr;
+        let signed = t.signed();
+        let op = match i {
+            Intr::OverflowAdd => BinaryOp::Add,
+            Intr::OverflowSub => BinaryOp::Sub,
+            _ => BinaryOp::Mul,
+        };
+        let r = self.wide_arith(op, t, t, a, b);
+        let (al, ah) = self.halves(a);
+        let (bl, bh) = self.halves(b);
+        let (rl, rh) = self.halves(r);
+        let z = self.iconst(Ty::I64, 0);
+        let ovf = match op {
+            // As the 64-bit forms: the sign of `(a ^ r) & (b ^ r)` (add) or `(a ^ b) & (a ^ r)`
+            // (sub), or an unsigned carry/borrow.
+            BinaryOp::Add | BinaryOp::Sub if signed => {
+                let x = if op == BinaryOp::Add { self.bin64(BinOp::Xor, ah, rh) } else { self.bin64(BinOp::Xor, ah, bh) };
+                let y = if op == BinaryOp::Add { self.bin64(BinOp::Xor, bh, rh) } else { self.bin64(BinOp::Xor, ah, rh) };
+                let m = self.bin64(BinOp::And, x, y);
+                self.cmp64(IntCC::Slt, m, z)
+            }
+            BinaryOp::Add => self.wide_compare(BinaryOp::Lt, t, r, a),
+            BinaryOp::Sub => self.wide_compare(BinaryOp::Lt, t, a, b),
+            _ => {
+                // The magnitudes' product must fit in 128 bits (unsigned), and for signed
+                // operands in 127 bits, or be exactly 2^127 with a negative result.
+                let (sa, sb) = if signed {
+                    let k = self.iconst(Ty::I64, 63);
+                    (self.bin64(BinOp::AShr, ah, k), self.bin64(BinOp::AShr, bh, k))
+                } else {
+                    (z, z)
+                };
+                let (ml, mh) = self.abs_halves(al, ah, sa);
+                let (nl, nh) = self.abs_halves(bl, bh, sb);
+                let ne = |s: &mut Self, x: ValueId| {
+                    let z = s.iconst(Ty::I64, 0);
+                    let c = s.cmp64(IntCC::Ne, x, z);
+                    s.bool64(c)
+                };
+                // Both high halves non-zero, or either cross product beyond 64 bits.
+                let h1 = ne(self, mh);
+                let h2 = ne(self, nh);
+                let both = self.bin64(BinOp::And, h1, h2);
+                let c1h = self.umulh(mh, nl);
+                let c2h = self.umulh(ml, nh);
+                let c1 = ne(self, c1h);
+                let c2 = ne(self, c2h);
+                // The sum of the cross products' low halves and the low product's high half
+                // must not carry out of 64 bits.
+                let x1 = self.bin64(BinOp::Mul, mh, nl);
+                let x2 = self.bin64(BinOp::Mul, ml, nh);
+                let s1 = self.bin64(BinOp::Add, x1, x2);
+                let k1 = self.cmp64(IntCC::Ult, s1, x1);
+                let k1 = self.bool64(k1);
+                let lh = self.umulh(ml, nl);
+                let s2 = self.bin64(BinOp::Add, s1, lh);
+                let k2 = self.cmp64(IntCC::Ult, s2, s1);
+                let k2 = self.bool64(k2);
+                let mut o = self.bin64(BinOp::Or, both, c1);
+                o = self.bin64(BinOp::Or, o, c2);
+                o = self.bin64(BinOp::Or, o, k1);
+                o = self.bin64(BinOp::Or, o, k2);
+                if signed {
+                    // The magnitude of the product: high half `s2`, low half `ml * nl`.
+                    let k = self.iconst(Ty::I64, 63);
+                    let top = self.bin64(BinOp::LShr, s2, k);
+                    let neg = self.bin64(BinOp::Xor, sa, sb);
+                    let neg = self.bin64(BinOp::And, neg, top);
+                    let pl = self.bin64(BinOp::Mul, ml, nl);
+                    let min = self.iconst(Ty::I64, 1 << 63);
+                    let is_min_h = self.cmp64(IntCC::Eq, s2, min);
+                    let is_min_h = self.bool64(is_min_h);
+                    let z = self.iconst(Ty::I64, 0);
+                    let is_min_l = self.cmp64(IntCC::Eq, pl, z);
+                    let is_min_l = self.bool64(is_min_l);
+                    let exact = self.bin64(BinOp::And, is_min_h, is_min_l);
+                    let exact = self.bin64(BinOp::And, exact, neg);
+                    // Too large unless exactly 2^127 with a negative result.
+                    let one = self.iconst(Ty::I64, 1);
+                    let not_exact = self.bin64(BinOp::Xor, exact, one);
+                    let big = self.bin64(BinOp::And, top, not_exact);
+                    o = self.bin64(BinOp::Or, o, big);
+                }
+                let one = self.iconst(Ty::I64, 1);
+                let o = self.bin64(BinOp::And, o, one);
+                let z = self.iconst(Ty::I64, 0);
+                self.cmp64(IntCC::Ne, o, z)
+            }
+        };
+        let _ = (rl, rh);
+        (r, ovf)
+    }
+
+    /// The magnitude of the 128-bit integer `(lo, hi)` whose sign mask is `s` (all ones when
+    /// negative): `(x ^ s) - s`, by halves.
+    fn abs_halves(&mut self, lo: ValueId, hi: ValueId, s: ValueId) -> (ValueId, ValueId) {
+        let lx = self.bin64(BinOp::Xor, lo, s);
+        let hx = self.bin64(BinOp::Xor, hi, s);
+        let one = self.iconst(Ty::I64, 1);
+        let neg = self.bin64(BinOp::And, s, one);
+        let l = self.bin64(BinOp::Add, lx, neg);
+        let c = self.cmp64(IntCC::Ult, l, neg);
+        let c = self.bool64(c);
+        let h = self.bin64(BinOp::Add, hx, c);
+        (l, h)
+    }
+
     /// `a op b` on 128-bit integers of type `t` (shift amounts of type `rt`).
     pub(super) fn wide_arith(&mut self, op: BinaryOp, t: TypeId, rt: TypeId, a: V, b: V) -> V {
         // Division (M5): the runtime's compiler-rt procedures, as LLVM lowers it. `%%` is

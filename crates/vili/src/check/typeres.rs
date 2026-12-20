@@ -81,16 +81,18 @@ impl<'a> Checker<'a> {
                 Ok(self.out.tt.intern(TypeKind::Map { key: k, value: v }))
             }
             ExprKind::TypeDirective { name, arg: Some(n), ty } if self.nm(&name) == "simd" => {
-                let n = self.const_count(self.ex(n), "#simd length")?;
-                let t = self.resolve_type(self.ex(ty))?;
-                Ok(self.out.tt.intern(TypeKind::Simd { len: n, elem: t }))
+                let (ne, te) = (self.ex(n), self.ex(ty));
+                let n = self.const_count(ne, "#simd length")?;
+                let t = self.resolve_type(te)?;
+                self.simd_type(n, ne, t, te)
             }
             // `#simd[N]T` (the directive applied to an array type).
             ExprKind::TypeDirective { name, arg: None, ty } if self.nm(&name) == "simd" => match self.ex(ty).kind {
                 ExprKind::ArrayType { len: Some(len), elem } => {
-                    let n = self.const_count(self.ex(len), "#simd length")?;
-                    let t = self.resolve_type(self.ex(elem))?;
-                    Ok(self.out.tt.intern(TypeKind::Simd { len: n, elem: t }))
+                    let (ne, te) = (self.ex(len), self.ex(elem));
+                    let n = self.const_count(ne, "#simd length")?;
+                    let t = self.resolve_type(te)?;
+                    self.simd_type(n, ne, t, te)
                 }
                 _ => err(at(e.span), Category::TypeMismatch, "#simd requires an array type"),
             },
@@ -175,6 +177,37 @@ impl<'a> Checker<'a> {
     }
 
     /// A non-negative constant integer (array lengths, `#align`).
+    /// `#simd[n]t` (M7.5: upstream's element and length rules were not checked): the
+    /// element's base type is an integer of at most 64 bits, a float or a boolean of
+    /// native byte order, or `rawptr` (upstream `is_type_valid_vector_elem`); the length is
+    /// a power of two of at most 64 (`SIMD_ELEMENT_COUNT_MAX`).
+    fn simd_type(&mut self, n: u64, ne: &Expr, t: TypeId, te: &Expr) -> PResult<TypeId> {
+        let b = self.out.tt.base(t).unwrap_or(t);
+        let valid = matches!(self.out.tt.kind(b), TypeKind::Predeclared)
+            && match b.core() {
+                Core::Int(i) => !i.is_wide(),
+                Core::F16 | Core::F32 | Core::F64 | Core::Rawptr => true,
+                _ => b.is_boolean(),
+            };
+        if !valid {
+            return err(
+                at(te.span),
+                Category::TypeMismatch,
+                format!(
+                    "Invalid element type for #simd, expected an integer, float, boolean, or 'rawptr' with no specific endianness, got '{}'",
+                    self.tname(t)
+                ),
+            );
+        }
+        if n < 1 || !n.is_power_of_two() {
+            return err(at(ne.span), Category::InvalidOp, format!("Invalid length for #simd, expected a power of two length, got '{n}'"));
+        }
+        if n > 64 {
+            return err(at(ne.span), Category::InvalidOp, format!("#simd support a maximum element count of 64, got {n}"));
+        }
+        Ok(self.out.tt.intern(TypeKind::Simd { len: n, elem: t }))
+    }
+
     pub(super) fn const_count(&mut self, e: &Expr, what: &str) -> PResult<u64> {
         let op = self.expr(e, None)?;
         match &op.val {
@@ -524,6 +557,44 @@ impl<'a> Checker<'a> {
 
     /// The structural type of a type literal. `named` is the type being declared, if any
     /// (enum member constants take it as their type).
+    /// Add the names a `using` field of type `t` promotes to a struct's `scope` (upstream
+    /// `populate_using_entity_scope`, M7.5): the fields of a struct (through a pointer too)
+    /// or bit_field, and those of its own `using` fields in turn. A name already there is
+    /// reported where it was declared first. `at_using` stands in for a declaration whose
+    /// position Vili did not record.
+    fn using_scope(&mut self, t: TypeId, scope: &mut Vec<(Sym, Span)>, at_using: Span, depth: u32) -> PResult<()> {
+        if depth > super::limits::MAX_USING_DEPTH {
+            return Ok(());
+        }
+        let ty = match self.base_kind(t) {
+            Some(TypeKind::Pointer(p)) => p,
+            _ => t,
+        };
+        let spans = self.field_spans.get(&ty).or_else(|| self.out.tt.base(ty).and_then(|b| self.field_spans.get(&b))).cloned();
+        let members: Vec<(Sym, Option<TypeId>)> = match self.base_kind(ty) {
+            Some(TypeKind::Struct(s)) => s.fields.iter().map(|f| (f.name, f.using.then_some(f.ty))).collect(),
+            Some(TypeKind::BitField(bf)) => bf.fields.iter().map(|m| (m.name, None)).collect(),
+            _ => return Ok(()),
+        };
+        for (i, (name, using)) in members.into_iter().enumerate() {
+            if self.out.tt.names.get(name) == "_" {
+                continue;
+            }
+            if let Some(&(_, first)) = scope.iter().find(|&&(s, _)| s == name) {
+                return err(
+                    at(first),
+                    Category::Redeclared,
+                    format!("'{}' is already declared in this struct, through 'using' from '{}'", self.out.tt.names.get(name), self.tname(t)),
+                );
+            }
+            scope.push((name, spans.as_ref().and_then(|s| s.get(i).copied()).unwrap_or(at_using)));
+            if let Some(ft) = using {
+                self.using_scope(ft, scope, at_using, depth + 1)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn type_lit(&mut self, i: u32, named: Option<TypeId>, lit_span: Span) -> PResult<TypeId> {
         let file = self.file;
         match &file.type_lits[i as usize] {
@@ -589,7 +660,11 @@ impl<'a> Checker<'a> {
                     );
                 }
                 let mut out: Vec<Field> = Vec::new();
-                let mut seen: Vec<Sym> = Vec::new();
+                let mut spans: Vec<Span> = Vec::new();
+                // The struct's scope as upstream builds it (`check_struct_fields`): its own
+                // field names, then after each `using` field the names that field promotes
+                // (`populate_using_entity_scope`), each with where it is declared.
+                let mut scope: Vec<(Sym, Span)> = Vec::new();
                 for StructField { names, ty, using, subtype, soa_split, tag } in fields {
                     let tag: Option<Box<str>> = tag.map(|l| String::from_utf8_lossy(self.file.lit(l)).into());
                     let t = self.resolve_type(self.ex(*ty))?;
@@ -608,11 +683,17 @@ impl<'a> Checker<'a> {
                     }
                     for n in names {
                         let fname = self.field_name(n);
-                        if self.nm(n) != "_" && seen.contains(&fname) {
-                            return err(at(n.span), Category::Redeclared, format!("'{}' is already declared in this struct", self.nm(n)));
+                        if self.nm(n) != "_" {
+                            if scope.iter().any(|&(s, _)| s == fname) {
+                                return err(at(n.span), Category::Redeclared, format!("'{}' is already declared in this struct", self.nm(n)));
+                            }
+                            scope.push((fname, n.span));
                         }
-                        seen.push(fname);
                         out.push(Field { name: fname, ty: t, using: *using, subtype: *subtype, tag: tag.clone() });
+                        spans.push(n.span);
+                    }
+                    if *using && let Some(n) = names.first() {
+                        self.using_scope(t, &mut scope, n.span, 1)?;
                     }
                 }
                 let st = StructType {
@@ -625,9 +706,15 @@ impl<'a> Checker<'a> {
                     max_field_align,
                     ..Default::default()
                 };
-                Ok(self.out.tt.intern(TypeKind::Struct(st)))
+                let id = self.out.tt.intern(TypeKind::Struct(st));
+                self.field_spans.entry(named.unwrap_or(id)).or_insert_with(|| spans.into());
+                Ok(id)
             }
-            TypeLit::BitField { backing, fields } => self.bit_field_type(*backing, fields, lit_span),
+            TypeLit::BitField { backing, fields } => {
+                let id = self.bit_field_type(*backing, fields, lit_span)?;
+                self.field_spans.entry(named.unwrap_or(id)).or_insert_with(|| fields.iter().map(|f| f.name.span).collect());
+                Ok(id)
+            }
             TypeLit::Union { variants, no_nil, shared_nil, align, params, where_clauses, directives } => {
                 let instance = std::mem::take(&mut self.record_body);
                 if let Some(p) = params.first()
@@ -799,17 +886,29 @@ impl<'a> Checker<'a> {
                         // in that byte order in memory (`TypeTable::swapped_in_memory`).
                         let declared = t;
                         let t = if matches!(t.core(), Core::EndianInt(..)) { t.native() } else { t };
-                        if !t.is_integer() || t.is_untyped() {
+                        // An array of integers (M7.5, upstream `is_valid_bit_field_backing_type`):
+                        // bit `k` is bit `k % 8` of byte `k / 8`, as for an integer on this
+                        // little-endian target. Big-endian elements would number bits otherwise.
+                        let array_elem = match self.base_kind(t) {
+                            Some(TypeKind::Array { elem, .. }) if elem.native().is_integer() && !elem.is_untyped() => Some(elem),
+                            _ => None,
+                        };
+                        let big = |u: TypeId| matches!(u.core(), Core::EndianInt(_, crate::types::Endian::Big));
+                        if array_elem.is_some_and(big) || (big(declared) && is_wide(t)) {
+                            return err(
+                                at(ue.span),
+                                Category::Unsupported,
+                                "a bit_set backed by big-endian integers wider than 64 bits is not supported by Vili",
+                            );
+                        }
+                        if (!t.is_integer() || t.is_untyped()) && array_elem.is_none() {
                             return err(
                                 at(ue.span),
                                 Category::TypeMismatch,
                                 format!("Expected an underlying integer or array of integers for the bit set, got {}", self.tname(t)),
                             );
                         }
-                        if is_wide(t) {
-                            return no_wide(ue.span, "a bit_set backed");
-                        }
-                        let bits = t.int_ty().unwrap().bits() as i128;
+                        let bits = 8 * self.size_of(t, ue.span)? as i128;
                         let is_enum = elem.is_some();
                         if lo < 0 {
                             let msg = if is_enum {
@@ -850,7 +949,7 @@ impl<'a> Checker<'a> {
                 if underlying.is_none() && in_i64 && (hi - lo) >= 128 && (hi - lo) <= i64::MAX as i128 {
                     return err(at(span), Category::InvalidOp, format!("bit_set range is greater than 128 bits, {} bits are required", hi - lo + 1));
                 }
-                if hi - lo >= 128 || !in_i64 {
+                if (underlying.is_none() && hi - lo >= 128) || !in_i64 {
                     return err(at(span), Category::Unsupported, "bit_sets of more than 128 bits are not supported by Vili");
                 }
                 Ok(self.out.tt.intern(TypeKind::BitSet { elem: et, lo: lo as i64, hi: hi as i64, underlying: ut }))

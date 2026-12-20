@@ -195,6 +195,41 @@ fn cases() -> Vec<(&'static str, Mutation, &'static str)> {
             "return type mismatch",
         ),
         ("no blocks", |m| m.funcs[0].blocks.clear(), "no blocks"),
+        // --- atomics (M7.5) ---
+        (
+            "cas failure ordering that releases",
+            |m| {
+                *inst(m, 1, 0, 6) = InstKind::AtomicCas {
+                    ty: Ty::I32,
+                    ptr: ValueId(2),
+                    expected: ValueId(0),
+                    new: ValueId(0),
+                    success: AtomicOrder::SeqCst,
+                    failure: AtomicOrder::Release,
+                }
+            },
+            "failure ordering release",
+        ),
+        // --- indirect-call signatures (M7.5: never checked before) ---
+        ("odin signature without context", |m| m.sigs = vec![Sig::simple(vec![p(Ty::I32)], None, CallConv::Odin)], "trailing ptr context"),
+        (
+            "indirect result not first",
+            |m| {
+                let mut s = Sig::simple(vec![p(Ty::I32), p(Ty::Ptr)], None, CallConv::C);
+                s.sret = true;
+                m.sigs = vec![s];
+            },
+            "indirect result address",
+        ),
+        (
+            "too many integer results",
+            |m| {
+                let mut s = Sig::simple(vec![p(Ty::Ptr)], Some(p(Ty::I64)), CallConv::Odin);
+                s.rets = vec![p(Ty::I64); 8];
+                m.sigs = vec![s];
+            },
+            "more than 8 results",
+        ),
         // --- module ---
         ("duplicate function/extern", |m| m.funcs[0].name = "printf".into(), "duplicate symbol"),
         ("duplicate global/data", |m| m.data[0].name = "g".into(), "duplicate symbol"),

@@ -117,6 +117,28 @@ pub fn inst_str(m: &Module, f: &Func, inst: &Inst) -> String {
         InstKind::CallIndirect { callee, sig, args } => {
             let _ = write!(s, "call.indirect {callee} {sig}({})", args_str(f.get_args(*args).unwrap_or(&[])));
         }
+        InstKind::VBin { op, lanes, a, b } => {
+            let _ = write!(s, "v.{}.{} {a}, {b}", op.name(), lanes.name());
+        }
+        InstKind::VUn { op, lanes, a } => {
+            let _ = write!(s, "v.{op:?}.{} {a}", lanes.name());
+        }
+        InstKind::VCmp { cc, lanes, a, b } => {
+            let c = match cc {
+                VecCC::Int(c) => format!("{c:?}"),
+                VecCC::Float(c) => format!("f{c:?}"),
+            };
+            let _ = write!(s, "v.cmp.{c}.{} {a}, {b}", lanes.name());
+        }
+        InstKind::VSplat { lanes, a } => {
+            let _ = write!(s, "v.splat.{} {a}", lanes.name());
+        }
+        InstKind::VInsert { lanes, v, lane, a } => {
+            let _ = write!(s, "v.insert.{} {v}[{lane}], {a}", lanes.name());
+        }
+        InstKind::VSelect { mask, a, b } => {
+            let _ = write!(s, "v.select {mask}, {a}, {b}");
+        }
         InstKind::CallResult { idx } => {
             let _ = write!(s, "call.result {idx}");
         }
