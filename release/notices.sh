@@ -52,14 +52,14 @@ by the official Odin compiler do. What a compiled program can contain, and the l
 EOF
 echo "== Components"
 echo
-cargo tree -p vili --no-default-features --features native -e normal --prefix none --locked \
+cargo tree -p vili --no-default-features --features native -e normal --prefix none --color never --locked \
   | sed 's/ (.*//' | sort -u | grep -vE '^(vili|oir|codegen_native) ' | while read -r name ver; do
     lic="$(sed -n 's/^license = "\(.*\)"/\1/p' "$REG/$name-${ver#v}/Cargo.toml" | head -1)"
     echo "  $name ${ver#v}: $lic"
   done
 echo "  Rust standard library ($(rustc -V | cut -d' ' -f2)): MIT OR Apache-2.0"
 echo
-cargo tree -p vili --no-default-features --features native -e normal --prefix none --locked \
+cargo tree -p vili --no-default-features --features native -e normal --prefix none --color never --locked \
   | sed 's/ (.*//' | sort -u | grep -vE '^(vili|oir|codegen_native) ' | while read -r name ver; do
     dir="$REG/$name-${ver#v}"
     echo "================================================================================"
