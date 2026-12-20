@@ -3,9 +3,14 @@
 # tests (build, run and test Odin programs without LLVM or Cranelift). It runs on pushes to
 # main, on pull requests, and by hand.
 #
-# The differential and benchmark suites (`m3/verify.sh`, `difftest`) need the official Odin
-# release binary and llvm-mc, and take about 15 minutes; they are run locally (see
-# CONTRIBUTING.md).
+# M7 adds two jobs:
+# * differential: the regression corpus against the official Odin release (downloaded and
+#   checked by SHA-256), the standard-library smoke check, and odin-http built unmodified and
+#   serving requests;
+# * release: release/build.sh (two builds, compared byte for byte), then the archive is
+#   installed into an empty prefix and used without ODIN_ROOT;
+# The expensive suites (random generators, M7 fuzzing, the full standard-library survey, ols
+# and markdown-preview) run in verify-full.yml, by hand and weekly.
 name: CI
 
 on:
@@ -102,3 +107,88 @@ jobs:
           mkdir -p "$RUNNER_TEMP/pkg"
           printf 'package pkg\nimport "core:testing"\n@(test)\nadds :: proc(t: ^testing.T) { testing.expect_value(t, 1 + 1, 2) }\n' > "$RUNNER_TEMP/pkg/pkg.odin"
           ./target/release/vili test "$RUNNER_TEMP/pkg" | tail -1 | grep -q "1 passed, 0 failed"
+
+  differential:
+    name: corpus vs official, stdlib smoke, odin-http
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require Apple Silicon
+        run: test "$(uname -m)" = arm64
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-release-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Official Odin dev-2026-12 (source and release binary, verified)
+        run: scripts/fetch-official.sh
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Regression corpus (official vs every Vili backend)
+        run: ./target/release/difftest corpus | tee corpus.txt
+
+      - name: Standard-library smoke check
+        run: scripts/stdlib-smoke.sh
+
+      - name: odin-http (unmodified) builds and serves
+        run: |
+          scripts/fetch-corpus.sh odin-http
+          scripts/project-check.sh odin-http
+
+      - name: Keep the failing programs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: differential-failures
+          path: |
+            corpus.txt
+            work/difftest/out/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  release:
+    name: release packaging and installation
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Pinned Odin libraries
+        run: scripts/fetch-official.sh
+
+      - name: Build the release archive (twice, compared)
+        run: release/build.sh "$RUNNER_TEMP/release"
+
+      - name: Install into an empty prefix and use it
+        run: |
+          cd "$RUNNER_TEMP/release" && shasum -a 256 -c SHA256SUMS --ignore-missing
+          mkdir "$RUNNER_TEMP/prefix"
+          tar -xzf "$RUNNER_TEMP"/release/vili-*-arm64-macos.tar.gz -C "$RUNNER_TEMP/prefix"
+          VILI="$(echo "$RUNNER_TEMP"/prefix/vili-*-arm64-macos/bin/vili)"
+          unset ODIN_ROOT
+          cd "$RUNNER_TEMP"
+          "$VILI" --version
+          printf 'package main\nimport "core:fmt"\nmain :: proc() { fmt.println("Hellope!", 40 + 2) }\n' > hello.odin
+          test "$("$VILI" run hello.odin)" = "Hellope! 42"
+          mkdir pkg
+          printf 'package pkg\nimport "core:testing"\n@(test)\nadds :: proc(t: ^testing.T) { testing.expect_value(t, 1 + 1, 2) }\n' > pkg/pkg.odin
+          "$VILI" test pkg | tail -1 | grep -q "1 passed, 0 failed"

@@ -728,7 +728,13 @@ fn unescape(inner: &str) -> Result<Vec<u8>, String> {
             'x' => out.push(hex(2)? as u8),
             'u' | 'U' => {
                 let cp = hex(if e == 'u' { 4 } else { 8 })?;
-                let ch = char::from_u32(cp).ok_or("invalid unicode escape")?;
+                // Above U+10FFFF is invalid (upstream `unquote_char`); a surrogate code point
+                // is accepted and encoded as U+FFFD, as upstream's `gb_utf8_encode_rune`
+                // (M7, R-78: `'\uD800'` was rejected).
+                if cp > 0x10_FFFF {
+                    return Err("invalid unicode escape".into());
+                }
+                let ch = char::from_u32(cp).unwrap_or(char::REPLACEMENT_CHARACTER);
                 let mut buf = [0u8; 4];
                 out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
             }

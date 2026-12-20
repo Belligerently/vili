@@ -8,7 +8,8 @@
 //! * call arguments match the callee signature (with C variadic promotion rules);
 //! * `Odin` convention functions end with a `Ptr` context parameter;
 //! * returns match the function's result type; branch conditions are `I8`;
-//! * symbol names (functions, externs, globals, data) are unique, non-empty, NUL-free;
+//! * symbol names (functions, externs, globals, data, statics) are unique, non-empty,
+//!   NUL-free;
 //! * constants are canonical: integer immediates and global initialisers are truncated to
 //!   their width, `F32` constants are exactly representable as `f32`;
 //! * the entry block (`b0`) has no predecessors, so backends may place a prologue there.
@@ -83,6 +84,15 @@ pub fn verify_module(m: &Module) -> Result<(), Vec<VerifyError>> {
         }
         check_sig(&e.sig, &e.name, &mut errs);
     }
+    for d in &m.data {
+        if !d.align.is_power_of_two() || d.align > MAX_STATIC_ALIGN {
+            errs.push(VerifyError {
+                func: d.name.clone(),
+                block: None,
+                msg: format!("data alignment {} is not a power of two in 1..={MAX_STATIC_ALIGN}", d.align),
+            });
+        }
+    }
     for g in &m.globals {
         if g.ty.bits() < 64 && g.init >> g.ty.bits() != 0 {
             errs.push(VerifyError { func: g.name.clone(), block: None, msg: format!("global initialiser {:#x} not truncated to {}", g.init, g.ty.name()) });
@@ -93,8 +103,9 @@ pub fn verify_module(m: &Module) -> Result<(), Vec<VerifyError>> {
         if st.size > 1 << 31 {
             e("static too large".into());
         }
-        if !valid_align(st.align) {
-            e(format!("static alignment {} is not a power of two in 1..=16", st.align));
+        // Up to 4096 (M7: a `#align(64)` global).
+        if !st.align.is_power_of_two() || st.align > MAX_STATIC_ALIGN {
+            e(format!("static alignment {} is not a power of two in 1..={MAX_STATIC_ALIGN}", st.align));
         }
         if st.init.len() > st.size as usize {
             e("static initialiser longer than the static".into());
@@ -123,6 +134,9 @@ pub fn verify_module(m: &Module) -> Result<(), Vec<VerifyError>> {
     }
     if errs.is_empty() { Ok(()) } else { Err(errs) }
 }
+
+/// The largest alignment of data and statics (M7: `#align(N)` globals, upstream's limit).
+const MAX_STATIC_ALIGN: u32 = 4096;
 
 fn valid_align(a: u32) -> bool {
     a.is_power_of_two() && a <= 16
@@ -508,6 +522,59 @@ fn verify_func(m: &Module, f: &Func, errs: &mut Vec<VerifyError>) {
                     expect_ty!(*lo, Ty::I64, "check.slice low");
                     expect_ty!(*hi, Ty::I64, "check.slice high");
                     expect_ty!(*len, Ty::I64, "check.slice length");
+                    None
+                }
+                InstKind::AtomicLoad { ty, ptr, order } => {
+                    if !matches!(ty, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64) {
+                        err(Some(bi32), format!("atomic.load of {ty:?}"));
+                    }
+                    if order.releases() && *order != AtomicOrder::SeqCst {
+                        err(Some(bi32), format!("atomic.load with ordering {}", order.name()));
+                    }
+                    expect_ty!(*ptr, Ty::Ptr, "atomic.load address");
+                    Some(*ty)
+                }
+                InstKind::AtomicStore { ty, ptr, val, order } => {
+                    if !matches!(ty, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64) {
+                        err(Some(bi32), format!("atomic.store of {ty:?}"));
+                    }
+                    if order.acquires() && *order != AtomicOrder::SeqCst {
+                        err(Some(bi32), format!("atomic.store with ordering {}", order.name()));
+                    }
+                    expect_ty!(*ptr, Ty::Ptr, "atomic.store address");
+                    expect_ty!(*val, *ty, "atomic.store value");
+                    None
+                }
+                InstKind::AtomicRmw { ty, ptr, val, .. } => {
+                    if !matches!(ty, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64) {
+                        err(Some(bi32), format!("atomic.rmw of {ty:?}"));
+                    }
+                    expect_ty!(*ptr, Ty::Ptr, "atomic.rmw address");
+                    expect_ty!(*val, *ty, "atomic.rmw value");
+                    Some(*ty)
+                }
+                InstKind::AtomicCas { ty, ptr, expected, new, .. } => {
+                    if !matches!(ty, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64) {
+                        err(Some(bi32), format!("atomic.cas of {ty:?}"));
+                    }
+                    expect_ty!(*ptr, Ty::Ptr, "atomic.cas address");
+                    expect_ty!(*expected, *ty, "atomic.cas expected value");
+                    expect_ty!(*new, *ty, "atomic.cas new value");
+                    Some(*ty)
+                }
+                InstKind::SpinHint => None,
+                InstKind::ReadCycleCounter { .. } => Some(Ty::I64),
+                InstKind::Alloca { size, align } => {
+                    expect_ty!(*size, Ty::I64, "alloca size");
+                    if !align.is_power_of_two() {
+                        err(Some(bi32), format!("alloca alignment {align} is not a power of two"));
+                    }
+                    Some(Ty::Ptr)
+                }
+                InstKind::Fence { order, .. } => {
+                    if *order == AtomicOrder::Relaxed {
+                        err(Some(bi32), "relaxed fence".into());
+                    }
                     None
                 }
             };

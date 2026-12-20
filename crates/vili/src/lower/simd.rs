@@ -33,11 +33,62 @@ impl<'a> Lower<'a> {
         }
     }
 
+    /// The address of lane `idx & (n - 1)` of the vector at `p` (M7: a non-constant
+    /// `simd_extract`/`simd_replace` index; out of range is poison upstream, and the mask
+    /// keeps the access inside the vector, whose length is a power of two).
+    fn dynamic_lane(&mut self, p: ValueId, idx: ValueId, n: u32, es: u32) -> ValueId {
+        let m = self.iconst(Ty::I64, (n - 1) as u64);
+        let i = self.b.ins(InstKind::Bin { op: BinOp::And, ty: Ty::I64, a: idx, b: m }, Ty::I64);
+        self.b.ins(InstKind::PtrAdd { ptr: p, idx: Some(i), scale: es, off: 0 }, Ty::Ptr)
+    }
+
+    /// A new value of type `t` whose element `k` is element `idx[k]` of the concatenated
+    /// `srcs` (each `n` elements of `elem`); the indices are checked constants (M7:
+    /// `swizzle`, `simd_shuffle`).
+    pub(super) fn permute_lanes(&mut self, srcs: &[ValueId], n: u32, elem: TypeId, idx: &[&'a Expr], t: TypeId) -> V {
+        let es = self.size(elem);
+        let s = self.temp(t);
+        for (k, i) in idx.iter().enumerate() {
+            let i = match self.ck.const_of(i.id) {
+                Some(ConstVal::Int(v)) => v.to_i128().expect("checked index") as u32,
+                _ => unreachable!("checked constant index"),
+            };
+            let src = self.ptr_add(srcs[(i / n) as usize], (i % n) * es);
+            let d = self.slot_addr(s);
+            let d = self.ptr_add(d, k as u32 * es);
+            self.copy(d, src, es);
+        }
+        V::M(self.slot_addr(s))
+    }
+
+    /// `swizzle(x, idx..)` (M7): a new array or `#simd` value of the picked elements.
+    pub(super) fn swizzle_call(&mut self, e: &'a Expr) -> V {
+        let ExprKind::Call { args, .. } = e.kind else { unreachable!() };
+        let args = self.exprs(args);
+        let xt = self.ty(args[0]);
+        let (n, elem) = match self.base_kind(xt) {
+            Some(TypeKind::Array { len, elem } | TypeKind::Simd { len, elem }) => (len as u32, elem),
+            _ => unreachable!("checked swizzle operand"),
+        };
+        let v = self.val(args[0]);
+        let src = self.mem_of(v, xt);
+        let t = self.ty(e);
+        self.permute_lanes(&[src], n, elem, &args[1..], t)
+    }
+
     pub(super) fn simd(&mut self, op: SimdOp, e: &'a Expr) -> Vec<(V, TypeId)> {
         use SimdOp::*;
         let ExprKind::Call { args, .. } = e.kind else { unreachable!() };
         let args = self.exprs(args);
         let t = self.ty(e);
+        // `simd_shuffle(a, b, idx..)` (M7): lanes of `a` then `b`, picked by constants.
+        if op == Shuffle {
+            let vt = self.ty(args[0]);
+            let vals = self.vals_list(&args[..2], Some(&[vt, vt]));
+            let srcs: Vec<ValueId> = vals.into_iter().map(|v| self.mem_of(v, vt)).collect();
+            let (n, elem) = self.simd_parts(vt);
+            return vec![(self.permute_lanes(&srcs, n, elem, &args[2..], t), t)];
+        }
         if op == Indices {
             let (n, elem) = self.simd_parts(t);
             let ety = self.sty(elem);
@@ -93,8 +144,13 @@ impl<'a> Lower<'a> {
                     ConstVal::Int(i) => i.to_i128(),
                     _ => None,
                 });
-                let k = k.expect("checked constant index") as u32;
-                let v = lane(self, pa, ety, k);
+                let v = match k {
+                    Some(k) => lane(self, pa, ety, k as u32),
+                    None => {
+                        let p = self.dynamic_lane(pa, Self::scalar(vals[1]), n, es);
+                        self.load(ety, p, 0)
+                    }
+                };
                 return vec![(V::S(v), elem)];
             }
             ReduceMin | ReduceMax | ReduceAnd | ReduceOr | ReduceXor => {
@@ -143,12 +199,17 @@ impl<'a> Lower<'a> {
         if op == Replace {
             let size = self.size(t);
             self.copy(res, pa, size);
-            let k = match self.ck.const_of(args[1].id) {
-                Some(ConstVal::Int(i)) => i.to_i128().expect("checked index") as u32,
-                _ => unreachable!("checked constant index"),
-            };
             let v = Self::scalar(vals[2]);
-            self.store_at(ety, res, k * es, v);
+            match self.ck.const_of(args[1].id) {
+                Some(ConstVal::Int(i)) => {
+                    let k = i.to_i128().expect("checked index") as u32;
+                    self.store_at(ety, res, k * es, v);
+                }
+                _ => {
+                    let p = self.dynamic_lane(res, Self::scalar(vals[1]), n, es);
+                    self.store_at(ety, p, 0, v);
+                }
+            }
             return vec![(V::M(res), t)];
         }
         let pb = ptrs.get(1).copied().flatten();
@@ -241,7 +302,7 @@ impl<'a> Lower<'a> {
                     self.store_at(xty, res, k * xes, r);
                     continue;
                 }
-                Extract | Replace | ReduceMin | ReduceMax | ReduceAnd | ReduceOr | ReduceXor | ExtractLsbs | ExtractMsbs | Indices => unreachable!(),
+                Extract | Replace | ReduceMin | ReduceMax | ReduceAnd | ReduceOr | ReduceXor | ExtractLsbs | ExtractMsbs | Indices | Shuffle => unreachable!(),
             };
             let res_es = self.size(relem);
             self.store_at(rty, res, k * res_es, r);

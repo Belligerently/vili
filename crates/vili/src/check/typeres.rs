@@ -68,6 +68,13 @@ impl<'a> Checker<'a> {
                 let t = self.resolve_type(self.ex(x))?;
                 Ok(self.out.tt.intern(TypeKind::DynArray(t)))
             }
+            // `[dynamic; N]T` (M7): the capacity is checked as an array count (upstream
+            // `check_array_count`).
+            ExprKind::FixedDynArrayType { cap, elem } => {
+                let n = self.const_count(self.ex(cap), "array length")?;
+                let t = self.resolve_type(self.ex(elem))?;
+                Ok(self.out.tt.fixed_dyn_array(n, t))
+            }
             ExprKind::MapType { key, value } => {
                 let k = self.resolve_type(self.ex(key))?;
                 let v = self.resolve_type(self.ex(value))?;
@@ -87,6 +94,7 @@ impl<'a> Checker<'a> {
                 }
                 _ => err(at(e.span), Category::TypeMismatch, "#simd requires an array type"),
             },
+            ExprKind::TypeDirective { name, arg: None, ty } if self.nm(&name) == "soa" => self.resolve_soa(e, self.ex(ty)),
             ExprKind::TypeDirective { name, .. } if self.nm(&name) != "type" => {
                 err(at(e.span), Category::Unsupported, format!("'#{}' types are not supported by Vili yet", self.nm(&name)))
             }
@@ -251,7 +259,7 @@ impl<'a> Checker<'a> {
                     TypeLit::Union { .. } => Core::Union,
                     TypeLit::Enum { .. } => Core::Enum,
                     TypeLit::BitSet { .. } => Core::BitSet,
-                    TypeLit::BitField { .. } => return err(at(inner.span), Category::Unsupported, "'bit_field' types are not supported by Vili yet"),
+                    TypeLit::BitField { .. } => Core::BitField,
                 };
                 let named = self.out.tt.declare_named(&tname, core, distinct);
                 self.out.syms[s].kind = SymKind::TypeName(named);
@@ -358,18 +366,160 @@ impl<'a> Checker<'a> {
         self.out.tt.names.intern(&s)
     }
 
-    /// `#align(N)`: a power of two up to 64 (upstream limit for records).
+    /// `#align(N)`: a power of two; Vili supports up to `MAX_RECORD_ALIGN` (upstream has no
+    /// limit).
     fn record_align(&mut self, a: Option<ExprId>) -> PResult<u64> {
+        self.record_align_named(a, "align")
+    }
+
+    /// A record alignment directive `#name(N)` (`align`, `min_field_align`,
+    /// `max_field_align`; upstream `check_custom_align`): 0 when absent.
+    fn record_align_named(&mut self, a: Option<ExprId>, name: &str) -> PResult<u64> {
         let Some(a) = a else { return Ok(0) };
         let e = self.ex(a);
         let n = self.const_count(e, "alignment")?;
         if n == 0 || !n.is_power_of_two() {
-            return err(at(e.span), Category::InvalidOp, format!("#align must be a power of 2, got {n}"));
+            return err(at(e.span), Category::InvalidOp, format!("#{name} must be a power of 2, got {n}"));
         }
-        if n > crate::types::layout::MAX_ALIGN {
-            return err(at(e.span), Category::Unsupported, format!("#align({n}) above {} is not supported by Vili", crate::types::layout::MAX_ALIGN));
+        if n > crate::types::layout::MAX_RECORD_ALIGN {
+            return err(at(e.span), Category::Unsupported, format!("#{name}({n}) above {} is not supported by Vili", crate::types::layout::MAX_RECORD_ALIGN));
         }
         Ok(n)
+    }
+
+    /// `bit_field Backing { name: T | bits, .. }` (M7), validated as upstream
+    /// `check_bit_field_type`.
+    fn bit_field_type(&mut self, backing: ExprId, fields: &'a [crate::ast::BitFieldField], lit_span: Span) -> PResult<TypeId> {
+        use crate::types::{BitFieldMember, BitFieldType};
+        let be = self.ex(backing);
+        let bt = self.resolve_type(be)?;
+        let valid_backing = match self.base_kind(bt) {
+            _ if bt.is_untyped() => false,
+            Some(TypeKind::Array { elem, .. }) => is_integer_like(elem),
+            _ => is_integer_like(bt),
+        };
+        if !valid_backing {
+            return err(at(be.span), Category::TypeMismatch, "Backing type for a bit_field must be an integer or an array of an integer");
+        }
+        let max_bits = 8 * self.size_of(bt, be.span)?;
+        let mut out: Vec<BitFieldMember> = Vec::with_capacity(fields.len());
+        let mut seen: Vec<Sym> = Vec::new();
+        let mut offset: u64 = 0;
+        for f in fields {
+            let te = self.ex(f.ty);
+            let t = self.resolve_type(te)?;
+            let size = self.size_of(t, te.span)?;
+            if size > 8 {
+                return err(at(te.span), Category::TypeMismatch, format!("The type of a bit_field's field must be <= 8 bytes, got {size}"));
+            }
+            if t.is_untyped() {
+                return err(
+                    at(te.span),
+                    Category::TypeMismatch,
+                    format!("The type of a bit_field's field must be a typed integer, enum, or boolean, got {}", self.tname(t)),
+                );
+            }
+            if !(is_integer_like(t) || t.core() == Core::Enum || t.is_boolean()) {
+                return err(
+                    at(te.span),
+                    Category::TypeMismatch,
+                    format!("The type of a bit_field's field must be an integer, enum, or boolean, got {}", self.tname(t)),
+                );
+            }
+            let we = self.ex(f.width);
+            let wo = self.expr(we, None)?;
+            let Some(wv) = wo.val.clone() else {
+                return err(at(we.span), Category::InvalidOp, "A bit_field's specified bit size must be a constant");
+            };
+            let bits = match wv {
+                ConstVal::Int(i) => i.to_i128().map(|v| v.clamp(i64::MIN as i128, i64::MAX as i128) as i64),
+                ConstVal::Float(x) => x.as_integer().and_then(|i| i.to_i128()).map(|v| v.clamp(i64::MIN as i128, i64::MAX as i128) as i64),
+                _ => None,
+            };
+            let Some(bits) = bits else {
+                return err(
+                    at(we.span),
+                    Category::TypeMismatch,
+                    format!("Expected an integer constant value for the specified bit size, got {}", self.text(we)),
+                );
+            };
+            let fname = self.field_name(&f.name);
+            if seen.contains(&fname) {
+                return err(at(f.name.span), Category::Redeclared, format!("'{}' is already declared in this bit_field", self.nm(&f.name)));
+            }
+            seen.push(fname);
+            if bits <= 0 {
+                return err(at(we.span), Category::InvalidOp, format!("A bit_field's specified bit size cannot be <= 0, got {bits}"));
+            }
+            if bits > 64 {
+                return err(at(we.span), Category::InvalidOp, format!("A bit_field's specified bit size cannot exceed 64 bits, got {bits}"));
+            }
+            if bits as u64 > 8 * size {
+                return err(
+                    at(we.span),
+                    Category::InvalidOp,
+                    format!("A bit_field's specified bit size cannot exceed its type, got {bits}, expect <={}", 8 * size),
+                );
+            }
+            let tag: Option<Box<str>> = f.tag.map(|l| String::from_utf8_lossy(self.file.lit(l)).into());
+            out.push(BitFieldMember { name: fname, ty: t, offset: offset as u32, bits: bits as u8, tag });
+            offset += bits as u64;
+        }
+        if offset > max_bits {
+            return err(
+                at(lit_span),
+                Category::TypeMismatch,
+                format!("The total bit size of a bit_field's fields ({offset}) must fit into its backing type's ({}) bit size of {max_bits}", self.tname(bt)),
+            );
+        }
+        // Byte order (upstream `determine_endian_kind`): booleans and one-byte types have
+        // none; the others must all agree, and with the backing element.
+        let endian = |c: &mut Self, t: TypeId, span: Span| -> PResult<u8> {
+            if t.is_boolean() || c.size_of(t, span)? < 2 {
+                return Ok(0);
+            }
+            // An enum by its base as written (M7: an endian-specific one).
+            let t = match c.base_kind(t) {
+                Some(TypeKind::Enum(e)) => e.declared,
+                _ => t,
+            };
+            Ok(match t.core() {
+                Core::EndianInt(_, crate::types::Endian::Little) => 2,
+                Core::EndianInt(_, crate::types::Endian::Big) => 3,
+                _ => 1,
+            })
+        };
+        let belem = match self.base_kind(bt) {
+            Some(TypeKind::Array { elem, .. }) => elem,
+            _ => bt,
+        };
+        let (bk, bsize) = (endian(self, belem, be.span)?, self.size_of(belem, be.span)?);
+        let mut kind = 0u8;
+        for (f, m) in fields.iter().zip(&out) {
+            let fk = endian(self, m.ty, f.name.span)?;
+            let fsize = self.size_of(m.ty, f.name.span)?;
+            if fk != 0 && bk != fk && fsize > 1 && bsize > 1 {
+                return err(
+                    at(f.name.span),
+                    Category::TypeMismatch,
+                    "All 'bit_field' field types must match the same endian kind as the backing type, i.e. all native, all little, or all big",
+                );
+            }
+            if kind == 0 {
+                kind = fk;
+            } else if fk != 0 && kind != fk && fsize > 1 {
+                return err(
+                    at(f.name.span),
+                    Category::TypeMismatch,
+                    "All 'bit_field' field types must be of the same endian variety, i.e. all native, all little, or all big",
+                );
+            }
+            // Vili reads and writes fields in the native byte order only.
+            if fk == 3 || (bk == 3 && bsize > 1) {
+                return err(at(f.name.span), Category::Unsupported, "big-endian 'bit_field' fields and backing types are not supported by Vili yet");
+            }
+        }
+        Ok(self.out.tt.intern(TypeKind::BitField(BitFieldType { backing: bt, fields: out.into() })))
     }
 
     /// The structural type of a type literal. `named` is the type being declared, if any
@@ -391,10 +541,24 @@ impl<'a> Checker<'a> {
                     self.where_clauses(where_clauses)?;
                 }
                 let mut all_or_none = false;
+                let (mut min_field_align, mut max_field_align) = (0, 0);
                 for (n, arg) in directives {
                     match (self.nm(n), arg) {
                         // M5 (karl2d): checked by struct literals.
                         ("all_or_none", None) => all_or_none = true,
+                        // M7 (core:sys/posix, core:sys/linux): upstream `ST_ALIGN`; the layout
+                        // has implemented them since M3.
+                        (d @ ("min_field_align" | "max_field_align"), Some(a)) => {
+                            if *packed {
+                                return err(at(self.ex(*a).span), Category::InvalidOp, format!("'#{d}' cannot be applied with '#packed'"));
+                            }
+                            let v = self.record_align_named(Some(*a), d)?;
+                            if d == "min_field_align" {
+                                min_field_align = v;
+                            } else {
+                                max_field_align = v;
+                            }
+                        }
                         _ => return err(at(n.span), Category::Unsupported, format!("struct directive #{} is not supported by Vili yet", self.nm(n))),
                     }
                 }
@@ -405,7 +569,25 @@ impl<'a> Checker<'a> {
                     // Upstream `ST_ALIGN`: checked before the alignment value.
                     return err(at(self.ex(*a).span), Category::InvalidOp, "'#align' cannot be applied with '#packed'");
                 }
+                let align_span = align.map(|a| self.ex(a).span);
                 let align = self.record_align(*align)?;
+                // Upstream `check_struct_type`: the three alignments must be consistent; a
+                // reversed min/max pair is reported, then sorted.
+                if let Some(sp) = align_span {
+                    if align < min_field_align {
+                        return err(at(sp), Category::InvalidOp, format!("#align({align}) is defined to be less than #min_field_align({min_field_align})"));
+                    }
+                    if max_field_align != 0 && align > max_field_align {
+                        return err(at(sp), Category::InvalidOp, format!("#align({align}) is defined to be greater than #max_field_align({max_field_align})"));
+                    }
+                }
+                if max_field_align != 0 && min_field_align > max_field_align {
+                    return err(
+                        at(lit_span),
+                        Category::InvalidOp,
+                        format!("#min_field_align({min_field_align}) is defined to be greater than #max_field_align({max_field_align})"),
+                    );
+                }
                 let mut out: Vec<Field> = Vec::new();
                 let mut seen: Vec<Sym> = Vec::new();
                 for StructField { names, ty, using, subtype, soa_split, tag } in fields {
@@ -415,7 +597,9 @@ impl<'a> Checker<'a> {
                         return err(at(self.ex(*ty).span), Category::TypeMismatch, "Invalid field type");
                     }
                     // `using` on a struct, or (M5) a pointer to a struct, as upstream.
-                    let using_ok = t.core() == Core::Struct || matches!(self.base_kind(t), Some(TypeKind::Pointer(p)) if p.core() == Core::Struct);
+                    // M7: or a `bit_field` (its fields are selected through the struct).
+                    let using_ok = matches!(t.core(), Core::Struct | Core::BitField)
+                        || matches!(self.base_kind(t), Some(TypeKind::Pointer(p)) if p.core() == Core::Struct);
                     if let Some(sp) = soa_split {
                         return err(at(*sp), Category::Unsupported, "'#soa_split' fields are not supported by Vili yet");
                     }
@@ -431,12 +615,19 @@ impl<'a> Checker<'a> {
                         out.push(Field { name: fname, ty: t, using: *using, subtype: *subtype, tag: tag.clone() });
                     }
                 }
-                let st = StructType { fields: out.into(), packed: *packed, raw_union: *raw_union, all_or_none, align, ..Default::default() };
+                let st = StructType {
+                    fields: out.into(),
+                    packed: *packed,
+                    raw_union: *raw_union,
+                    all_or_none,
+                    align,
+                    min_field_align,
+                    max_field_align,
+                    ..Default::default()
+                };
                 Ok(self.out.tt.intern(TypeKind::Struct(st)))
             }
-            // Reported at the backing type (the literal has no span of its own; M5.5: it was
-            // reported at the start of the first file).
-            TypeLit::BitField { backing, .. } => err(at(self.ex(*backing).span), Category::Unsupported, "'bit_field' types are not supported by Vili yet"),
+            TypeLit::BitField { backing, fields } => self.bit_field_type(*backing, fields, lit_span),
             TypeLit::Union { variants, no_nil, shared_nil, align, params, where_clauses, directives } => {
                 let instance = std::mem::take(&mut self.record_body);
                 if let Some(p) = params.first()
@@ -490,23 +681,24 @@ impl<'a> Checker<'a> {
                 Ok(self.out.tt.intern(TypeKind::Union(u)))
             }
             TypeLit::Enum { base, fields } => {
+                let mut declared: Option<TypeId> = None;
                 let bt = match base {
                     Some(b) => {
                         let be = self.ex(*b);
-                        let t = self.resolve_type(be)?;
-                        // Upstream accepts endian-specific integers (M5: refused explicitly).
+                        let mut t = self.resolve_type(be)?;
+                        // An endian-specific integer (M7; M5 refused it): values are native
+                        // in registers and in that byte order in memory (`declared`).
                         if matches!(t.core(), Core::EndianInt(..)) {
-                            return err(
-                                at(be.span),
-                                Category::Unsupported,
-                                format!("enumerations with the endian-specific base type '{}' are not supported by Vili yet", self.tname(t)),
-                            );
+                            declared = Some(t);
+                            t = t.native();
                         }
                         if !t.is_integer() || t.is_untyped() {
                             return err(at(be.span), Category::TypeMismatch, format!("Base type for enumeration must be an integer, got '{}'", self.tname(t)));
                         }
+                        // Invalid upstream (`check_enum_type`), reported at the enum type (M7:
+                        // Vili refused it as unsupported).
                         if is_wide(t) {
-                            return no_wide(be.span, "an enum backed");
+                            return err(at(lit_span), Category::TypeMismatch, "Base type for enumeration cannot be a 128-bit integer");
                         }
                         t
                     }
@@ -546,7 +738,7 @@ impl<'a> Checker<'a> {
                 })();
                 self.scopes.pop();
                 r?;
-                Ok(self.out.tt.intern(TypeKind::Enum(EnumType { base: bt, fields: out.into() })))
+                Ok(self.out.tt.intern(TypeKind::Enum(EnumType { base: bt, fields: out.into(), declared: declared.unwrap_or(bt) })))
             }
             TypeLit::BitSet { elem, range, underlying } => {
                 let (et, lo, hi) = match (elem, range) {
@@ -603,14 +795,10 @@ impl<'a> Checker<'a> {
                     Some(u) => {
                         let ue = self.ex(*u);
                         let t = self.resolve_type(ue)?;
-                        // Upstream accepts endian-specific integers (M5: refused explicitly).
-                        if matches!(t.core(), Core::EndianInt(..)) {
-                            return err(
-                                at(ue.span),
-                                Category::Unsupported,
-                                format!("bit_sets with the endian-specific underlying type '{}' are not supported by Vili yet", self.tname(t)),
-                            );
-                        }
+                        // An endian-specific integer (M7; M5 refused it): native in registers,
+                        // in that byte order in memory (`TypeTable::swapped_in_memory`).
+                        let declared = t;
+                        let t = if matches!(t.core(), Core::EndianInt(..)) { t.native() } else { t };
                         if !t.is_integer() || t.is_untyped() {
                             return err(
                                 at(ue.span),
@@ -651,7 +839,7 @@ impl<'a> Checker<'a> {
                                 format!("bit_set range is greater than {bits} bits, {required} bits are required{note}"),
                             );
                         }
-                        Some(t)
+                        Some(declared)
                     }
                     None => None,
                 };
@@ -679,4 +867,9 @@ impl<'a> Checker<'a> {
         let hi = e.fields.iter().map(|f| f.1).max().unwrap_or(0);
         Ok((lo, hi))
     }
+}
+
+/// An integer type, endian-specific ones included (upstream `is_type_integer`).
+fn is_integer_like(t: TypeId) -> bool {
+    matches!(t.core(), Core::Int(_) | Core::EndianInt(..))
 }

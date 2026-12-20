@@ -1017,6 +1017,11 @@ impl<'s> Parser<'s> {
         self.enter_parens();
         let saved = self.no_compound.take();
         let mark = self.s_exprs.len();
+        if let ExprKind::ArrowSel { x, .. } = self.f.expr(callee).kind {
+            let span = self.espan(x);
+            let a = self.new_expr(span, ExprKind::ArrowArg(x));
+            self.s_exprs.push(a);
+        }
         loop {
             if self.kind() == Tok::CloseParen {
                 break;
@@ -1099,6 +1104,9 @@ impl<'s> Parser<'s> {
             }
             "partial" => {
                 let x = self.unary()?;
+                if matches!(self.f.exprs[x.index()].kind, ExprKind::Compound { .. }) {
+                    self.f.partial_lits.insert(x);
+                }
                 Ok(x)
             }
             // See the statement form.

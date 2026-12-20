@@ -25,8 +25,8 @@
 //! Reserved registers: x16, x17, x15 (scratch), x8 (address temporary), v29–v31 (FP
 //! scratch), x29 (frame pointer), x30 (link), x18 (platform, never touched).
 
-use crate::enc::{self, Bfm, Cond, Csel, Fcvt, Fop2, Fsz, Idx, Logic, Ls, Mem, MovW, Op2, Rt, Shift, Sz, V, X};
-use oir::{BinOp, CastOp, Ext, FloatCC, Func, InstKind, IntCC, Module, Sig, Term, Ty, UnOp, ValueId};
+use crate::enc::{self, Bfm, Cond, Csel, Fcvt, Fop2, Fsz, Idx, Logic, Ls, Lse, Mem, MovW, Op2, Rt, Shift, Sz, V, X};
+use oir::{AtomicOrder, BinOp, CastOp, Ext, FloatCC, Func, InstKind, IntCC, Module, RmwOp, Sig, Term, Ty, UnOp, ValueId};
 
 const S0: X = X::R(16);
 const S1: X = X::R(17);
@@ -202,6 +202,16 @@ fn operands(fun: &Func, k: &InstKind, mut f: impl FnMut(ValueId)) {
             f(*src);
         }
         InstKind::MemZero { dst, .. } => f(*dst),
+        InstKind::AtomicLoad { ptr, .. } => f(*ptr),
+        InstKind::AtomicStore { ptr, val, .. } | InstKind::AtomicRmw { ptr, val, .. } => {
+            f(*ptr);
+            f(*val)
+        }
+        InstKind::AtomicCas { ptr, expected, new, .. } => {
+            f(*ptr);
+            f(*expected);
+            f(*new)
+        }
         InstKind::BoundsCheck { idx, len } => {
             f(*idx);
             f(*len);
@@ -211,6 +221,7 @@ fn operands(fun: &Func, k: &InstKind, mut f: impl FnMut(ValueId)) {
             f(*hi);
             f(*len);
         }
+        InstKind::Alloca { size, .. } => f(*size),
         InstKind::Iconst { .. }
         | InstKind::Fconst { .. }
         | InstKind::LocalGet(_)
@@ -220,6 +231,9 @@ fn operands(fun: &Func, k: &InstKind, mut f: impl FnMut(ValueId)) {
         | InstKind::StaticAddr(_)
         | InstKind::FuncAddr(_)
         | InstKind::ExternAddr(_)
+        | InstKind::Fence { .. }
+        | InstKind::SpinHint
+        | InstKind::ReadCycleCounter { .. }
         | InstKind::CallResult { .. } => {}
     }
 }
@@ -306,6 +320,9 @@ struct Cg<'a> {
 
     // frame
     outgoing: u32,
+    /// The base register of stack slots: sp, or x28 (a copy of sp after the prologue) in a
+    /// function with `alloca`, which moves sp (M7).
+    fb: X,
     home: Vec<Loc>,
     /// sp offset of each stack slot (memory object) of the function.
     slot_off: Vec<u32>,
@@ -562,9 +579,9 @@ impl<'a> Cg<'a> {
             (false, Rt::V(_)) => Ls::Str(Mem::D),
         };
         if off <= 32760 {
-            self.e(enc::ls_uimm(op, rt, X::Sp, off as i64));
+            self.e(enc::ls_uimm(op, rt, self.fb, off as i64));
         } else {
-            self.e(enc::add_imm(Sz::X, AT, X::Sp, off >> 12, true));
+            self.e(enc::add_imm(Sz::X, AT, self.fb, off >> 12, true));
             self.e(enc::ls_uimm(op, rt, AT, (off & 0xfff) as i64));
         }
     }
@@ -617,7 +634,7 @@ impl<'a> Cg<'a> {
         } else {
             if off.unsigned_abs() < 1 << 24 {
                 self.add_off(AT, base, off);
-            } else if base == X::Sp {
+            } else if base == X::Sp || base == self.fb {
                 self.bug("far stack access"); // addr_of only folds directly encodable offsets
             } else {
                 self.mov_imm(Sz::X, AT, off as u64);
@@ -633,7 +650,7 @@ impl<'a> Cg<'a> {
         if let Loc::Addr(a) = self.loc[ptr.index()] {
             let o = a as i64 + off;
             if (o >= 0 && o % size == 0 && o / size <= 4095) || (-256..=255).contains(&o) {
-                return (X::Sp, o);
+                return (self.fb, o);
             }
         }
         (self.use_g_nz(ptr, s), off)
@@ -665,7 +682,7 @@ impl<'a> Cg<'a> {
                 s
             }
             Loc::Addr(off) => {
-                self.add_off(s, X::Sp, off as i64);
+                self.add_off(s, self.fb, off as i64);
                 s
             }
             l => {
@@ -835,7 +852,8 @@ impl<'a> Cg<'a> {
     /// The victim is never an operand of instruction `i` (so no register the instruction
     /// has already read is reused), and an evicted value stays in its slot for the rest of
     /// its life (no reloads into registers). The store is emitted before the instruction
-    /// writes its destination; it addresses the slot from sp directly (offsets beyond the
+    /// writes its destination; it addresses the slot from the frame base (sp, or x28 in a
+    /// function with `alloca`) directly (offsets beyond the
     /// scaled 12-bit range would need AT, which an instruction may be using, so eviction
     /// is not attempted there).
     fn evict(&mut self, i: usize, v: ValueId, float: bool, mask: u32) -> Option<u8> {
@@ -1847,7 +1865,52 @@ impl<'a> Cg<'a> {
                 self.branch(Label::Trap, BrKind::Cond(Cond::Hi));
                 self.release_dying(i, &[*lo, *hi, *len]);
             }
+            InstKind::AtomicLoad { ty, ptr, order } => self.atomic_load(i, r, *ty, *ptr, *order),
+            InstKind::AtomicStore { ty, ptr, val, order } => self.atomic_store(i, *ty, *ptr, *val, *order),
+            InstKind::AtomicRmw { op, ty, ptr, val, order } => self.atomic_rmw(i, r, *op, *ty, *ptr, *val, *order),
+            InstKind::AtomicCas { ty, ptr, expected, new, success, failure } => self.atomic_cas(i, r, *ty, *ptr, *expected, *new, *success, *failure),
+            // `intrinsics.cpu_relax`: `isb`, as upstream emits on arm64.
+            InstKind::SpinHint => self.e(Ok(enc::ISB)),
+            InstKind::ReadCycleCounter { frequency } => {
+                let rd = self.dst_g(i, r);
+                self.e(enc::mrs_counter(*frequency, rd));
+                self.fin(r);
+            }
+            InstKind::Alloca { size, align } => self.alloca(i, r, *size, *align),
+            InstKind::Fence { order, thread } => {
+                // A signal fence (`thread` false) only keeps the compiler from moving
+                // accesses across it, which this backend never does: it emits nothing.
+                if *thread {
+                    // LLVM's AArch64 selection: `dmb ishld` for an acquire fence, else `dmb ish`.
+                    self.e(enc::dmb_ish(*order == AtomicOrder::Acquire || *order == AtomicOrder::Consume));
+                }
+            }
         }
+    }
+
+    /// `alloca` (M7): move sp down by the size rounded up to 16 (plus `align - 16` when the
+    /// alignment exceeds sp's), keeping the outgoing-argument area at the new sp; the memory
+    /// starts just above that area. Slots are addressed from x28 (`fb`), which does not move.
+    /// Like official Odin's LLVM output (`LLVMBuildArrayAlloca`), no stack probe is emitted.
+    fn alloca(&mut self, i: usize, r: ValueId, size: ValueId, align: u32) {
+        debug_assert!(self.fb != X::Sp, "alloca without a frame base");
+        let extra = align.saturating_sub(16) as u64;
+        // Not the zero register: in `add` (immediate) register 31 is sp (M7 audit: a constant
+        // size 0 failed to encode).
+        let n = self.use_g_nz(size, S0);
+        self.add_off(S1, n, (15 + extra) as i64);
+        self.release_dying(i, &[size]);
+        self.e(enc::logic_imm(Logic::And, Sz::X, S1, S1, !15u64));
+        self.e(enc::mov_sp(S0, X::Sp));
+        self.e(enc::sub_reg(Sz::X, S0, S0, S1, Shift::Lsl, 0));
+        self.e(enc::mov_sp(X::Sp, S0));
+        let rd = self.dst_g(i, r);
+        self.add_off(rd, X::Sp, self.outgoing as i64);
+        if extra != 0 {
+            self.add_off(rd, rd, align as i64 - 1);
+            self.e(enc::logic_imm(Logic::And, Sz::X, rd, rd, !(align as u64 - 1)));
+        }
+        self.fin(r);
     }
 
     /// The result `r` of instruction `i` is the address sp + `off`: kept as a rematerialized
@@ -1859,7 +1922,7 @@ impl<'a> Cg<'a> {
             return;
         }
         let rd = self.dst_g(i, r);
-        self.add_off(rd, X::Sp, off as i64);
+        self.add_off(rd, self.fb, off as i64);
         self.fin(r);
     }
 
@@ -2417,6 +2480,7 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
         far,
         trap_used: false,
         outgoing: 0,
+        fb: X::Sp,
         home: reuse(&mut sc.home, nl, Loc::Unset),
         slot_off: reuse(&mut sc.slot_off, 0, 0),
         slot_used: reuse(&mut sc.slot_used, f.slots.len(), false),
@@ -2583,6 +2647,12 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
         // Leaf: caller-saved registers first (no save cost); keep some for values.
         (Mode::Fast, false) => (G_CALLEE, 0, 10, 0, G_CALLER & 0x0e00, F_CALLER & 0x01ff_0000, 3, 9),
     };
+    // `alloca` moves sp: slots are addressed from x28, a copy of sp taken in the prologue
+    // (M7), so x28 is reserved (and saved) in such a function.
+    if f.insts.iter().any(|i| matches!(i.kind, InstKind::Alloca { .. })) {
+        cg.fb = X::R(28);
+        callee_g &= !(1 << 28);
+    }
     let mut order = reuse(&mut sc.order, 0, 0usize);
     order.extend((0..nl).filter(|&l| weight[l] >= 2));
     order.sort_by(|&a, &b| weight[b].cmp(&weight[a]).then(a.cmp(&b)));
@@ -2726,6 +2796,9 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
     let homes_f: u32 = cg.home.iter().filter_map(|h| if let Loc::F(r) = h { Some(1u32 << r) } else { None }).fold(0, |a, b| a | b);
     if mode == Mode::Fast {
         cg.pool_g = (G_CALLER | G_CALLEE) & !homes_g;
+        if cg.fb != X::Sp {
+            cg.pool_g &= !(1 << 28);
+        }
         cg.pool_f = (F_CALLER | F_CALLEE) & !homes_f;
     }
 
@@ -2904,6 +2977,9 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
     }
 
     // ---- frame: callee-saved pairs below the frame record.
+    if cg.fb != X::Sp {
+        cg.used_callee_g |= 1 << 28;
+    }
     let mut pairs: Vec<(Rt, Rt)> = Vec::new();
     let mut unwind = 0x0400_0000u32; // UNWIND_ARM64_MODE_FRAME
     for (k, r) in (19u8..=27).step_by(2).enumerate() {
@@ -2955,6 +3031,9 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
     }
     for (k, (a, b)) in pairs.iter().enumerate() {
         p(enc::pair(false, Idx::Offset, *a, *b, FP, -16 * (k as i64 + 1)));
+    }
+    if cg.fb != X::Sp {
+        p(enc::mov_sp(cg.fb, X::Sp));
     }
     let mut epi = reuse(&mut sc.epi, 0, 0);
     let mut q = |r: Result<u32, enc::EncError>| match r {
@@ -3051,6 +3130,110 @@ fn compile_layout(m: &Module, f: &Func, mode: Mode, sc: &mut Scratch, far: bool)
     }
     check_relocs(&words, &relocs).map_err(|e| format!("{}: {e}", f.name))?;
     Ok(FuncCode { words, relocs, unwind, evictions })
+}
+
+// ------------------------------------------------------------ atomics (M7)
+//
+// AArch64 selection as LLVM's for an ARMv8.1 target with LSE (Apple M1 and later): a relaxed
+// load or store is a plain one (aligned, so single-copy atomic); an acquiring load is `ldar`
+// and a releasing store `stlr`; a read-modify-write is one LSE instruction (`ldadd`, `ldclr`
+// for and, `ldset`, `ldeor`, `swp`; sub adds the negation, and clears the complement) with
+// the `a`/`l` suffixes the ordering asks for; nand, which LSE lacks, is a `cas` loop; a
+// compare-exchange is `cas`. Every sequence writes its destination only in its last
+// instruction (the module rule), computing into S0 first.
+impl Cg<'_> {
+    /// The address register for an atomic access at `ptr` (no offset; never ZR).
+    fn atomic_base(&mut self, ptr: ValueId) -> X {
+        self.use_g_nz(ptr, S1)
+    }
+
+    /// Move the S0 result of `r` into its destination and finish it.
+    fn atomic_result(&mut self, i: usize, r: ValueId, ty: Ty) {
+        let d = self.dst_g(i, r);
+        if d != S0 {
+            self.e(enc::mov_reg(sz(ty), d, S0));
+        }
+        self.fin(r);
+    }
+
+    fn atomic_load(&mut self, i: usize, r: ValueId, ty: Ty, ptr: ValueId, order: AtomicOrder) {
+        if !order.acquires() {
+            let (base, o) = self.addr_of(ptr, 0, ty.bytes() as i64, S1);
+            self.mem(Ls::Ldr(mem_of(ty)), Rt::X(S0), base, o);
+        } else {
+            let base = self.atomic_base(ptr);
+            self.e(enc::ldar(ty.bytes(), S0, base));
+        }
+        self.release_dying(i, &[ptr]);
+        self.atomic_result(i, r, ty);
+    }
+
+    fn atomic_store(&mut self, i: usize, ty: Ty, ptr: ValueId, val: ValueId, order: AtomicOrder) {
+        let v = self.use_g(val, S0);
+        if !order.releases() {
+            let (base, o) = self.addr_of(ptr, 0, ty.bytes() as i64, S1);
+            self.mem(Ls::Str(mem_of(ty)), Rt::X(v), base, o);
+        } else {
+            let base = self.atomic_base(ptr);
+            self.e(enc::stlr(ty.bytes(), v, base));
+        }
+        self.release_dying(i, &[ptr, val]);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn atomic_rmw(&mut self, i: usize, r: ValueId, op: RmwOp, ty: Ty, ptr: ValueId, val: ValueId, order: AtomicOrder) {
+        let (acq, rel, n) = (order.acquires(), order.releases(), ty.bytes());
+        let base = self.atomic_base(ptr);
+        if op == RmwOp::Nand {
+            // old = *p; loop { new = ~(old & v); seen = cas(p, old, new); if seen == old break; old = seen }
+            self.e(enc::ls_uimm(Ls::Ldr(mem_of(ty)), Rt::X(S0), base, 0));
+            let top = self.code.len();
+            let v = self.use_g(val, S2);
+            self.e(enc::logic_reg(Logic::And, sz(ty), AT, S0, v, Shift::Lsl, 0));
+            self.e(enc::logic_reg(Logic::Orn, sz(ty), AT, X::Zr, AT, Shift::Lsl, 0));
+            self.e(enc::mov_reg(Sz::X, S2, S0));
+            self.e(enc::cas(n, acq, rel, S0, AT, base));
+            self.e(enc::cmp_reg(sz(ty), S0, S2));
+            let back = (top as i64 - self.code.len() as i64) * 4;
+            self.e(enc::b_cond(Cond::Ne, back));
+        } else {
+            let v = self.use_g(val, S2);
+            let (lop, rs) = match op {
+                RmwOp::Add => (Lse::Add, v),
+                RmwOp::Sub => {
+                    self.e(enc::neg(sz(ty), S2, v));
+                    (Lse::Add, S2)
+                }
+                RmwOp::And => {
+                    self.e(enc::logic_reg(Logic::Orn, sz(ty), S2, X::Zr, v, Shift::Lsl, 0));
+                    (Lse::Clr, S2)
+                }
+                RmwOp::Or => (Lse::Set, v),
+                RmwOp::Xor => (Lse::Eor, v),
+                RmwOp::Xchg => (Lse::Swp, v),
+                RmwOp::Nand => unreachable!(),
+            };
+            self.e(enc::lse(lop, n, acq, rel, rs, S0, base));
+        }
+        self.release_dying(i, &[ptr, val]);
+        self.atomic_result(i, r, ty);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn atomic_cas(&mut self, i: usize, r: ValueId, ty: Ty, ptr: ValueId, expected: ValueId, new: ValueId, success: AtomicOrder, failure: AtomicOrder) {
+        // The stronger of the two orderings, as LLVM does for a `cas`.
+        let acq = success.acquires() || failure.acquires();
+        let rel = success.releases();
+        let base = self.atomic_base(ptr);
+        let e = self.use_g(expected, S0);
+        if e != S0 {
+            self.e(enc::mov_reg(Sz::X, S0, e));
+        }
+        let nv = self.use_g(new, S2);
+        self.e(enc::cas(ty.bytes(), acq, rel, S0, nv, base));
+        self.release_dying(i, &[ptr, expected, new]);
+        self.atomic_result(i, r, ty);
+    }
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 # Benchmark methodology and current results
 
-Vili's performance claims are limited to what has been measured, with the workload, the configuration and the raw data recorded alongside each number. This document describes the method and summarizes the current results. The milestone reports give the full tables.
+Vili's performance claims are limited to what has been measured, with the workload, the configuration and the raw data recorded alongside each number. This document describes the method and summarizes the current results (M7) and the older ones. The milestone reports give the full tables.
 
 ## What is compared
 
@@ -26,7 +26,70 @@ Vili's performance claims are limited to what has been measured, with the worklo
 
 Most of the compile time of these programs is spent on library code, not on the user's few lines.
 
-## Current results (M6.5, v0.1.0-alpha.2)
+## M7 results (current, unreleased)
+
+Measured on 2026-12-19 on AC power, Low Power Mode off (`m7/bench/m7_bench.py`; method,
+tables and raw data in [m7/results/bench/README.md](../m7/results/bench/README.md)). Vili is
+the M7 working tree; alpha.2 is the `v0.1.0-alpha.2` tag built the same way; official is
+`dev-2026-12`. All compilers read the same pinned `core:`. **M7 did not repeat the
+wall-clock runs of generated code**; the generated-code figures below are instruction
+counts, which are not wall time.
+
+**M7 against alpha.2** (the 9 M6 paired workloads and RS1–RS3; median of 3 runs; each
+workload printed identical output in every configuration):
+
+| Metric (M7 / alpha.2) | Range over the 12 workloads |
+|---|---|
+| Compiler instructions | 1.006–1.012× |
+| Generated-code instructions | 0.999–1.001× |
+| `__text` size | 0.998–0.999× |
+
+In these measurements M7 kept alpha.2's compile and generated-code performance within about
+1%; the extra compiler work comes from the added language support.
+
+**Against official Odin, instructions retired** (same runs):
+- compile: 0.11–0.12× of official `-o:none`;
+- generated code against `-o:none`: 0.41–1.00× on 11 workloads, and **1.32×** on RS1
+  (as in alpha.2);
+- generated code against `-o:minimal`: 0.54–0.97× on 8 workloads; Vili executes more
+  instructions on **RS1 (1.82×), aggregates (1.42×), matmul (1.09×) and calls (1.08×)**.
+  RS1 is dominated by map operations in `base:runtime`; Vili has no inlining, no global
+  optimizer and no specialised map lowering.
+- compile-time peak RSS: 40–63 MiB for Vili, 152–309 MiB for official.
+
+The statement that alpha.2's generated code outperforms `-o:none` on all 12 workloads rests
+on M6.5's wall-clock measurements (RS1 at 0.83× of `-o:none` in wall time, while executing
+1.32× its instructions). M7's instruction counts match alpha.2's, but that does not prove
+that its wall times are the same.
+
+**Real projects** (unmodified, no debug information; hyperfine, 1 warm-up and 5 runs,
+batches above 5% CV re-run at most twice and all kept; instructions and peak RSS from one
+`/usr/bin/time -l` run):
+
+| Project | Compiler | Build wall time (median) | Instructions | Peak RSS | Executable |
+|---|---|---:|---:|---:|---:|
+| ols | Vili | 445 ms | 3.21 G | 134 MiB | 3.64 MB |
+| ols | official `-o:none` | 1645 ms | 38.0 G | 664 MiB | 4.39 MB |
+| ols | official `-o:minimal` | 1632 ms | 34.5 G | 686 MiB | 3.88 MB |
+| odin-http (`examples/minimal`) | Vili | 184 ms | 1.09 G | 56 MiB | 0.96 MB |
+| odin-http | official `-o:none` | 495 ms | 7.82 G | 364 MiB | 0.80 MB |
+| odin-http | official `-o:minimal` | 435 ms | 6.82 G | 365 MiB | 0.68 MB |
+
+alpha.2 builds neither project. Vili's odin-http executable is 20% larger than official's
+`-o:none` build. Correctness of these builds was checked separately (`scripts/project-check.sh`).
+
+Limitations of these measurements:
+- no run-time benchmark for the real projects: their generated code was checked for
+  correctness, not timed;
+- instruction counts ignore memory stalls and instruction-level parallelism;
+- one machine, warm caches, official's default thread count;
+- official builds with `-debug` were not measured;
+- only two projects: markdown-preview's app and karl2d cannot be built by Vili.
+
+## M6.5 results (v0.1.0-alpha.2; older)
+
+These were the current results before M7. The generated-code wall times here are still the latest wall-clock measurements of generated code.
+
 
 Measured on 2026-12-19 **on AC power** (`m6.5/bench/m65_bench.py`, results in
 `m6.5/results/bench/`, tables in `m6.5/results/bench/tables.md`). Vili's three versions are
@@ -115,6 +178,11 @@ Full tables: [m5.5/report/M5.5-COMPLETE-REPORT.md](../m5.5/report/M5.5-COMPLETE-
 ## Reproducing
 
 ```sh
+# M7 comparison (M7 against alpha.2 on the M6.5 workloads; real projects). See
+# m7/results/bench/README.md for the alpha.2 build and the projects' setup.
+python3 -I m7/bench/m7_bench.py target/release/vili regress
+python3 -I m7/bench/m7_bench.py target/release/vili projects
+
 # M6.5 comparison (alpha.2, M6 and alpha.1 compilers; official Odin; Apple Clang). The M6 and
 # alpha.1 compilers are release builds of commits 2d66810 and v0.1.0-alpha.1, passed with
 # M65_VILI_M6 and M65_VILI_ALPHA1. Wall-clock sections refuse to run on battery.

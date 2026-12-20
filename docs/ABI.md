@@ -15,7 +15,7 @@ There are two conventions:
 
 | Value | Passed as | When registers run out |
 |---|---|---|
-| Integer, pointer, bool, enum, bit_set (by size) | next of x0–x7. Narrow values are extended by the caller (Apple). | stack, at natural size and alignment (Apple packs stack arguments) |
+| Integer, pointer, bool, enum, bit_set (by size) | next of x0–x7. In the C convention, 8- and 16-bit integers (not bit_sets) are extended by the caller (Apple; `scalar_param` in `crates/vili/src/abi.rs`); the Odin convention does not extend them. | stack, at natural size and alignment (Apple packs stack arguments) |
 | f32 / f64 | next of v0–v7 | stack, natural size and alignment |
 | HFA: 1–4 members of one float type, arrays and nested records included, no padding | consecutive v registers, one per member | **all** on the stack; the remaining v registers are skipped (C.11: NSRN = 8) |
 | Other aggregate of at most 16 bytes | one or two consecutive x registers | **all** on the stack; the remaining x registers are skipped (C.13: NGRN = 8) |

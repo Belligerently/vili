@@ -287,6 +287,79 @@ pub enum CastOp {
     FToUInt,
 }
 
+/// The memory ordering of an atomic operation (upstream `Atomic_Memory_Order`; M7). Consume
+/// is treated as Acquire, as upstream maps it to LLVM's `acquire`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AtomicOrder {
+    Relaxed,
+    Consume,
+    Acquire,
+    Release,
+    AcqRel,
+    SeqCst,
+}
+
+impl AtomicOrder {
+    /// The `Atomic_Memory_Order` value `v` (0..=5).
+    pub fn from_odin(v: i64) -> Option<AtomicOrder> {
+        Some(match v {
+            0 => AtomicOrder::Relaxed,
+            1 => AtomicOrder::Consume,
+            2 => AtomicOrder::Acquire,
+            3 => AtomicOrder::Release,
+            4 => AtomicOrder::AcqRel,
+            5 => AtomicOrder::SeqCst,
+            _ => return None,
+        })
+    }
+    /// Does it order later accesses after this one (acquire semantics)?
+    pub fn acquires(self) -> bool {
+        matches!(self, AtomicOrder::Consume | AtomicOrder::Acquire | AtomicOrder::AcqRel | AtomicOrder::SeqCst)
+    }
+    /// Does it order earlier accesses before this one (release semantics)?
+    pub fn releases(self) -> bool {
+        matches!(self, AtomicOrder::Release | AtomicOrder::AcqRel | AtomicOrder::SeqCst)
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            AtomicOrder::Relaxed => "relaxed",
+            AtomicOrder::Consume => "consume",
+            AtomicOrder::Acquire => "acquire",
+            AtomicOrder::Release => "release",
+            AtomicOrder::AcqRel => "acq_rel",
+            AtomicOrder::SeqCst => "seq_cst",
+        }
+    }
+}
+
+/// The operation of an atomic read-modify-write (M7). The result is the previous value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RmwOp {
+    Add,
+    Sub,
+    And,
+    /// `~(old & val)`.
+    Nand,
+    Or,
+    Xor,
+    /// Store `val`.
+    Xchg,
+}
+
+impl RmwOp {
+    pub fn name(self) -> &'static str {
+        match self {
+            RmwOp::Add => "add",
+            RmwOp::Sub => "sub",
+            RmwOp::And => "and",
+            RmwOp::Nand => "nand",
+            RmwOp::Or => "or",
+            RmwOp::Xor => "xor",
+            RmwOp::Xchg => "xchg",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InstKind {
     /// Integer or pointer constant; `imm` holds the bit pattern (truncated to `ty`).
@@ -407,6 +480,63 @@ pub enum InstKind {
         lo: ValueId,
         hi: ValueId,
         len: ValueId,
+    },
+    // ---- atomics (M7). `ty` is an integer type (`I8`..`I64`); the address is aligned to
+    // its size (the checker requires it). Each is a single-copy-atomic access with the
+    // given ordering, never removed, merged or reordered with other memory accesses.
+    /// Read a `ty` at `ptr`.
+    AtomicLoad {
+        ty: Ty,
+        ptr: ValueId,
+        order: AtomicOrder,
+    },
+    /// Write `val` at `ptr`.
+    AtomicStore {
+        ty: Ty,
+        ptr: ValueId,
+        val: ValueId,
+        order: AtomicOrder,
+    },
+    /// Replace the `ty` at `ptr` by `op(old, val)`; the result is `old`.
+    AtomicRmw {
+        op: RmwOp,
+        ty: Ty,
+        ptr: ValueId,
+        val: ValueId,
+        order: AtomicOrder,
+    },
+    /// If the `ty` at `ptr` equals `expected`, replace it by `new`; the result is the value
+    /// read (the exchange happened when it equals `expected`). Never fails spuriously.
+    AtomicCas {
+        ty: Ty,
+        ptr: ValueId,
+        expected: ValueId,
+        new: ValueId,
+        success: AtomicOrder,
+        failure: AtomicOrder,
+    },
+    /// A memory fence (`thread`), or one only against signal handlers on this thread
+    /// (`!thread`: no instruction, but still a barrier to reordering).
+    Fence {
+        order: AtomicOrder,
+        thread: bool,
+    },
+    /// A spin-wait hint (`intrinsics.cpu_relax`; upstream emits `isb` on arm64). No effect
+    /// on memory; never removed.
+    SpinHint,
+    /// `intrinsics.read_cycle_counter` (M7): the i64 value of the virtual counter
+    /// (`mrs CNTVCT_EL0` on arm64, as upstream's LLVM `readcyclecounter`); with
+    /// `frequency`, `read_cycle_counter_frequency`: its frequency in Hz (`mrs CNTFRQ_EL0`,
+    /// upstream's inline asm). Every execution reads it anew: never removed, merged or moved.
+    ReadCycleCounter {
+        frequency: bool,
+    },
+    /// `intrinsics.alloca` (M7): `size` (i64) bytes of uninitialised stack memory aligned to
+    /// `align` (a power of two), live until the function returns. Each execution allocates
+    /// anew (inside a loop too); never removed or merged.
+    Alloca {
+        size: ValueId,
+        align: u32,
     },
 }
 
@@ -561,6 +691,9 @@ pub struct Global {
 pub struct Data {
     pub name: String,
     pub bytes: Vec<u8>,
+    /// Alignment in bytes (a power of two): 1 for string data; `#load` data viewed as a
+    /// slice of `T` is aligned to max(align_of(T), 16), as upstream (M7).
+    pub align: u32,
 }
 
 /// A writable memory object that lives for the whole program (M3B). Its initial contents

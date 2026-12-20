@@ -11,7 +11,7 @@ fn module() -> verify::Verified {
     let mut m = Module { name: "t".into(), ..Default::default() };
     m.externs.push(Extern { name: "printf".into(), sig: Sig::simple(vec![AbiParam::new(Ty::Ptr)], Some(AbiParam::new(Ty::I32)), CallConv::C), variadic: true });
     m.globals.push(Global { name: "g".into(), ty: Ty::I16, init: 7 });
-    m.data.push(Data { name: "fmt".into(), bytes: b"%d %f\n\0".to_vec() });
+    m.data.push(Data { name: "fmt".into(), bytes: b"%d %f\n\0".to_vec(), align: 1 });
 
     // f(a: i8 sext, b: f32, 10 more i64 params on the stack, ctx) -> i16 sext
     let mut params = vec![AbiParam { ty: Ty::I8, ext: Ext::Sext }, AbiParam::new(Ty::F32)];

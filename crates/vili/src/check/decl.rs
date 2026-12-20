@@ -537,7 +537,14 @@ impl<'a> Checker<'a> {
                 let name = match (name, &kind) {
                     (Some(n), _) => *n,
                     (None, SymKind::Package(p)) => {
-                        let last = self.prog.pkg_dirs[*p].trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_string();
+                        // The path as written, `.` and `..` resolved lexically (upstream
+                        // `path_spelled`; M7: a symlinked directory is named by the link, not
+                        // its target, `tests/issues/test_paths_identity`).
+                        let written = path.rsplit_once(':').map_or(path.as_str(), |p| p.1).trim_end_matches('/');
+                        let last = match written.rsplit('/').next() {
+                            Some(l) if !matches!(l, "" | "." | "..") => l.to_string(),
+                            _ => self.prog.pkg_dirs[*p].trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_string(),
+                        };
                         let ident = last.chars().next().is_some_and(|c| c == '_' || c.is_alphabetic()) && last.chars().all(|c| c == '_' || c.is_alphanumeric());
                         match self.file.names.lookup(&last) {
                             Some(sym) if ident && last != "_" => Name { sym, span: *path_span },
@@ -654,7 +661,22 @@ impl<'a> Checker<'a> {
                 }
                 Ok(SymKind::Proc(pid))
             }
-            ForeignItem::Var { name, .. } => err(at(name.span), Category::Unsupported, "foreign variables are not supported by Vili yet"),
+            // `foreign lib { name: T }` (M7, upstream `check_global_variable_decl` with
+            // `is_foreign`): an external symbol, named as a foreign procedure is.
+            ForeignItem::Var { name, attrs, ty } => {
+                let a = self.attrs(attrs)?;
+                if a.thread_local || block.thread_local {
+                    return err(at(name.span), Category::Unsupported, "thread-local foreign variables are not supported by Vili yet");
+                }
+                let t = self.resolve_type(self.ex(*ty))?;
+                let link = a.link_name.clone().unwrap_or_else(|| {
+                    let prefix = a.link_prefix.as_deref().or(block.link_prefix.as_deref()).unwrap_or("");
+                    let suffix = a.link_suffix.as_deref().or(block.link_suffix.as_deref()).unwrap_or("");
+                    format!("{prefix}{}{suffix}", self.nm(name))
+                });
+                self.out.foreign_vars.push(link);
+                Ok(SymKind::Var { ty: t, storage: Storage::Foreign(self.out.foreign_vars.len() - 1), mutable: true, is_param: false })
+            }
             ForeignItem::When { .. } => unreachable!(),
         }
     }
@@ -689,10 +711,27 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
+    /// Check the block constant declaration `stmt` of symbol `s` where it is declared: in
+    /// its block's scopes (not those of blocks nested since), its procedure literals'
+    /// bodies deferred to the end of that block (M7).
+    fn resolve_local_const(&mut self, s: SymId, stmt: StmtId, depth: usize, lits: usize) -> PResult<()> {
+        self.out.syms[s].kind = SymKind::InProgress;
+        let inner_scopes = self.scopes.split_off(depth);
+        let inner_lits = self.deferred_lits.split_off(lits);
+        let r = self.stmt(self.st(stmt));
+        self.scopes.extend(inner_scopes);
+        self.deferred_lits.extend(inner_lits);
+        if r.is_err() && matches!(self.out.syms[s].kind, SymKind::InProgress) {
+            self.out.syms[s].kind = SymKind::LocalPending { stmt, depth: depth as u32, lits: lits as u32 };
+        }
+        r
+    }
+
     /// Resolve a package-level symbol on demand (constants may refer to later constants).
     pub(super) fn resolve_sym(&mut self, s: SymId) -> PResult<()> {
         let di = match self.out.syms[s].kind {
             SymKind::Pending(di) => di,
+            SymKind::LocalPending { stmt, depth, lits } => return self.resolve_local_const(s, stmt, depth as usize, lits as usize),
             SymKind::InProgress => {
                 let sp = self.out.syms[s].span;
                 let name = self.out.syms[s].name.map_or("", |n| self.sym_str(n));
@@ -1019,7 +1058,7 @@ impl<'a> Checker<'a> {
         }
         match e.kind {
             ExprKind::Ident(_) | ExprKind::Selector { .. } => match self.out.ident(e.id).map(|s| &self.out.syms[s].kind) {
-                Some(SymKind::Nil) => TypeTable::nillable(t.core()) && !matches!(t.core(), Core::Union | Core::Any),
+                Some(SymKind::Nil) => self.out.tt.has_nil(t) && !matches!(t.core(), Core::Union | Core::Any),
                 // Not a literal of a `using` subtype (`C: Tile : Ground{..}`; M5.5 hardening:
                 // its fields were written with the subtype's indices into `t`'s layout).
                 Some(&SymKind::ConstExpr { ty, expr, inst }) => {
@@ -1054,7 +1093,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Is `e` a compound literal whose elements are all constants?
-    fn is_const_compound(&self, e: &Expr) -> bool {
+    pub(super) fn is_const_compound(&self, e: &Expr) -> bool {
         let ExprKind::Compound { elems, .. } = e.kind else { return false };
         self.ls(elems).iter().all(|&el| {
             let mut x = self.ex(el);
@@ -1208,13 +1247,22 @@ impl<'a> Checker<'a> {
         if foreign {
             let ln = link_name.clone().unwrap_or_else(|| self.nm(name).to_string());
             let prev = self.foreign_links.get(&ln).copied();
+            // Upstream `are_signatures_similar_enough`: the `#c_vararg` elements too, unless
+            // either is `any` (M7: an accepted-invalid program).
+            let similar = |s: &mut Self, (pt, pe): (TypeId, Option<TypeId>)| {
+                s.foreign_signatures_similar(pt, ty)
+                    && match (pe, c_vararg_elem) {
+                        (Some(a), Some(b)) => s.parameter_similar(a, b),
+                        _ => true,
+                    }
+            };
             match prev {
-                Some(prev) if !self.foreign_signatures_similar(prev, ty) => {
+                Some(prev) if !similar(self, prev) => {
                     return err(at(lit.span), Category::Redeclared, format!("Redeclaration of foreign procedure '{ln}' with different type signatures"));
                 }
                 Some(_) => {}
                 None => {
-                    self.foreign_links.insert(ln, ty);
+                    self.foreign_links.insert(ln, (ty, c_vararg_elem));
                 }
             }
         }
@@ -1386,7 +1434,8 @@ impl<'a> Checker<'a> {
                             | Core::MultiPointer
                             | Core::Enum
                             | Core::BitSet
-                    ) || is_wide(t)
+                    ) && !(t.core() == Core::Struct && self.small_vararg_record(t, pty.span)?)
+                        || is_wide(t)
                     {
                         return err(
                             at(p.name.span),
@@ -1511,6 +1560,15 @@ impl<'a> Checker<'a> {
             // Upstream passes vectors in SIMD registers; Vili keeps them in memory.
             return err(at(lit.span), Category::Unsupported, "#simd parameters and results of \"c\" procedures are not supported by Vili yet");
         }
+        // Upstream passes an enum with a big-endian base in its byte order; Vili keeps such
+        // values native outside memory (M7).
+        if cc == Cc::C && params.iter().chain(&results).any(|&t| self.swapped_in_memory(t)) {
+            return err(
+                at(lit.span),
+                Category::Unsupported,
+                "enums and bit_sets of big-endian types as parameters and results of \"c\" procedures are not supported by Vili yet",
+            );
+        }
         Ok(SigInfo { params, names, results, result_names, c_vararg, c_vararg_elem, defaults, variadic, ty })
     }
 
@@ -1571,33 +1629,73 @@ impl<'a> Checker<'a> {
         pairs.into_iter().all(|(p, q)| self.parameter_similar(p, q))
     }
 
+    /// Upstream `signature_parameter_similar_enough` (M7: rewritten to follow it rule by
+    /// rule; the earlier classes accepted `bool`/`b8` and structs of dissimilar fields, and
+    /// rejected `u32le`/`u32`).
     fn parameter_similar(&mut self, x: TypeId, y: TypeId) -> bool {
+        // A bit_set is its underlying integer (upstream `bit_set_to_int`); an enum its base.
+        let as_int = |s: &mut Self, t: TypeId| -> TypeId {
+            match s.base_kind(t) {
+                Some(TypeKind::BitSet { underlying: Some(u), .. }) => u,
+                Some(TypeKind::BitSet { .. }) => match s.out.tt.size_of(t).unwrap_or(0) {
+                    1 => TypeId::int(IntTy::U8),
+                    2 => TypeId::int(IntTy::U16),
+                    4 => TypeId::int(IntTy::U32),
+                    8 => TypeId::int(IntTy::U64),
+                    _ => TypeId::int(IntTy::U128),
+                },
+                Some(TypeKind::Enum(e)) => e.declared,
+                _ => t,
+            }
+        };
+        let (x, y) = (as_int(self, x), as_int(self, y));
         if self.out.tt.identical(x, y) {
             return true;
         }
-        #[derive(PartialEq)]
-        enum Class {
-            Ptr,
-            Int(u64),
-            Struct(u64, u64, bool),
-            Slice(TypeId),
-            Other,
+        let (cx, cy) = (x.core(), y.core());
+        // `is_type_pointer` includes `rawptr`; pointers, multi-pointers and procedures all
+        // pair with each other.
+        let ptrish = |c: Core| matches!(c, Core::Pointer | Core::Rawptr | Core::MultiPointer | Core::Proc);
+        if ptrish(cx) && ptrish(cy) {
+            return true;
         }
-        let class = |s: &mut Self, t: TypeId| -> Class {
-            let size = s.out.tt.size_of(t).unwrap_or(u64::MAX);
-            match (t.core(), s.base_kind(t)) {
-                (Core::Pointer | Core::MultiPointer | Core::Proc | Core::Rawptr | Core::Cstring | Core::Cstring16 | Core::Int(IntTy::Uintptr), _) => Class::Ptr,
-                (Core::Int(_) | Core::Enum | Core::BitSet | Core::Bool | Core::B8 | Core::B16 | Core::B32 | Core::B64, _) => Class::Int(size),
-                (Core::Struct, Some(TypeKind::Struct(st))) => Class::Struct(size, s.out.tt.align_of(t).unwrap_or(0), st.raw_union),
-                (Core::Slice, Some(TypeKind::Slice(e))) => Class::Slice(e),
-                _ => Class::Other,
-            }
+        let int = |c: Core| matches!(c, Core::Int(_) | Core::EndianInt(..));
+        let boolean = |c: Core| matches!(c, Core::Bool | Core::B8 | Core::B16 | Core::B32 | Core::B64);
+        let size = |s: &mut Self, t: TypeId| s.out.tt.size_of(t).unwrap_or(u64::MAX);
+        if ((int(cx) && (int(cy) || boolean(cy))) || (boolean(cx) && int(cy))) && size(self, x) == size(self, y) {
+            return true;
+        }
+        let elem = |s: &mut Self, t: TypeId| match s.base_kind(t) {
+            Some(TypeKind::Pointer(e) | TypeKind::MultiPointer(e)) => Some(e.core()),
+            _ => None,
         };
-        match (class(self, x), class(self, y)) {
-            (Class::Slice(a), Class::Slice(b)) => self.parameter_similar(a, b),
-            (Class::Other, _) | (_, Class::Other) => false,
-            (a, b) => a == b,
+        for (a, b) in [(x, y), (y, x)] {
+            match (a.core(), elem(self, b)) {
+                (Core::Cstring, Some(Core::Int(IntTy::U8))) | (Core::Cstring16, Some(Core::Int(IntTy::U16))) => return true,
+                _ => {}
+            }
+            if a.core() == Core::Int(IntTy::Uintptr) && b.core() == Core::Rawptr {
+                return true;
+            }
         }
+        match (self.base_kind(x), self.base_kind(y)) {
+            (Some(TypeKind::Slice(a)), Some(TypeKind::Slice(b))) if self.parameter_similar(a, b) => return true,
+            (Some(TypeKind::Struct(a)), Some(TypeKind::Struct(b))) => {
+                let (xs, ys) = (size(self, x), size(self, y));
+                let (xa, ya) = (self.out.tt.align_of(x).unwrap_or(0), self.out.tt.align_of(y).unwrap_or(0));
+                if a.raw_union == b.raw_union && xs == ys && xa == ya {
+                    if xs > 16 || a.raw_union || a.fields.len() != b.fields.len() {
+                        return true;
+                    }
+                    let pairs: Vec<(TypeId, TypeId)> = a.fields.iter().zip(b.fields.iter()).map(|(f, g)| (f.ty, g.ty)).collect();
+                    if pairs.into_iter().all(|(f, g)| self.parameter_similar(f, g)) {
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        false
     }
 
     pub(super) fn default_param_operand(&mut self, d: &Expr) -> PResult<Operand> {
@@ -1688,4 +1786,19 @@ fn llvm_libm_name(link: &str) -> Option<String> {
         _ => return None,
     };
     Some(format!("{base}{suffix}"))
+}
+
+impl<'a> Checker<'a> {
+    /// A `#raw_union` of 1, 2, 4 or 8 bytes, aligned to at most 8, as a `#c_vararg` element
+    /// (M7, core:sys/posix `semctl(.., #c_vararg args: ..semun)`): passed as one integer of
+    /// its bytes, in its own 8-byte stack slot, as official's binaries do. Other structs stay
+    /// refused: official passes each of their fields in its own promoted slot (`W{1, 2}` as
+    /// two `int` slots), which is not the C ABI, so neither behaviour is copied.
+    fn small_vararg_record(&mut self, t: TypeId, span: Span) -> PResult<bool> {
+        if !matches!(self.base_kind(t), Some(TypeKind::Struct(s)) if s.raw_union && s.soa.is_none()) {
+            return Ok(false);
+        }
+        let l = self.layout_of(t, span)?;
+        Ok(matches!(l.size, 1 | 2 | 4 | 8) && l.align <= 8)
+    }
 }

@@ -20,7 +20,7 @@ impl<'a> Lower<'a> {
             let p = match self.place(e) {
                 Place::Var(var) => Some(self.var_addr(var)),
                 Place::Mem(p) => Some(p),
-                Place::Discard | Place::Map { .. } | Place::Swizzle { .. } => None,
+                Place::Discard | Place::Map { .. } | Place::Swizzle { .. } | Place::Soa { .. } | Place::BitField { .. } => None,
             };
             if let Some(p) = p {
                 return self.make_any(p, from);
@@ -300,6 +300,15 @@ impl<'a> Lower<'a> {
                 rec.put(omax, 8, (min + len as i128 - 1).max(min) as i64 as u64);
                 rec.put(osp, 1, sparse as u64);
             }
+            // Upstream `lb_setup_type_info_data`: elem, elem_size, capacity, len_offset.
+            TypeKind::FixedDynArray { cap, elem } => {
+                let (oe, os, oc, ol) = (f(self, "elem"), f(self, "elem_size"), f(self, "capacity"), f(self, "len_offset"));
+                self.ti_addr(&mut rec, oe, TiEntry::Type(elem));
+                rec.put(os, 8, self.size(elem) as u64);
+                rec.put(oc, 8, cap);
+                let len_at = self.tt.fixed_dyn_len_offset(cap, elem).expect("laid out by the checker");
+                rec.put(ol, 8, len_at);
+            }
             TypeKind::Slice(elem) | TypeKind::DynArray(elem) => {
                 let (oe, os) = (f(self, "elem"), f(self, "elem_size"));
                 self.ti_addr(&mut rec, oe, TiEntry::Type(elem));
@@ -351,6 +360,13 @@ impl<'a> Lower<'a> {
                     let h = self.helper(Helper::Equal(b));
                     rec.addr(oeq, AddrOf::Func(h));
                 }
+                // `soa_kind`, `soa_len` and `soa_base_type` of an `#soa` array (M7).
+                if let Some(soa) = st.soa {
+                    let (ok, ol, ob) = (f(self, "soa_kind"), f(self, "soa_len"), f(self, "soa_base_type"));
+                    rec.put(ok, 1, soa.kind as u64);
+                    rec.put(ol, 4, soa.count);
+                    self.ti_addr(&mut rec, ob, TiEntry::Type(soa.elem));
+                }
             }
             TypeKind::Union(u) => {
                 let n = u.variants.len();
@@ -377,7 +393,7 @@ impl<'a> Lower<'a> {
             }
             TypeKind::Enum(en) => {
                 let (ob, on, ov) = (f(self, "base"), f(self, "names"), f(self, "values"));
-                self.ti_addr(&mut rec, ob, TiEntry::Type(en.base));
+                self.ti_addr(&mut rec, ob, TiEntry::Type(en.declared));
                 let n = en.fields.len();
                 let mut names = Rec::new(n as u64 * 16);
                 let mut values = Rec::new(n as u64 * 8);
@@ -395,6 +411,35 @@ impl<'a> Lower<'a> {
                 self.ti_addr(&mut rec, ov, TiEntry::Type(value));
                 let s = self.map_info_static(t);
                 rec.addr(om, AddrOf::Static(s, 0));
+            }
+            // Upstream `lb_setup_type_info_data` (M7): backing type, then per field its name,
+            // type, bit size, bit offset and tag.
+            TypeKind::BitField(bf) => {
+                let n = bf.fields.len();
+                let (mut names, mut types, mut sizes, mut offsets, mut tags) =
+                    (Rec::new(n as u64 * 16), Rec::new(n as u64 * 8), Rec::new(n as u64 * 8), Rec::new(n as u64 * 8), Rec::new(n as u64 * 16));
+                for (i, fl) in bf.fields.iter().enumerate() {
+                    let i8 = i as u64;
+                    let name = self.tt.names.get(fl.name).to_string();
+                    self.str_at(&mut names, i8 * 16, name.as_bytes());
+                    self.ti_addr(&mut types, i8 * 8, TiEntry::Type(fl.ty));
+                    sizes.put(i8 * 8, 8, fl.bits as u64);
+                    offsets.put(i8 * 8, 8, fl.offset as u64);
+                    if let Some(tag) = &fl.tag {
+                        self.str_at(&mut tags, i8 * 16, tag.as_bytes());
+                    }
+                }
+                let ob = f(self, "backing_type");
+                self.ti_addr(&mut rec, ob, TiEntry::Type(bf.backing));
+                if n > 0 {
+                    for (name, arr) in [("names", names), ("types", types), ("bit_sizes", sizes), ("bit_offsets", offsets), ("tags", tags)] {
+                        let o = f(self, name);
+                        let s = self.new_static("type_info_fields", arr.init, arr.relocs);
+                        rec.addr(o, AddrOf::Static(s, 0));
+                    }
+                }
+                let oc = f(self, "field_count");
+                rec.put(oc, 8, n as u64);
             }
             TypeKind::BitSet { elem, lo, hi, underlying } => {
                 let (oe, ou, ox, ol, oh) = (f(self, "elem"), f(self, "underlying"), f(self, "explicit_underlying"), f(self, "lower"), f(self, "upper"));
@@ -433,10 +478,12 @@ fn record_name(tt: &TypeTable, t: TypeId) -> &'static str {
         TypeKind::Array { .. } => "Type_Info_Array",
         TypeKind::Slice(_) => "Type_Info_Slice",
         TypeKind::DynArray(_) => "Type_Info_Dynamic_Array",
+        TypeKind::FixedDynArray { .. } => "Type_Info_Fixed_Capacity_Dynamic_Array",
         TypeKind::Struct(_) => "Type_Info_Struct",
         TypeKind::Union(_) => "Type_Info_Union",
         TypeKind::Enum(_) => "Type_Info_Enum",
         TypeKind::BitSet { .. } => "Type_Info_Bit_Set",
+        TypeKind::BitField(_) => "Type_Info_Bit_Field",
         TypeKind::Proc(_) => "Type_Info_Procedure",
         TypeKind::Map { .. } => "Type_Info_Map",
         TypeKind::Simd { .. } => "Type_Info_Simd_Vector",

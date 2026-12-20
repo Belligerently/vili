@@ -129,7 +129,7 @@ impl<'a> Lower<'a> {
             match self.place(x) {
                 Place::Var(var) => return self.var_addr(var),
                 Place::Mem(p) => return p,
-                Place::Discard | Place::Map { .. } | Place::Swizzle { .. } => {}
+                Place::Discard | Place::Map { .. } | Place::Swizzle { .. } | Place::Soa { .. } | Place::BitField { .. } => {}
             }
         }
         let v = self.val(x);
@@ -400,8 +400,12 @@ impl<'a> Lower<'a> {
         let r = match h {
             Helper::Hasher(k) => {
                 let seed = self.local_get(LocalId(self.lowered.params[1].1), Ty::I64);
-                let hk = key_hash(k).expect("checked key type");
+                let hk = key_hash(self.tt, k).expect("checked key type");
+                if hk == KeyHash::Composite {
+                    return self.composite_hasher(k, p0, seed);
+                }
                 let args = match hk {
+                    KeyHash::Composite => unreachable!(),
                     KeyHash::Fixed => {
                         let n = self.size(k) as u64;
                         vec![V::S(p0), V::S(seed), V::S(self.iconst(Ty::I64, n))]
@@ -417,7 +421,7 @@ impl<'a> Lower<'a> {
                         vec![V::S(x), V::S(seed)]
                     }
                 };
-                Self::scalar(self.runtime_call(hk.runtime_proc(), args)[0].0)
+                Self::scalar(self.runtime_call(hk.runtime_proc().expect("a runtime hasher"), args)[0].0)
             }
             Helper::Equal(k) if matches!(k.core(), Core::Struct | Core::Union | Core::Array) => {
                 let p1 = self.local_get(LocalId(self.lowered.params[1].1), Ty::Ptr);
@@ -431,5 +435,83 @@ impl<'a> Lower<'a> {
             Helper::StrCmp => unreachable!("not a key helper"),
         };
         self.b.terminate(Term::Ret(Some(r)));
+    }
+}
+
+impl<'a> Lower<'a> {
+    /// The body of the hasher of composite key type `k` (M7, upstream
+    /// `lb_hasher_proc_for_type`): a struct's fields in order, the seed threaded through each
+    /// field's hasher; a union's held variant hashed at the union's address (nil: the seed
+    /// itself); an array's elements in order.
+    fn composite_hasher(&mut self, k: TypeId, p0: ValueId, seed: ValueId) {
+        let pl = self.local_of(p0);
+        let sl = self.local_of(seed);
+        let call = |l: &mut Self, t: TypeId, ptr: ValueId, seed: ValueId| -> ValueId {
+            let f = l.helper(Helper::Hasher(t));
+            l.b.call_func(f, &[ptr, seed], Some(Ty::I64)).expect("hash")
+        };
+        match self.base_kind(k) {
+            Some(TypeKind::Struct(st)) => {
+                let offs = self.tt.field_offsets(k).expect("checked layout");
+                for (i, f) in st.fields.iter().enumerate() {
+                    let p = self.local_get(pl, Ty::Ptr);
+                    let fp = self.ptr_add(p, offs[i] as u32);
+                    let s = self.local_get(sl, Ty::I64);
+                    let r = call(self, f.ty, fp, s);
+                    self.b.ins_void(InstKind::LocalSet(sl, r));
+                }
+                let s = self.local_get(sl, Ty::I64);
+                self.b.terminate(Term::Ret(Some(s)));
+            }
+            Some(TypeKind::Union(u)) => {
+                let p = self.local_get(pl, Ty::Ptr);
+                let tag = self.read_tag(k, p);
+                let tl = self.local_of(tag);
+                for &v in u.variants.iter() {
+                    let want = self.variant_tag(k, v);
+                    let t = self.local_get(tl, Ty::I64);
+                    let w = self.iconst(Ty::I64, want);
+                    let c = self.b.ins(InstKind::Icmp { cc: IntCC::Eq, ty: Ty::I64, a: t, b: w }, Ty::I8);
+                    let (case_b, next) = (self.b.new_block(), self.b.new_block());
+                    self.b.terminate(Term::Br { cond: c, then_: case_b, else_: next });
+                    self.b.switch_to(case_b);
+                    let p = self.local_get(pl, Ty::Ptr);
+                    let s = self.local_get(sl, Ty::I64);
+                    let r = call(self, v, p, s);
+                    self.b.terminate(Term::Ret(Some(r)));
+                    self.b.switch_to(next);
+                }
+                let s = self.local_get(sl, Ty::I64);
+                self.b.terminate(Term::Ret(Some(s)));
+            }
+            Some(TypeKind::Array { len, elem }) => {
+                let es = self.size(elem);
+                let z = self.iconst(Ty::I64, 0);
+                let il = self.local_of(z);
+                let (head, body, done) = (self.b.new_block(), self.b.new_block(), self.b.new_block());
+                self.b.terminate(Term::Jump(head));
+                self.b.switch_to(head);
+                let i = self.local_get(il, Ty::I64);
+                let n = self.iconst(Ty::I64, len);
+                let c = self.b.ins(InstKind::Icmp { cc: IntCC::Slt, ty: Ty::I64, a: i, b: n }, Ty::I8);
+                self.b.terminate(Term::Br { cond: c, then_: body, else_: done });
+                self.b.switch_to(body);
+                let p = self.local_get(pl, Ty::Ptr);
+                let i = self.local_get(il, Ty::I64);
+                let ep = self.b.ins(InstKind::PtrAdd { ptr: p, idx: Some(i), scale: es, off: 0 }, Ty::Ptr);
+                let s = self.local_get(sl, Ty::I64);
+                let r = call(self, elem, ep, s);
+                self.b.ins_void(InstKind::LocalSet(sl, r));
+                let i = self.local_get(il, Ty::I64);
+                let one = self.iconst(Ty::I64, 1);
+                let i1 = self.b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: i, b: one }, Ty::I64);
+                self.b.ins_void(InstKind::LocalSet(il, i1));
+                self.b.terminate(Term::Jump(head));
+                self.b.switch_to(done);
+                let s = self.local_get(sl, Ty::I64);
+                self.b.terminate(Term::Ret(Some(s)));
+            }
+            _ => unreachable!("composite key"),
+        }
     }
 }

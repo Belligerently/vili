@@ -185,6 +185,16 @@ fn each_operand_mut(args_buf: &mut [ValueId], k: &mut InstKind, mut f: impl FnMu
             f(src)
         }
         InstKind::MemZero { dst, .. } => f(dst),
+        InstKind::AtomicLoad { ptr, .. } => f(ptr),
+        InstKind::AtomicStore { ptr, val, .. } | InstKind::AtomicRmw { ptr, val, .. } => {
+            f(ptr);
+            f(val)
+        }
+        InstKind::AtomicCas { ptr, expected, new, .. } => {
+            f(ptr);
+            f(expected);
+            f(new)
+        }
         InstKind::BoundsCheck { idx, len } => {
             f(idx);
             f(len)
@@ -194,6 +204,7 @@ fn each_operand_mut(args_buf: &mut [ValueId], k: &mut InstKind, mut f: impl FnMu
             f(hi);
             f(len)
         }
+        InstKind::Alloca { size, .. } => f(size),
         InstKind::Iconst { .. }
         | InstKind::Fconst { .. }
         | InstKind::LocalGet(_)
@@ -203,6 +214,9 @@ fn each_operand_mut(args_buf: &mut [ValueId], k: &mut InstKind, mut f: impl FnMu
         | InstKind::StaticAddr(_)
         | InstKind::FuncAddr(_)
         | InstKind::ExternAddr(_)
+        | InstKind::Fence { .. }
+        | InstKind::SpinHint
+        | InstKind::ReadCycleCounter { .. }
         | InstKind::CallResult { .. } => {}
     }
 }

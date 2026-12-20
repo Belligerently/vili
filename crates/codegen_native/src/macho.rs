@@ -117,7 +117,7 @@ impl<'m> Writer<'m> {
                     section: SymbolSection::Undefined,
                     flags: SymbolFlags::None,
                 });
-                obj.add_symbol_data(sym, rodata, &d.bytes, 1);
+                obj.add_symbol_data(sym, rodata, &d.bytes, u64::from(d.align.max(1)));
                 sym
             })
             .collect();

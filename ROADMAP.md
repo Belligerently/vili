@@ -16,7 +16,8 @@ Vili is developed in milestones. Each milestone ends with a written report and r
 | M6 | Native backend optimization and comparative performance | Complete (accepted 2026-12-19) |
 | M6.5 | Compile latency and code generation follow-up | Complete (2026-12-19) |
 | v0.1.0-alpha.2 | Second public alpha release | Released 2026-12-19 |
-| M7 | Incremental compilation | Planned |
+| M7 | Real-world Odin compatibility | Complete (2026-12-20); not released |
+| — | Incremental compilation (planned as M7 before M7 was redirected; not yet scheduled) | Planned |
 | M8 | Expanded language compatibility | Planned |
 | M9 | Optimized release builds | Planned |
 | M10 | Additional platforms and architectures | Planned |
@@ -146,9 +147,55 @@ Still open after M6.5: DWARF debug information, atomics, reuse of memory slots
 ### v0.1.0-alpha.2 — Second public alpha release
 M6 and M6.5, released on 2026-12-19. Changes: [CHANGELOG.md](CHANGELOG.md).
 
+### M7 — Real-world Odin compatibility
+M7 replaced the incremental-compilation milestone planned here before; its brief made
+practical compatibility with existing, unmodified Odin projects the objective, and kept
+incremental compilation for later. Done:
+- language features: `[dynamic; N]T`, dynamic array and map literals, atomics and fences,
+  `bit_field`, `#align` up to 4096, `#soa` (most forms), array arithmetic, enums and
+  bit_sets with endian-specific bases, composite map keys, `for x in Enum_Type`,
+  `auto_cast`, foreign variables, complex and quaternion arithmetic, `#load` and the other
+  compile-time file directives (with dependency export for future incremental builds),
+  `alloca`, the cycle counter, shuffles and swizzles, and many smaller items;
+- two of the four pinned real-world projects build unmodified and pass functional checks
+  (ols: 1081/1081 tests and LSP responses identical to official's build; odin-http's
+  minimal server: HTTP responses identical to official's), and markdown-preview passes all
+  six of its test packages;
+- whole-package checks of 202 of 272 `core` directories pass (74 at the start), with no
+  wrong rejections in the survey;
+- engineering assurance: a structure-aware differential fuzzer with the official compiler
+  as the oracle, `scripts/` for reproducible verification ([VERIFYING.md](VERIFYING.md)),
+  two new CI jobs (not yet run on GitHub), [docs/INVARIANTS.md](docs/INVARIANTS.md),
+  [docs/DECISIONS.md](docs/DECISIONS.md), a maintainability review and
+  [REVIEW-GUIDE.md](REVIEW-GUIDE.md);
+- a 30-minute final audit, which found a silent miscompilation (`soa_zip` with named
+  arguments out of field order) and three other defects, all fixed with tests; two
+  low-severity items remain open.
+
+Compile and generated-code instruction counts stayed within about 1% of alpha.2 on the
+M6.5 workloads; generated-code wall time was not re-measured. Evidence:
+[m7/report/WORKLOG.md](m7/report/WORKLOG.md), [m7/report/M7-AUDIT.md](m7/report/M7-AUDIT.md),
+[m7/results/](m7/results).
+
+Deferred by M7, as its brief allowed:
+- Objective-C interop (blocks karl2d and markdown-preview's app on macOS);
+- comprehensive SIMD (38 `simd_*` intrinsics, `#simd` parameters of `"c"` procedures, NEON
+  intrinsics);
+- matrix types (karl2d's first blocker);
+- `-build-mode:static` and `-build-mode:shared` (ABI, symbol visibility and linkage could
+  not be shown to match; not yet scheduled);
+- inline assembly, and `intrinsics.syscall` with it;
+- specialised map lowering (to M9).
+
+Open: `#soa` pointers and `for &v in` over `#soa`, constant `#partial` enumerated-array
+indexing without a diagnostic, and the other items in
+[docs/release/KNOWN-LIMITATIONS.md](docs/release/KNOWN-LIMITATIONS.md).
+
 ## Planned
 
-### M7 — Incremental compilation
+### Incremental compilation (not yet scheduled)
+Planned as M7 before M7 was redirected to real-world compatibility. M7 records the files
+that compile-time directives read, so that a cache can track them.
 - A per-package object cache, proven identical to clean builds.
 - Parallel checking.
 - Memory tuning.
@@ -156,13 +203,15 @@ M6 and M6.5, released on 2026-12-19. Changes: [CHANGELOG.md](CHANGELOG.md).
 A custom linker is not planned unless measurements show Apple `ld` dominates rebuilds.
 
 ### M8 — Expanded language compatibility
+`bit_field` and most of `#soa` were done in M7. Remaining:
 - Objective-C interop.
-- SIMD, matrices, `#soa` and `bit_field`.
-- `asm` templates.
+- Comprehensive SIMD and matrices.
+- `asm` templates and `syscall`.
+- The remaining `#soa` forms.
 - Broader upstream test suites.
 
 ### M9 — Release optimization
-Odin-specific optimizations (inlining, bounds-check elimination, a stronger register allocator), measured against the official compiler's `-o:speed`.
+Odin-specific optimizations (inlining, bounds-check elimination, a stronger register allocator), measured against the official compiler's `-o:speed`. Specialised map lowering (R-39), which M7 did not implement.
 
 ### M10 — Cross-platform support
 Additional targets such as x86-64 Linux and Windows, reusing OIR and the backend framework. Requires separate approval.

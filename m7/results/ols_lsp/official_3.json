@@ -1,0 +1,515 @@
+[
+ [
+  "initialize.capabilities",
+  [
+   "codeActionProvider",
+   "completionProvider",
+   "definitionProvider",
+   "documentFormattingProvider",
+   "documentHighlightProvider",
+   "documentLinkProvider",
+   "documentSymbolProvider",
+   "hoverProvider",
+   "inlayHintProvider",
+   "referencesProvider",
+   "renameProvider",
+   "semanticTokensProvider",
+   "signatureHelpProvider",
+   "textDocumentSync",
+   "typeDefinitionProvider",
+   "workspaceSymbolProvider"
+  ]
+ ],
+ [
+  "hover make_shape",
+  {
+   "contents": {
+    "kind": "markdown",
+    "value": "```odin\nws.make_shape :: proc(name: string, sides: int) -> Shape\n```"
+   },
+   "range": {
+    "end": {
+     "character": 17,
+     "line": 21
+    },
+    "start": {
+     "character": 7,
+     "line": 21
+    }
+   }
+  }
+ ],
+ [
+  "hover describe",
+  {
+   "contents": {
+    "kind": "markdown",
+    "value": "```odin\nws.describe :: proc(s: Shape) -> string\n```"
+   },
+   "range": {
+    "end": {
+     "character": 21,
+     "line": 22
+    },
+    "start": {
+     "character": 13,
+     "line": 22
+    }
+   }
+  }
+ ],
+ [
+  "hover fmt.println",
+  {
+   "contents": {
+    "kind": "markdown",
+    "value": "```odin\nfmt.println :: proc(args: ..any, sep := \" \", flush := true) -> (bytes_written: int)\n```\n---\nFormats using the default print settings and writes to os.stdout."
+   },
+   "range": {
+    "end": {
+     "character": 12,
+     "line": 24
+    },
+    "start": {
+     "character": 5,
+     "line": 24
+    }
+   }
+  }
+ ],
+ [
+  "hover strings.concatenate",
+  {
+   "contents": {
+    "kind": "markdown",
+    "value": "```odin\n@(require_results)\nstrings.concatenate :: proc(a: []string, allocator := context.allocator, loc := #caller_location) -> (res: string, err: runtime.Allocator_Error) #no_bounds_check #optional_allocator_error\n```\n---\nReturns a combined string from the slice of strings `a` without a separator\n\n*Allocates Using Provided Allocator*\n\nInputs:\n- a: A slice of strings to concatenate\n- allocator: (default is context.allocator)\n\nReturns:\n- res: The concatenated string\n- err: An optional allocator error if one occured, `nil` otherwise\n\nExample:\n\n\timport \"core:fmt\"\n\timport \"core:strings\"\n\n\tconcatenate_example :: proc() {\n\t\ta := [?]string { \"a\", \"b\", \"c\" }\n\t\tfmt.println(strings.concatenate(a[:]))\n\t}\n\nOutput:\n\n\tabc"
+   },
+   "range": {
+    "end": {
+     "character": 27,
+     "line": 17
+    },
+    "start": {
+     "character": 16,
+     "line": 17
+    }
+   }
+  }
+ ],
+ [
+  "definition strings.concatenate",
+  {
+   "range": {
+    "end": {
+     "character": 11,
+     "line": 703
+    },
+    "start": {
+     "character": 0,
+     "line": 703
+    }
+   },
+   "uri": "file://<ODIN_ROOT>/core/strings/strings.odin"
+  }
+ ],
+ [
+  "hover len (builtin)",
+  {
+   "contents": {
+    "kind": "markdown",
+    "value": "```odin\n@(builtin)\nlen :: proc(array: Array_Type) -> int\n```"
+   },
+   "range": {
+    "end": {
+     "character": 9,
+     "line": 25
+    },
+    "start": {
+     "character": 6,
+     "line": 25
+    }
+   }
+  }
+ ],
+ [
+  "definition describe",
+  {
+   "range": {
+    "end": {
+     "character": 8,
+     "line": 16
+    },
+    "start": {
+     "character": 0,
+     "line": 16
+    }
+   },
+   "uri": "file://<WS>/main.odin"
+  }
+ ],
+ [
+  "definition Shape",
+  {
+   "range": {
+    "end": {
+     "character": 5,
+     "line": 5
+    },
+    "start": {
+     "character": 0,
+     "line": 5
+    }
+   },
+   "uri": "file://<WS>/main.odin"
+  }
+ ],
+ [
+  "completion sq.",
+  {
+   "isIncomplete": false,
+   "items": [
+    {
+     "deprecated": false,
+     "detail": "",
+     "documentation": {
+      "kind": "markdown",
+      "value": "```odin\nShape.name: string\n```"
+     },
+     "kind": 5,
+     "label": "name",
+     "sortText": "00000",
+     "tags": [],
+     "textEdit": {
+      "newText": "name",
+      "range": {
+       "end": {
+        "character": 4,
+        "line": 27
+       },
+       "start": {
+        "character": 4,
+        "line": 27
+       }
+      }
+     }
+    },
+    {
+     "deprecated": false,
+     "detail": "",
+     "documentation": {
+      "kind": "markdown",
+      "value": "```odin\nShape.sides: int\n```"
+     },
+     "kind": 5,
+     "label": "sides",
+     "sortText": "00001",
+     "tags": [],
+     "textEdit": {
+      "newText": "sides",
+      "range": {
+       "end": {
+        "character": 4,
+        "line": 27
+       },
+       "start": {
+        "character": 4,
+        "line": 27
+       }
+      }
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "signatureHelp make_shape",
+  {
+   "activeParameter": 0,
+   "activeSignature": 0,
+   "signatures": [
+    {
+     "documentation": {
+      "kind": "markdown",
+      "value": ""
+     },
+     "label": "ws.make_shape :: proc(name: string, sides: int) -> Shape",
+     "parameters": [
+      {
+       "label": "name: string"
+      },
+      {
+       "label": "sides: int"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ [
+  "references sq",
+  [
+   {
+    "range": {
+     "end": {
+      "character": 12,
+      "line": 25
+     },
+     "start": {
+      "character": 10,
+      "line": 25
+     }
+    },
+    "uri": "file://<WS>/main.odin"
+   },
+   {
+    "range": {
+     "end": {
+      "character": 24,
+      "line": 22
+     },
+     "start": {
+      "character": 22,
+      "line": 22
+     }
+    },
+    "uri": "file://<WS>/main.odin"
+   },
+   {
+    "range": {
+     "end": {
+      "character": 29,
+      "line": 22
+     },
+     "start": {
+      "character": 27,
+      "line": 22
+     }
+    },
+    "uri": "file://<WS>/main.odin"
+   },
+   {
+    "range": {
+     "end": {
+      "character": 3,
+      "line": 21
+     },
+     "start": {
+      "character": 1,
+      "line": 21
+     }
+    },
+    "uri": "file://<WS>/main.odin"
+   },
+   {
+    "range": {
+     "end": {
+      "character": 3,
+      "line": 27
+     },
+     "start": {
+      "character": 1,
+      "line": 27
+     }
+    },
+    "uri": "file://<WS>/main.odin"
+   }
+  ]
+ ],
+ [
+  "documentSymbol",
+  [
+   {
+    "children": [],
+    "kind": 10,
+    "name": "Color",
+    "range": {
+     "end": {
+      "character": 34,
+      "line": 10
+     },
+     "start": {
+      "character": 0,
+      "line": 10
+     }
+    },
+    "selectionRange": {
+     "end": {
+      "character": 5,
+      "line": 10
+     },
+     "start": {
+      "character": 0,
+      "line": 10
+     }
+    }
+   },
+   {
+    "children": [],
+    "kind": 12,
+    "name": "describe",
+    "range": {
+     "end": {
+      "character": 1,
+      "line": 18
+     },
+     "start": {
+      "character": 0,
+      "line": 16
+     }
+    },
+    "selectionRange": {
+     "end": {
+      "character": 8,
+      "line": 16
+     },
+     "start": {
+      "character": 0,
+      "line": 16
+     }
+    }
+   },
+   {
+    "children": [],
+    "kind": 12,
+    "name": "main",
+    "range": {
+     "end": {
+      "character": 1,
+      "line": 28
+     },
+     "start": {
+      "character": 0,
+      "line": 20
+     }
+    },
+    "selectionRange": {
+     "end": {
+      "character": 4,
+      "line": 20
+     },
+     "start": {
+      "character": 0,
+      "line": 20
+     }
+    }
+   },
+   {
+    "children": [],
+    "kind": 12,
+    "name": "make_shape",
+    "range": {
+     "end": {
+      "character": 1,
+      "line": 14
+     },
+     "start": {
+      "character": 0,
+      "line": 12
+     }
+    },
+    "selectionRange": {
+     "end": {
+      "character": 10,
+      "line": 12
+     },
+     "start": {
+      "character": 0,
+      "line": 12
+     }
+    }
+   },
+   {
+    "children": [
+     {
+      "children": [],
+      "kind": 8,
+      "name": "name",
+      "range": {
+       "end": {
+        "character": 5,
+        "line": 6
+       },
+       "start": {
+        "character": 1,
+        "line": 6
+       }
+      },
+      "selectionRange": {
+       "end": {
+        "character": 5,
+        "line": 6
+       },
+       "start": {
+        "character": 1,
+        "line": 6
+       }
+      }
+     },
+     {
+      "children": [],
+      "kind": 8,
+      "name": "sides",
+      "range": {
+       "end": {
+        "character": 6,
+        "line": 7
+       },
+       "start": {
+        "character": 1,
+        "line": 7
+       }
+      },
+      "selectionRange": {
+       "end": {
+        "character": 6,
+        "line": 7
+       },
+       "start": {
+        "character": 1,
+        "line": 7
+       }
+      }
+     }
+    ],
+    "kind": 23,
+    "name": "Shape",
+    "range": {
+     "end": {
+      "character": 1,
+      "line": 8
+     },
+     "start": {
+      "character": 0,
+      "line": 5
+     }
+    },
+    "selectionRange": {
+     "end": {
+      "character": 5,
+      "line": 5
+     },
+     "start": {
+      "character": 0,
+      "line": 5
+     }
+    }
+   }
+  ]
+ ],
+ [
+  "formatting",
+  []
+ ],
+ [
+  "semanticTokens.count",
+  265
+ ],
+ [
+  "diagnostic notifications",
+  2
+ ],
+ [
+  "exit code",
+  0
+ ]
+]

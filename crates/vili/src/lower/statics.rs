@@ -122,6 +122,16 @@ impl StaticInit<'_> {
             }
             return;
         }
+        // An enum or bit_set of a big-endian type (M7): the value's bytes reversed.
+        if self.tt.swapped_in_memory(t) {
+            let native = match self.tt.kind(self.tt.base(t).unwrap_or(t)) {
+                TypeKind::Enum(e) => e.base,
+                _ => crate::check::typeinfo::uint_of_size(size as u64),
+            };
+            self.scalar(v, native, off, st);
+            st.init[at..at + size].reverse();
+            return;
+        }
         // An endian-specific constant (M5): the native bytes, reversed for big-endian.
         if t.is_endian() && !matches!(v, ConstVal::Str(_)) {
             self.scalar(v, t.native(), off, st);
@@ -132,15 +142,35 @@ impl StaticInit<'_> {
         }
         match v {
             ConstVal::Str(s) if matches!(t.core(), Core::String16 | Core::Cstring16) => {
-                let id = intern_str16(self.m, self.strings, s);
-                st.relocs.push((off, AddrOf::Data(id, 0)));
+                // An empty `string16` has a null data pointer (upstream).
+                if !(s.is_empty() && t.core() == Core::String16) {
+                    let id = intern_str16(self.m, self.strings, s);
+                    st.relocs.push((off, AddrOf::Data(id, 0)));
+                }
                 if t.core() == Core::String16 {
                     st.init[at + 8..at + 16].copy_from_slice(&(utf16_units(s).len() as u64).to_le_bytes());
                 }
             }
+            ConstVal::Str(s) if let Some((align, es)) = byte_slice_layout(&mut *self.tt, t) => {
+                if !s.is_empty() {
+                    let id = intern_blob(self.m, self.strings, s, align);
+                    st.relocs.push((off, AddrOf::Data(id, 0)));
+                }
+                st.init[at + 8..at + 16].copy_from_slice(&(s.len() as u64 / es).to_le_bytes());
+            }
+            // A string constant of a `u8`, `u16` or `rune` array type (M7): its elements.
+            ConstVal::Str(s)
+                if let Some(TypeKind::Array { elem, .. }) = self.tt.base(t).map(|b| self.tt.kind(b).clone())
+                    && let Some((_, bytes)) = crate::lower::string_array_elems(s, elem.core()) =>
+            {
+                st.init[at..at + bytes.len()].copy_from_slice(&bytes);
+            }
             ConstVal::Str(s) => {
-                let id = intern_str(self.m, self.strings, s);
-                st.relocs.push((off, AddrOf::Data(id, 0)));
+                // An empty `string` has a null data pointer (upstream).
+                if !(s.is_empty() && t.core() == Core::String) {
+                    let id = intern_str(self.m, self.strings, s);
+                    st.relocs.push((off, AddrOf::Data(id, 0)));
+                }
                 if t.core() == Core::String {
                     st.init[at + 8..at + 16].copy_from_slice(&(s.len() as u64).to_le_bytes());
                 }

@@ -134,7 +134,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    fn f16_call(&mut self, name: &str, v: ValueId) -> ValueId {
+    pub(super) fn f16_call(&mut self, name: &str, v: ValueId) -> ValueId {
         let r = self.runtime_call(name, vec![V::S(v)]);
         Self::scalar(r.into_iter().next().expect("one result").0)
     }
@@ -179,6 +179,12 @@ impl<'a> Lower<'a> {
             let x = self.f16_call("f16_to_f32", Self::scalar(v));
             return self.ext_convert(TypeId::F32, to, V::S(x));
         }
+        // A 128-bit integer to `f16` (M7): to `f64` first, then rounded again, as upstream
+        // (`floattidf`, then an `f64` conversion).
+        if to.core() == Core::F16 && super::wide::is_wide(from) {
+            let d = self.wide_convert(from, TypeId::F64, v);
+            return self.ext_convert(TypeId::F64, to, d);
+        }
         if to.core() == Core::F16 {
             let x = Self::scalar(v);
             return V::S(match from.core() {
@@ -193,6 +199,117 @@ impl<'a> Lower<'a> {
             return self.wide_convert(from, to, v);
         }
         V::S(self.convert(from, to, Self::scalar(v)))
+    }
+
+    /// `complex(re, im)` / `quaternion(w = .., x = .., ..)` (M7): a value of type `t` whose
+    /// components are the arguments, evaluated in source order.
+    pub(super) fn complex_value(&mut self, b: Builtin, t: TypeId, args: Vec<&'a Expr>) -> V {
+        let (_, e) = components(t);
+        let s = self.temp(t);
+        let p = self.slot_addr(s);
+        let pl = self.local_of(p);
+        for (i, a) in args.into_iter().enumerate() {
+            let (k, x) = match (b, a.kind) {
+                (Builtin::Complex, _) => (i as u32, a),
+                (_, ExprKind::FieldValue { field, value }) => {
+                    let ExprKind::Ident(n) = self.ex(field).kind else { unreachable!("checked quaternion field") };
+                    let k = match self.f.str(n) {
+                        "w" | "real" => 0,
+                        "x" | "imag" => 1,
+                        "y" | "jmag" => 2,
+                        _ => 3,
+                    };
+                    (k, self.ex(value))
+                }
+                _ => unreachable!("checked quaternion arguments"),
+            };
+            // A typed constant argument of another float type (all-constant arguments are
+            // untyped upstream) converts.
+            let xt = self.ty(x);
+            let v = if xt.is_untyped() || self.tt.identical(xt, e) {
+                self.val_as(x, e)
+            } else {
+                let v = self.val(x);
+                self.ext_convert(xt, e, v)
+            };
+            let v = Self::scalar(v);
+            let p = self.local_get(pl, Ty::Ptr);
+            self.store_at(e.oir(), p, component_offset(t, k), v);
+        }
+        V::M(self.local_get(pl, Ty::Ptr))
+    }
+
+    /// `a op b` of a complex or quaternion type `t` (M7, upstream `lb_emit_arith`): `+ -`
+    /// per component, complex `*` as `(ac - bd) + (bc + ad)i`, complex `/` and quaternion
+    /// `* /` through the runtime. `f16` components operate in `f32` (`arith_any`).
+    pub(super) fn complex_arith(&mut self, op: BinaryOp, t: TypeId, a: V, b: V) -> V {
+        let n = t.native();
+        let rt = match (n.core(), op) {
+            (Core::Complex(bits), BinaryOp::Quo) => Some(format!("quo_complex{bits}")),
+            (Core::Quaternion(bits), BinaryOp::Mul) => Some(format!("mul_quaternion{bits}")),
+            (Core::Quaternion(bits), BinaryOp::Quo) => Some(format!("quo_quaternion{bits}")),
+            _ => None,
+        };
+        if let Some(name) = rt {
+            let r = self.runtime_call(&name, vec![a, b]);
+            return r.into_iter().next().expect("one result").0;
+        }
+        let (count, e) = components(n);
+        let s = self.temp(t);
+        let p = self.slot_addr(s);
+        let pl = self.local_of(p);
+        let parts: Vec<ValueId> = if op == BinaryOp::Mul {
+            let c = |l: &mut Self, v: V, k| Self::scalar(l.component(n, v, k));
+            let (ar, ai, br, bi) = (c(self, a, 0), c(self, a, 1), c(self, b, 0), c(self, b, 1));
+            let x = self.arith_any(BinaryOp::Mul, e, e, ar, br);
+            let y = self.arith_any(BinaryOp::Mul, e, e, ai, bi);
+            let re = self.arith_any(BinaryOp::Sub, e, e, x, y);
+            let z = self.arith_any(BinaryOp::Mul, e, e, ai, br);
+            let w = self.arith_any(BinaryOp::Mul, e, e, ar, bi);
+            let im = self.arith_any(BinaryOp::Add, e, e, z, w);
+            vec![re, im]
+        } else {
+            (0..count)
+                .map(|k| {
+                    let x = Self::scalar(self.component(n, a, k));
+                    let y = Self::scalar(self.component(n, b, k));
+                    self.arith_any(op, e, e, x, y)
+                })
+                .collect()
+        };
+        for (k, v) in parts.into_iter().enumerate() {
+            let p = self.local_get(pl, Ty::Ptr);
+            self.store_at(e.oir(), p, component_offset(n, k as u32), v);
+        }
+        V::M(self.local_get(pl, Ty::Ptr))
+    }
+
+    /// `-x` of an `f16`, complex or quaternion value (M7): the sign bit of each component
+    /// flipped (upstream `LLVMBuildFNeg`).
+    pub(super) fn float_like_neg(&mut self, t: TypeId, v: V) -> V {
+        let n = t.native();
+        if n.core() == Core::F16 {
+            let x = Self::scalar(v);
+            let m = self.iconst(Ty::I16, 0x8000);
+            return V::S(self.b.ins(InstKind::Bin { op: BinOp::Xor, ty: Ty::I16, a: x, b: m }, Ty::I16));
+        }
+        let (count, e) = components(n);
+        let s = self.temp(t);
+        let p = self.slot_addr(s);
+        let pl = self.local_of(p);
+        for k in 0..count {
+            let x = Self::scalar(self.component(n, v, k));
+            let r = if e.core() == Core::F16 {
+                let m = self.iconst(Ty::I16, 0x8000);
+                self.b.ins(InstKind::Bin { op: BinOp::Xor, ty: Ty::I16, a: x, b: m }, Ty::I16)
+            } else {
+                let ty = e.oir();
+                self.b.ins(InstKind::Un { op: UnOp::FNeg, ty, a: x }, ty)
+            };
+            let p = self.local_get(pl, Ty::Ptr);
+            self.store_at(e.oir(), p, component_offset(n, k), r);
+        }
+        V::M(self.local_get(pl, Ty::Ptr))
     }
 
     /// `real`, `imag`, `jmag`, `kmag` of a complex or quaternion value.

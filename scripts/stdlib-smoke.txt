@@ -1,0 +1,38 @@
+# Standard-library packages `vili check DIR --runtime` must accept (every declaration
+# checked), one per line, relative to third_party/odin/. A sample across categories of the
+# 202 packages both compilers accept in m7/results/stdlib/survey-step4-final.tsv; the full
+# survey is m7/scripts/stdlib_survey.sh.
+core/bytes
+core/strings
+core/strconv
+core/fmt
+core/os
+core/io
+core/mem
+core/mem/virtual
+core/slice
+core/sort
+core/reflect
+core/container/rbtree
+core/container/priority_queue
+core/container/small_array
+core/encoding/json
+core/encoding/cbor
+core/encoding/base64
+core/encoding/xml
+core/compress/lz4
+core/crypto/sha3
+core/crypto/chacha20poly1305
+core/crypto/x25519
+core/hash/xxhash
+core/image/qoi
+core/math/rand
+core/math/bits
+core/time
+core/sync
+core/sync/chan
+core/odin/parser
+core/net
+core/nbio
+core/log
+core/flags

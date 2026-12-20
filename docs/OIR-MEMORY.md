@@ -100,8 +100,8 @@ The interpreter is the reference for these semantics.
 - **Initialization.** Each object has a per-byte initialization map.
 - **Traps.** Every invalid access stops execution with
   `Trap("invalid memory access: <kind> …")`. The kind is one of null/foreign pointer, out
-  of bounds, dead object (use after return), read-only, uninitialized read, or
-  overlapping copy.
+  of bounds, dead object (use after return), read-only, or uninitialized read.
+  (Overlapping copies have been allowed since M5.5; see `MemCopy`.)
 - **Checks.** `BoundsCheck` and `SliceCheck` stop with `Trap("bounds check …")`.
 - **Comparison.** Pointer-to-integer values are the interpreter's encoding, not real
   addresses. A program whose output depends on address values, or on the order of
@@ -128,8 +128,8 @@ register kept live).
 - `ptr` operands must have type `Ptr`; `idx`, `len`, `lo` and `hi` must have type `I64`.
 - The stored value's type must equal `ty`.
 - `scale` must be at most 2^31, and `MemCopy`/`MemZero` sizes at most 2^31.
-- Slot sizes must be at most 2^31 and alignments a power of two from 1 to 16; static
-  alignments likewise.
+- Slot sizes must be at most 2^31 and alignments a power of two from 1 to 16. Static
+  alignments must be a power of two up to 4096 (M7: `#align(64)` globals).
 - Each static relocation must be 8 bytes inside the static's size and name an existing
   target.
 
@@ -139,7 +139,10 @@ and the interpreter checks it.
 ## Tests
 
 Each operation is covered at every level:
-- the verifier: negative tests per rule;
+- the verifier: negative tests (`crates/oir/tests/verify_negative.rs`) for the value,
+  type, local, global, data, call, extern, branch and naming rules. The memory rules (slots,
+  statics, sizes and alignments), atomics, `alloca`, indirect results and result counts
+  have no negative test yet (found by the M7 invariants review);
 - the interpreter: unit tests per trap kind, plus the valid cases;
 - both backends: execution checked against the interpreter by `difftest oir`, with the
   random OIR generator extended to emit memory operations (slots, statics, loads and

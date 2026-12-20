@@ -58,6 +58,63 @@ pub struct StructType {
     /// `#min_field_align(N)` / `#max_field_align(N)`: 0 when absent.
     pub min_field_align: u64,
     pub max_field_align: u64,
+    /// An `#soa` array (M7): the struct of its columns, as upstream (`Struct.soa_kind`,
+    /// `soa_elem`, `soa_count`). Its fields are the columns (`[^]F` for a slice or a dynamic
+    /// array, `[N]F` for `#soa[N]T`; one per field of a struct element, or `x y z w` of an
+    /// array element), then `__$len: int` (not `#soa[N]T`), then `__$cap: int` and
+    /// `allocator` (a dynamic array).
+    pub soa: Option<SoaInfo>,
+}
+
+/// `bit_field Backing { name: T | bits, .. }` (M7, upstream `Type_BitField`): the fields
+/// are packed from bit 0 of the backing value, in declaration order. Bit `k` of the value
+/// is bit `k % 8` of its byte `k / 8` in memory (upstream `lb_copy_bits`), whatever the
+/// backing type's byte order.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BitFieldType {
+    /// An integer or a fixed array of integers.
+    pub backing: TypeId,
+    pub fields: Rc<[BitFieldMember]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BitFieldMember {
+    pub name: Sym,
+    /// An integer, enum or boolean of at most 8 bytes.
+    pub ty: TypeId,
+    /// The first bit and the number of bits (1..=64, at most the type's size).
+    pub offset: u32,
+    pub bits: u8,
+    pub tag: Option<Box<str>>,
+}
+
+/// The kind, element and length of an `#soa` array (M7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SoaInfo {
+    pub kind: SoaKind,
+    pub elem: TypeId,
+    /// `N` of `#soa[N]T`; 0 otherwise.
+    pub count: u64,
+}
+
+/// Upstream `StructSoaKind` (the numbering of `Type_Info_Struct_Soa_Kind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SoaKind {
+    Fixed = 1,
+    Slice = 2,
+    Dynamic = 3,
+}
+
+impl SoaInfo {
+    /// The number of columns of a struct with `fields` fields.
+    pub fn columns(&self, fields: usize) -> usize {
+        fields
+            - match self.kind {
+                SoaKind::Fixed => 0,
+                SoaKind::Slice => 1,
+                SoaKind::Dynamic => 3,
+            }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -71,8 +128,12 @@ pub struct UnionType {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EnumType {
+    /// The integer type values are held in: the native type of an endian-specific base.
     pub base: TypeId,
     pub fields: Rc<[(Sym, i128)]>,
+    /// The base as written (M7): an endian-specific integer type, or `base`. Names, type
+    /// info and the in-memory byte order follow it; values in registers are native.
+    pub declared: TypeId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -109,6 +170,8 @@ pub enum TypeKind {
     },
     Slice(TypeId),
     Struct(StructType),
+    /// M7.
+    BitField(BitFieldType),
     Union(UnionType),
     Enum(EnumType),
     /// `bit_set[lo..=hi; underlying]`; `underlying` is `None` when not given.
@@ -125,6 +188,12 @@ pub enum TypeKind {
         value: TypeId,
     },
     DynArray(TypeId),
+    /// `[dynamic; cap]elem` (M7): a fixed-capacity dynamic array, stored inline as
+    /// `{data: [cap]elem, len: int}` (upstream `Type_FixedCapacityDynamicArray`).
+    FixedDynArray {
+        cap: u64,
+        elem: TypeId,
+    },
     Simd {
         len: u64,
         elem: TypeId,
@@ -155,8 +224,10 @@ impl TypeKind {
             TypeKind::Proc(_) => Core::Proc,
             TypeKind::Map { .. } => Core::Map,
             TypeKind::DynArray(_) => Core::DynArray,
+            TypeKind::FixedDynArray { .. } => Core::FixedDynArray,
             TypeKind::Simd { .. } => Core::Simd,
             TypeKind::EnumArray { .. } => Core::EnumArray,
+            TypeKind::BitField(_) => Core::BitField,
         }
     }
 }
@@ -255,16 +326,23 @@ impl TypeTable {
             TypeKind::Array { len, elem } => TypeKind::Array { len: *len, elem: e(elem) },
             TypeKind::Slice(t) => TypeKind::Slice(e(t)),
             TypeKind::DynArray(t) => TypeKind::DynArray(e(t)),
+            TypeKind::FixedDynArray { cap, elem } => TypeKind::FixedDynArray { cap: *cap, elem: e(elem) },
             TypeKind::Simd { len, elem } => TypeKind::Simd { len: *len, elem: e(elem) },
             TypeKind::EnumArray { elem, index, min, len, sparse } => {
                 TypeKind::EnumArray { elem: e(elem), index: e(index), min: *min, len: *len, sparse: *sparse }
             }
             TypeKind::Map { key, value } => TypeKind::Map { key: e(key), value: e(value) },
-            TypeKind::Struct(st) => {
-                TypeKind::Struct(StructType { fields: st.fields.iter().map(|f| Field { ty: e(&f.ty), ..f.clone() }).collect(), ..st.clone() })
-            }
+            TypeKind::Struct(st) => TypeKind::Struct(StructType {
+                fields: st.fields.iter().map(|f| Field { ty: e(&f.ty), ..f.clone() }).collect(),
+                soa: st.soa.map(|s| SoaInfo { elem: e(&s.elem), ..s }),
+                ..st.clone()
+            }),
             TypeKind::Union(u) => TypeKind::Union(UnionType { variants: u.variants.iter().map(e).collect(), ..u.clone() }),
-            TypeKind::Enum(en) => TypeKind::Enum(EnumType { base: e(&en.base), ..en.clone() }),
+            TypeKind::Enum(en) => TypeKind::Enum(EnumType { base: e(&en.base), declared: e(&en.declared), ..en.clone() }),
+            TypeKind::BitField(bf) => TypeKind::BitField(BitFieldType {
+                backing: e(&bf.backing),
+                fields: bf.fields.iter().map(|f| BitFieldMember { ty: e(&f.ty), ..f.clone() }).collect(),
+            }),
             TypeKind::BitSet { elem, lo, hi, underlying } => TypeKind::BitSet { elem: e(elem), lo: *lo, hi: *hi, underlying: underlying.as_ref().map(e) },
             TypeKind::Proc(p) => TypeKind::Proc(ProcSig {
                 params: p.params.iter().map(e).collect(),
@@ -296,6 +374,9 @@ impl TypeTable {
     }
     pub fn slice(&mut self, elem: TypeId) -> TypeId {
         self.intern(TypeKind::Slice(elem))
+    }
+    pub fn fixed_dyn_array(&mut self, cap: u64, elem: TypeId) -> TypeId {
+        self.intern(TypeKind::FixedDynArray { cap, elem })
     }
 
     /// Declare a nominal type whose base is resolved later (`set_base`). `core` is the core
@@ -366,7 +447,7 @@ impl TypeTable {
                     || self.proc_params_assignable(from, to)
             }
             // nil to anything nillable.
-            (Core::UntypedNil, c) => Self::nillable(c),
+            (Core::UntypedNil, _) => self.has_nil(to),
             // Through `using` fields (upstream `check_is_assignable_to_using_subtype`):
             // a struct to the type of one of its `using` fields, a pointer likewise.
             (Core::Struct, _) => self.using_path(from, to).is_some(),
@@ -387,6 +468,20 @@ impl TypeTable {
         }
     }
 
+    /// Whether a scalar of type `t` is native in registers but byte-swapped in memory (M7):
+    /// an enum with a big-endian base, or a bit_set with a big-endian underlying type.
+    pub fn swapped_in_memory(&self, t: TypeId) -> bool {
+        let big = |u: TypeId| matches!(u.core(), Core::EndianInt(_, crate::types::Endian::Big));
+        match t.core() {
+            Core::Enum | Core::BitSet => match self.kind(self.base(t).unwrap_or(t)) {
+                TypeKind::Enum(e) => big(e.declared),
+                TypeKind::BitSet { underlying: Some(u), .. } => big(*u),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     /// A `bit_set` of more than 64 bits (M5): a 16-byte memory value, like a 128-bit
     /// integer.
     pub fn is_wide_bit_set(&self, t: TypeId) -> bool {
@@ -395,7 +490,7 @@ impl TypeTable {
         }
         match self.kind(self.base(t).unwrap_or(t)) {
             TypeKind::BitSet { lo, hi, underlying, .. } => match underlying {
-                Some(u) => u.int_ty().is_some_and(|i| i.is_wide()),
+                Some(u) => u.native().int_ty().is_some_and(|i| i.is_wide()),
                 None => hi - lo >= 64,
             },
             _ => false,
@@ -409,10 +504,15 @@ impl TypeTable {
             TypeKind::Predeclared => !matches!(b, TypeId::ANY | TypeId::UNTYPED_NIL),
             TypeKind::Pointer(_) | TypeKind::MultiPointer(_) | TypeKind::Proc(_) | TypeKind::BitSet { .. } | TypeKind::Simd { .. } | TypeKind::Enum(_) => true,
             TypeKind::Array { elem, .. } | TypeKind::EnumArray { elem, .. } => self.comparable(*elem),
+            // Upstream: as its backing type.
+            TypeKind::BitField(bf) => self.comparable(bf.backing),
             TypeKind::Struct(st) if st.raw_union => self.simple_compare(t),
+            // Of the `#soa` arrays only `#soa[N]T` holds just its elements (upstream).
+            TypeKind::Struct(StructType { soa: Some(s), .. }) if s.kind != SoaKind::Fixed => false,
             TypeKind::Struct(st) => st.fields.iter().all(|f| self.comparable(f.ty)),
             TypeKind::Union(u) => u.variants.iter().all(|&v| self.comparable(v)),
-            TypeKind::Slice(_) | TypeKind::DynArray(_) | TypeKind::Map { .. } | TypeKind::Named { .. } => false,
+            // Upstream: a fixed-capacity dynamic array is not comparable (like `#soa[N]T`).
+            TypeKind::Slice(_) | TypeKind::DynArray(_) | TypeKind::FixedDynArray { .. } | TypeKind::Map { .. } | TypeKind::Named { .. } => false,
         }
     }
 
@@ -425,11 +525,13 @@ impl TypeTable {
             TypeKind::Predeclared => {
                 matches!(b.core(), Core::Int(_) | Core::EndianInt(..) | Core::Bool | Core::B8 | Core::B16 | Core::B32 | Core::B64 | Core::Rawptr | Core::Typeid)
             }
-            TypeKind::Pointer(_) | TypeKind::MultiPointer(_) | TypeKind::Proc(_) | TypeKind::BitSet { .. } | TypeKind::Enum(_) => true,
+            TypeKind::Pointer(_) | TypeKind::MultiPointer(_) | TypeKind::Proc(_) | TypeKind::BitSet { .. } | TypeKind::Enum(_) | TypeKind::BitField(_) => true,
             TypeKind::Array { elem, .. } | TypeKind::Simd { elem, .. } | TypeKind::EnumArray { elem, .. } => self.simple_compare(*elem),
+            // An `#soa` array's columns can have padding between them (upstream).
+            TypeKind::Struct(StructType { soa: Some(_), .. }) => false,
             TypeKind::Struct(st) => st.fields.iter().all(|f| self.simple_compare(f.ty)),
             TypeKind::Union(u) => u.variants.iter().all(|&v| self.simple_compare(v)) && u.variants.len() == 1,
-            TypeKind::Slice(_) | TypeKind::DynArray(_) | TypeKind::Map { .. } | TypeKind::Named { .. } => false,
+            TypeKind::Slice(_) | TypeKind::DynArray(_) | TypeKind::FixedDynArray { .. } | TypeKind::Map { .. } | TypeKind::Named { .. } => false,
         }
     }
 
@@ -494,6 +596,22 @@ impl TypeTable {
         None
     }
 
+    /// How many `using` levels an implicit conversion of a `from` value to `to` goes through
+    /// (upstream `check_is_assignable_to_using_subtype`'s level; 0 when it does not). M7:
+    /// procedure groups prefer the nearer level, as upstream's distance `4 + level` does.
+    pub fn subtype_level(&self, from: TypeId, to: TypeId) -> u32 {
+        let ptr = |t: TypeId| match self.base(t).map(|b| self.kind(b)) {
+            Some(TypeKind::Pointer(a)) => Some(*a),
+            _ => None,
+        };
+        let path = match (ptr(from), ptr(to)) {
+            (Some(a), Some(b)) => self.using_path(a, b).or_else(|| self.using_path(a, to)),
+            (Some(a), None) => self.using_path(a, to),
+            (None, _) => self.using_path(from, to),
+        };
+        path.map_or(0, |p| p.len() as u32)
+    }
+
     /// The byte offset of the `using` field `using_path(src, dst)` leads to.
     pub fn using_offset(&mut self, src: TypeId, dst: TypeId) -> Option<u64> {
         let path = self.using_path(src, dst)?;
@@ -506,6 +624,13 @@ impl TypeTable {
         }
         Some(off)
     }
+    /// Whether `nil` converts to `t` (upstream `type_has_nil`): a nillable core class, or
+    /// an `#soa` slice or dynamic array (M7).
+    pub fn has_nil(&self, t: TypeId) -> bool {
+        Self::nillable(t.core())
+            || matches!(self.kind(self.base(t).unwrap_or(t)), TypeKind::Struct(StructType { soa: Some(s), .. }) if s.kind != SoaKind::Fixed)
+    }
+
     pub fn nillable(c: Core) -> bool {
         // Upstream `type_has_nil` (M4: enums, bit_sets, dynamic arrays, maps, `any`,
         // `typeid` and `cstring16` too).
@@ -635,6 +760,10 @@ impl TypeTable {
                 s.push_str("[dynamic]");
                 self.write_name(*e, s);
             }
+            TypeKind::FixedDynArray { cap, elem } => {
+                let _ = write!(s, "[dynamic; {cap}]");
+                self.write_name(*elem, s);
+            }
             TypeKind::Map { key, value } => {
                 s.push_str("map[");
                 self.write_name(*key, s);
@@ -653,6 +782,16 @@ impl TypeTable {
                 self.write_name(*index, s);
                 s.push(']');
                 self.write_name(*elem, s);
+            }
+            TypeKind::Struct(StructType { soa: Some(soa), .. }) => {
+                match soa.kind {
+                    SoaKind::Fixed => {
+                        let _ = write!(s, "#soa[{}]", soa.count);
+                    }
+                    SoaKind::Slice => s.push_str("#soa[]"),
+                    SoaKind::Dynamic => s.push_str("#soa[dynamic]"),
+                }
+                self.write_name(soa.elem, s);
             }
             TypeKind::Struct(st) => {
                 s.push_str("struct");
@@ -695,7 +834,7 @@ impl TypeTable {
             }
             TypeKind::Enum(e) => {
                 s.push_str("enum ");
-                self.write_name(e.base, s);
+                self.write_name(e.declared, s);
                 s.push_str(" {");
                 for (i, (n, v)) in e.fields.iter().enumerate() {
                     if i > 0 {
@@ -704,6 +843,20 @@ impl TypeTable {
                     let _ = write!(s, "{} = {v}", self.names.get(*n));
                 }
                 s.push('}');
+            }
+            TypeKind::BitField(bf) => {
+                s.push_str("bit_field ");
+                self.write_name(bf.backing, s);
+                s.push_str(" {");
+                for (i, f) in bf.fields.iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(", ");
+                    }
+                    let _ = write!(s, "{}: ", self.names.get(f.name));
+                    self.write_name(f.ty, s);
+                    let _ = write!(s, " | {}", f.bits);
+                }
+                s.push_str(" }");
             }
             TypeKind::BitSet { elem, lo, hi, underlying } => {
                 s.push_str("bit_set[");

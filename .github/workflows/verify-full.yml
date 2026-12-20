@@ -1,0 +1,52 @@
+# The comprehensive verification profile (scripts/verify.sh full) and the real-world projects
+# that take longer: by hand, and weekly. About 2 hours on a GitHub macOS runner.
+name: Full verification
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  full:
+    runs-on: macos-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require Apple Silicon
+        run: test "$(uname -m)" = arm64
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+
+      - name: Official Odin dev-2026-12 and the real-world projects
+        run: |
+          scripts/fetch-official.sh
+          scripts/fetch-corpus.sh
+
+      - name: scripts/verify.sh full
+        run: scripts/verify.sh full
+
+      - name: Real-world projects
+        if: always()
+        run: |
+          scripts/project-check.sh odin-http
+          scripts/project-check.sh markdown-preview
+          scripts/project-check.sh ols
+
+      - name: Logs and failing programs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-full
+          path: |
+            work/verify-full/
+            work/difftest/m7fuzz/
+          if-no-files-found: ignore
+          retention-days: 30

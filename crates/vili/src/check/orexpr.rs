@@ -21,7 +21,10 @@ impl<'a> Checker<'a> {
     fn or_split(&mut self, x: &'a Expr, name: &str, hint: Option<TypeId>) -> PResult<(Vec<TypeId>, TypeId)> {
         let inner = strip_parens(self.file, x);
         let op = self.expr(x, hint)?;
-        let (lhs, rhs) = if matches!(inner.kind, ExprKind::TypeAssert { .. } | ExprKind::MaybeUnwrap(_)) || self.is_map_index(inner) {
+        let (lhs, rhs) = if matches!(inner.kind, ExprKind::TypeAssert { .. } | ExprKind::MaybeUnwrap(_))
+            || self.is_map_index(inner)
+            || self.is_two_value_addr_of(inner)
+        {
             self.out.ok_asserts.insert(self.out.key(inner.id.0));
             (vec![op.ty], TypeId::BOOL)
         } else {
@@ -104,14 +107,36 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn or_else(&mut self, e: &Expr, x: ExprId, y: ExprId, hint: Option<TypeId>) -> PResult<Operand> {
+        let xe = self.ex(x);
+        if matches!(xe.kind, ExprKind::Directive { name, .. } if self.nm(&name) == "load") {
+            return self.load_or_else(e, xe, y, hint);
+        }
         let (lhs, _) = self.or_split(self.ex(x), "or_else", hint)?;
+        if lhs.len() > 1 {
+            // Several values (upstream `check_or_else_expr` with a tuple `left_type`, M7):
+            // the default is an expression of exactly those values, or diverges.
+            let ye = self.ex(y);
+            let yo = self.expr(ye, None)?;
+            if !(matches!(yo.kind, OpKind::NoValue) && self.is_diverging(ye)) {
+                let OpKind::Tuple(ys) = &yo.kind else {
+                    return err(at(ye.span), Category::TypeMismatch, format!("Found a single value where a {}-valued expression was expected", lhs.len()));
+                };
+                if ys.len() != lhs.len() || ys.iter().zip(&lhs).any(|(&a, &b)| !self.out.tt.identical(a, b)) {
+                    let show = |c: &Self, ts: &[TypeId]| ts.iter().map(|&t| c.tname(t)).collect::<Vec<_>>().join(", ");
+                    return err(at(ye.span), Category::TypeMismatch, format!("Mismatched types, expected ({}), got ({})", show(self, &lhs), show(self, ys)));
+                }
+            }
+            return Ok(Operand { ty: TypeId::INVALID, val: None, kind: OpKind::Tuple(lhs.into()), addr: false });
+        }
         if lhs.len() != 1 {
             return err(at(e.span), Category::TypeMismatch, "'or_else' expects an expression with exactly two values");
         }
         let t = lhs[0];
         let ye = self.ex(y);
         let yo = self.expr(ye, Some(t))?;
-        if !matches!(yo.kind, OpKind::Value) || !self.is_diverging(ye) {
+        // A diverging call (`panic(...)`, a `-> !` procedure) gives no value and is allowed
+        // (upstream: `Addressing_NoValue` and `is_diverging_expr`; M7, this was inverted).
+        if !(matches!(yo.kind, OpKind::NoValue) && self.is_diverging(ye)) {
             self.expect_value_for(ye, &yo, t)?;
             self.convert(ye, &yo, t, "or_else")?;
         }
@@ -119,7 +144,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Does `e` never return (a call of a diverging procedure)?
-    fn is_diverging(&self, e: &Expr) -> bool {
+    pub(super) fn is_diverging(&self, e: &Expr) -> bool {
         let e = strip_parens(self.file, e);
         match self.out.call(e.id) {
             Some(CallTarget::Proc(p)) => self.out.procs[p].diverging,

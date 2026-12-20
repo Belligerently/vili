@@ -50,7 +50,7 @@ fn base() -> Module {
         funcs: vec![f, m.finish()],
         externs: vec![Extern { name: "printf".into(), sig: Sig::simple(vec![p(Ty::Ptr)], Some(p(Ty::I32)), CallConv::C), variadic: true }],
         globals: vec![Global { name: "g".into(), ty: Ty::I64, init: 5 }],
-        data: vec![Data { name: "fmt".into(), bytes: b"%lld\n\0".to_vec() }],
+        data: vec![Data { name: "fmt".into(), bytes: b"%lld\n\0".to_vec(), align: 1 }],
         statics: vec![],
         sigs: vec![],
     }

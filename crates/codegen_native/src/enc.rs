@@ -579,6 +579,70 @@ pub fn pair(load: bool, idx: Idx, r1: Rt, r2: Rt, rn: X, off: i64) -> R {
     Ok(base | mode | (load as u32) << 22 | imm7 << 15 | b << 10 | rn_f << 5 | a)
 }
 
+// ---------------------------------------------------------------- atomics (M7)
+
+/// The `size` field of an atomic access: 0 byte, 1 halfword, 2 word, 3 doubleword.
+fn atomic_size(bytes: u32) -> R {
+    match bytes {
+        1 => Ok(0),
+        2 => Ok(1),
+        4 => Ok(2),
+        8 => Ok(3),
+        _ => bad(format!("no {bytes}-byte atomic access")),
+    }
+}
+
+/// `ldar{b,h} rt, [rn]` (load-acquire) of a `bytes`-wide value, zero-extended.
+pub fn ldar(bytes: u32, rt: X, rn: X) -> R {
+    Ok(atomic_size(bytes)? << 30 | 0x08df_fc00 | sp(rn)? << 5 | zr(rt)?)
+}
+
+/// `stlr{b,h} rt, [rn]` (store-release).
+pub fn stlr(bytes: u32, rt: X, rn: X) -> R {
+    Ok(atomic_size(bytes)? << 30 | 0x089f_fc00 | sp(rn)? << 5 | zr(rt)?)
+}
+
+/// An ARMv8.1 LSE atomic memory operation (`ldadd`, `ldclr`, `ldeor`, `ldset`, `swp`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lse {
+    /// `mem += rs`.
+    Add,
+    /// `mem &= ~rs`.
+    Clr,
+    /// `mem ^= rs`.
+    Eor,
+    /// `mem |= rs`.
+    Set,
+    /// `mem = rs`.
+    Swp,
+}
+
+/// `ld<op>{a}{l}{b,h} rs, rt, [rn]` / `swp...`: atomically apply `op` with `rs` to the
+/// `bytes`-wide value at `rn`; `rt` receives the previous value (zero-extended). `acq`/`rel`
+/// add acquire/release semantics.
+pub fn lse(op: Lse, bytes: u32, acq: bool, rel: bool, rs: X, rt: X, rn: X) -> R {
+    let (o3, opc) = match op {
+        Lse::Add => (0, 0),
+        Lse::Clr => (0, 1),
+        Lse::Eor => (0, 2),
+        Lse::Set => (0, 3),
+        Lse::Swp => (1, 0),
+    };
+    Ok(atomic_size(bytes)? << 30 | 0x3820_0000 | (acq as u32) << 23 | (rel as u32) << 22 | zr(rs)? << 16 | o3 << 15 | opc << 12 | sp(rn)? << 5 | zr(rt)?)
+}
+
+/// `cas{a}{l}{b,h} rs, rt, [rn]`: if the `bytes`-wide value at `rn` equals `rs`, store `rt`;
+/// `rs` receives the value read (zero-extended) either way.
+pub fn cas(bytes: u32, acq: bool, rel: bool, rs: X, rt: X, rn: X) -> R {
+    Ok(atomic_size(bytes)? << 30 | 0x08a0_7c00 | (acq as u32) << 22 | zr(rs)? << 16 | (rel as u32) << 15 | sp(rn)? << 5 | zr(rt)?)
+}
+
+/// `dmb ish` (`loads_only`: `dmb ishld`), a data memory barrier for the inner shareable
+/// domain.
+pub fn dmb_ish(loads_only: bool) -> R {
+    Ok(0xd503_30bf | if loads_only { 0b1001 } else { 0b1011 } << 8)
+}
+
 // ---------------------------------------------------------------- branches
 
 /// `b` with a byte displacement (multiple of 4, ±128 MiB).
@@ -608,6 +672,15 @@ pub fn brk(imm: u32) -> R {
     Ok(0xd420_0000 | uimm(imm as u64, 16, "brk immediate")? << 5)
 }
 pub const NOP: u32 = 0xd503_201f;
+/// `isb` (instruction synchronization barrier; upstream's arm64 `cpu_relax`).
+pub const ISB: u32 = 0xd503_3fdf;
+
+/// `mrs xd, CNTVCT_EL0` (M7: `intrinsics.read_cycle_counter`, as LLVM's arm64
+/// `readcyclecounter`), or with `frequency` `mrs xd, CNTFRQ_EL0`
+/// (`read_cycle_counter_frequency`).
+pub fn mrs_counter(frequency: bool, rd: X) -> R {
+    Ok(if frequency { 0xd53b_e000 } else { 0xd53b_e040 } | zr(rd)?)
+}
 
 /// `adrp rd, page` with a page displacement (in 4 KiB pages, ±1 Mi pages).
 pub fn adrp(rd: X, pages: i64) -> R {
@@ -937,6 +1010,31 @@ mod tests {
                 assert!(bitmask_imm(x, Sz::X).is_none(), "{x:#x}");
             }
         }
+    }
+
+    /// Atomic encodings (M7), checked with the clang assembler
+    /// (`clang -c -arch arm64 -march=armv8.1-a`, then `otool -tv`/`objdump`).
+    #[test]
+    fn atomics() {
+        let x = |n| X::R(n);
+        assert_eq!(ldar(8, x(0), x(1)).unwrap(), 0xc8df_fc20);
+        assert_eq!(ldar(1, x(3), X::Sp).unwrap(), 0x08df_ffe3);
+        assert_eq!(stlr(8, x(0), x(1)).unwrap(), 0xc89f_fc20);
+        assert_eq!(stlr(2, x(5), x(6)).unwrap(), 0x489f_fcc5);
+        assert_eq!(lse(Lse::Add, 8, true, true, x(1), x(2), x(0)).unwrap(), 0xf8e1_0002);
+        assert_eq!(lse(Lse::Add, 4, false, false, x(1), x(2), x(0)).unwrap(), 0xb821_0002);
+        assert_eq!(lse(Lse::Clr, 1, true, false, x(3), x(4), x(5)).unwrap(), 0x38a3_10a4);
+        assert_eq!(lse(Lse::Eor, 2, false, true, x(3), x(4), x(5)).unwrap(), 0x7863_20a4);
+        assert_eq!(lse(Lse::Set, 8, true, true, X::Zr, x(16), x(17)).unwrap(), 0xf8ff_3230);
+        assert_eq!(lse(Lse::Swp, 8, true, true, x(1), x(2), x(0)).unwrap(), 0xf8e1_8002);
+        assert_eq!(cas(8, true, true, x(1), x(2), x(0)).unwrap(), 0xc8e1_fc02);
+        assert_eq!(cas(4, false, false, x(1), x(2), x(0)).unwrap(), 0x88a1_7c02);
+        assert_eq!(cas(1, true, false, x(16), x(15), x(17)).unwrap(), 0x08f0_7e2f);
+        assert_eq!(cas(2, false, true, x(16), x(15), x(17)).unwrap(), 0x48b0_fe2f);
+        assert_eq!(dmb_ish(false).unwrap(), 0xd503_3bbf);
+        assert_eq!(dmb_ish(true).unwrap(), 0xd503_39bf);
+        assert!(ldar(16, x(0), x(1)).is_err());
+        assert!(lse(Lse::Add, 8, false, false, X::Sp, x(0), x(1)).is_err());
     }
 
     #[test]

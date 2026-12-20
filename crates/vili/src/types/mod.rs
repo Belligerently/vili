@@ -1,7 +1,9 @@
 //! Semantic types and constant values.
 //!
 //! Types are interned (M3A): a [`TypeId`] names one type of one compilation, and identical
-//! types have equal ids, so type identity is `==`. Predeclared basic types have fixed ids;
+//! types have equal ids, so type identity is `==`, with one exception: procedure types
+//! that differ only in parameter names are distinct ids but identical
+//! ([`TypeTable::identical`], M5). Predeclared basic types have fixed ids;
 //! every other type lives in the [`TypeTable`] (`table.rs`), which hash-conses structural
 //! types (pointers, arrays, slices, struct/union/enum/bit_set literals, procedure
 //! signatures) and gives each declared named type its own nominal id. Size, alignment and
@@ -18,7 +20,7 @@ pub mod layout;
 pub mod table;
 
 pub use layout::{Layout, LayoutError};
-pub use table::{EnumType, Field, ProcSig, StructType, TypeKind, TypeTable, UnionType};
+pub use table::{BitFieldMember, BitFieldType, EnumType, Field, ProcSig, SoaInfo, SoaKind, StructType, TypeKind, TypeTable, UnionType};
 
 use crate::bignum::{BigInt, Rat};
 use std::rc::Rc;
@@ -160,6 +162,10 @@ pub enum Core {
     Simd,
     /// `[Enum]T` (M5).
     EnumArray,
+    /// `[dynamic; N]T` (M7).
+    FixedDynArray,
+    /// `bit_field Backing {..}` (M7).
+    BitField,
 }
 
 const INT_TYS: [IntTy; 14] = [
@@ -179,7 +185,7 @@ const INT_TYS: [IntTy; 14] = [
     IntTy::U128,
 ];
 const TAG_BOOL: u8 = 14;
-const TAGS: [Core; 35] = [
+const TAGS: [Core; 37] = [
     Core::Bool,
     Core::F32,
     Core::F64,
@@ -215,6 +221,8 @@ const TAGS: [Core; 35] = [
     Core::DynArray,
     Core::Simd,
     Core::EnumArray,
+    Core::FixedDynArray,
+    Core::BitField,
 ];
 /// The M5 predeclared types, after `B64` in tag order.
 const EXTRA: [Core; 28] = [
@@ -566,6 +574,31 @@ fn endian_int_name(i: IntTy, e: Endian) -> &'static str {
                 "u128be"
             }
         }
+    }
+}
+
+// ---- M7: constant strings as arrays (used by the checker and the lowering)
+
+/// The UTF-16 code units of a constant's (UTF-8) text, as upstream's `string_to_string16`.
+pub fn utf16_units(s: &[u8]) -> Vec<u16> {
+    String::from_utf8_lossy(s).encode_utf16().collect()
+}
+
+/// The elements of a constant string as an array of `u8`, `u16` (UTF-16 units) or `rune`
+/// (upstream `is_type_u8_array`/`is_type_u16_array`/`is_type_rune_array`; M7): their count
+/// and little-endian bytes.
+pub fn string_array_elems(s: &[u8], elem: Core) -> Option<(u64, Vec<u8>)> {
+    match elem {
+        Core::Int(IntTy::U8) => Some((s.len() as u64, s.to_vec())),
+        Core::Int(IntTy::U16) => {
+            let u = utf16_units(s);
+            Some((u.len() as u64, u.iter().flat_map(|x| x.to_le_bytes()).collect()))
+        }
+        Core::Int(IntTy::Rune) => {
+            let r: Vec<char> = String::from_utf8_lossy(s).chars().collect();
+            Some((r.len() as u64, r.iter().flat_map(|&c| (c as u32).to_le_bytes()).collect()))
+        }
+        _ => None,
     }
 }
 

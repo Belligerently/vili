@@ -20,6 +20,9 @@ use super::{Core, TypeId};
 pub const PTR_SIZE: u64 = 8;
 pub const INT_SIZE: u64 = 8;
 pub const MAX_ALIGN: u64 = 16;
+/// The largest `#align(N)` of a struct or union Vili supports (M7; upstream has no limit).
+/// Stack slots above 16 are over-allocated by `N - 16` bytes, so this bounds the waste.
+pub const MAX_RECORD_ALIGN: u64 = 4096;
 /// The largest type size Vili supports (see the module documentation).
 pub const MAX_SIZE: u64 = i32::MAX as u64;
 
@@ -67,6 +70,17 @@ impl TypeTable {
         }
         self.layouts[t.index()] = Some(l);
         Ok(l)
+    }
+
+    /// The offset of `len` in `[dynamic; cap]elem`: the data (`[cap]elem`) rounded up to
+    /// `int` alignment (upstream `type_offset_of` of field 1).
+    pub fn fixed_dyn_len_offset(&mut self, cap: u64, elem: TypeId) -> Result<u64, LayoutError> {
+        let e = self.layout(elem)?;
+        let data = if cap == 0 { 0 } else { align_up(e.size, e.align) as u128 * (cap - 1) as u128 + e.size as u128 };
+        // Clamped so the rounding cannot overflow; anything above MAX_SIZE is refused by
+        // `layout` anyway.
+        let data = u64::try_from(data).unwrap_or(u64::MAX).min(MAX_SIZE + 1);
+        Ok(align_up(data, INT_SIZE))
     }
 
     /// Byte offsets of a struct's fields (struct literal or a named struct type).
@@ -134,7 +148,18 @@ impl TypeTable {
                 let size = u64::try_from(size).unwrap_or(u64::MAX);
                 Layout { size, align: e.align }
             }
+            // Upstream: `Raw_Fixed_Capacity_Dynamic_Array` {data: [cap]elem, len: int}; `len`
+            // after the data, rounded up to `int` alignment; the whole aligned to
+            // max(int, elem).
+            TypeKind::FixedDynArray { cap, elem } => {
+                let e = self.layout(elem)?;
+                let len_at = self.fixed_dyn_len_offset(cap, elem)?;
+                let align = e.align.max(INT_SIZE);
+                Layout { size: align_up(len_at.saturating_add(INT_SIZE), align), align }
+            }
             TypeKind::Enum(e) => self.layout(e.base)?,
+            // As its backing type (upstream `type_size_of`/`type_align_of`).
+            TypeKind::BitField(bf) => self.layout(bf.backing)?,
             TypeKind::BitSet { lo, hi, underlying, .. } => match underlying {
                 Some(u) => self.layout(u)?,
                 None => {

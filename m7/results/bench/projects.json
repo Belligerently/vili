@@ -1,0 +1,210 @@
+{
+ "env": {
+  "vili": "vili 0.1.0-alpha.2 (unknown revision; arm64 macOS; backends: cranelift, native, native-baseline; Odin language and libraries: dev-2026-12)",
+  "vili_tree": "71ffafdcf0e8fe684e070c7ef135368463b2b757 + uncommitted changes",
+  "vili_alpha2": "vili 0.1.0-alpha.2 (unknown revision; arm64 macOS; backends: cranelift, native, native-baseline; Odin language and libraries: dev-2026-12)",
+  "official": "<repo>/third_party/odin-release/odin-macos-arm64-nightly+2026-12-01/odin version dev-2026-12-nightly:709b1cf",
+  "machine": "arm64",
+  "chip": "Apple M2",
+  "memory_bytes": 8589934592,
+  "macos": "27.2.1",
+  "power": "Now drawing from 'AC Power'",
+  "low_power_mode": false,
+  "time": "2026-12-19 23:47:58"
+ },
+ "method": "hyperfine --warmup 1 --runs 5 (wall clock); /usr/bin/time -l (one run: instructions retired, peak RSS); batches with CV > 5% re-run at most twice",
+ "projects": {
+  "ols": {
+   "vili native": {
+    "builds": true,
+    "wall_median_s": 0.44492629100000003,
+    "wall_cv": 0.0020119165576025625,
+    "batches": [
+     {
+      "median_s": 0.44492629100000003,
+      "mean_s": 0.4449051416,
+      "stddev_s": 0.0008951120209475526,
+      "min_s": 0.443513125,
+      "max_s": 0.445939334,
+      "cv": 0.0020119165576025625,
+      "times_s": [
+       0.443513125,
+       0.44533854100000003,
+       0.444808417,
+       0.44492629100000003,
+       0.445939334
+      ]
+     }
+    ],
+    "instructions": 3211283156,
+    "peak_rss": 140836864,
+    "exe_bytes": 3637752
+   },
+   "vili-alpha2 native": {
+    "builds": false,
+    "error": "<repo>/third_party/corpus/ols/src/server/ast.odin(14:36) Error: [unsupported] compound literals of dynamic arrays and maps ('#+feature dynamic-literals') are not supported by Vili yet"
+   },
+   "official -o:none": {
+    "builds": true,
+    "wall_median_s": 1.644774125,
+    "wall_cv": 0.009823947006521614,
+    "batches": [
+     {
+      "median_s": 1.644774125,
+      "mean_s": 1.6487490586,
+      "stddev_s": 0.0161972233787388,
+      "min_s": 1.6296865839999999,
+      "max_s": 1.6710712920000002,
+      "cv": 0.009823947006521614,
+      "times_s": [
+       1.6710712920000002,
+       1.6583717500000001,
+       1.639841542,
+       1.6296865839999999,
+       1.644774125
+      ]
+     }
+    ],
+    "instructions": 38028430902,
+    "peak_rss": 696025088,
+    "exe_bytes": 4393800
+   },
+   "official -o:minimal": {
+    "builds": true,
+    "wall_median_s": 1.631603042,
+    "wall_cv": 0.03391884273792197,
+    "batches": [
+     {
+      "median_s": 1.631603042,
+      "mean_s": 1.6574989084,
+      "stddev_s": 0.05622044481229694,
+      "min_s": 1.609234667,
+      "max_s": 1.721834708,
+      "cv": 0.03391884273792197,
+      "times_s": [
+       1.721834708,
+       1.71463925,
+       1.609234667,
+       1.610182875,
+       1.631603042
+      ]
+     }
+    ],
+    "instructions": 34497634012,
+    "peak_rss": 719814656,
+    "exe_bytes": 3880040
+   }
+  },
+  "odin-http": {
+   "vili native": {
+    "builds": true,
+    "wall_median_s": 0.183511208,
+    "wall_cv": 0.021338892474096597,
+    "batches": [
+     {
+      "median_s": 0.19302354200000002,
+      "mean_s": 0.2048299916,
+      "stddev_s": 0.021434707323000384,
+      "min_s": 0.189301042,
+      "max_s": 0.239067416,
+      "cv": 0.10464633209017025,
+      "times_s": [
+       0.239067416,
+       0.21280758300000002,
+       0.19302354200000002,
+       0.189950375,
+       0.189301042
+      ]
+     },
+     {
+      "median_s": 0.183511208,
+      "mean_s": 0.1839378834,
+      "stddev_s": 0.003925030715785517,
+      "min_s": 0.17938441700000002,
+      "max_s": 0.190151542,
+      "cv": 0.021338892474096597,
+      "times_s": [
+       0.18413875000000002,
+       0.183511208,
+       0.17938441700000002,
+       0.190151542,
+       0.1825035
+      ]
+     }
+    ],
+    "instructions": 1086147165,
+    "peak_rss": 58376192,
+    "exe_bytes": 957544
+   },
+   "vili-alpha2 native": {
+    "builds": false,
+    "error": "<repo>/third_party/odin/core/nbio/impl_posix.odin(25:13) Error: [unsupported] '[dynamic; QUEUE_SIZE]kq.KEvent' is not supported by Vili yet"
+   },
+   "official -o:none": {
+    "builds": true,
+    "wall_median_s": 0.494511417,
+    "wall_cv": 0.00926611974571795,
+    "batches": [
+     {
+      "median_s": 0.45943862500000004,
+      "mean_s": 0.47306142460000006,
+      "stddev_s": 0.036000540411867836,
+      "min_s": 0.4498535,
+      "max_s": 0.536810541,
+      "cv": 0.0761011964615553,
+      "times_s": [
+       0.4498535,
+       0.45943862500000004,
+       0.536810541,
+       0.46370816600000003,
+       0.45549629100000005
+      ]
+     },
+     {
+      "median_s": 0.494511417,
+      "mean_s": 0.49696977480000004,
+      "stddev_s": 0.004604981443299284,
+      "min_s": 0.49251341600000004,
+      "max_s": 0.502256625,
+      "cv": 0.00926611974571795,
+      "times_s": [
+       0.502256625,
+       0.494511417,
+       0.49251341600000004,
+       0.5016337080000001,
+       0.493933708
+      ]
+     }
+    ],
+    "instructions": 7822265291,
+    "peak_rss": 382074880,
+    "exe_bytes": 796432
+   },
+   "official -o:minimal": {
+    "builds": true,
+    "wall_median_s": 0.435008958,
+    "wall_cv": 0.012248512018178146,
+    "batches": [
+     {
+      "median_s": 0.435008958,
+      "mean_s": 0.4348925168,
+      "stddev_s": 0.0053267862186405415,
+      "min_s": 0.426991542,
+      "max_s": 0.44186216700000003,
+      "cv": 0.012248512018178146,
+      "times_s": [
+       0.435008958,
+       0.436337167,
+       0.426991542,
+       0.43426275000000003,
+       0.44186216700000003
+      ]
+     }
+    ],
+    "instructions": 6816365516,
+    "peak_rss": 382631936,
+    "exe_bytes": 680672
+   }
+  }
+ }
+}

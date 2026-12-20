@@ -95,7 +95,7 @@ impl<'a> Lower<'a> {
             }
             ExprKind::Index { x, .. } => {
                 let x = self.ex(x);
-                matches!(self.ty(x).core(), Core::Array) && self.writes_context(x)
+                matches!(self.ty(x).core(), Core::Array | Core::EnumArray | Core::FixedDynArray) && self.writes_context(x)
             }
             _ => false,
         }
@@ -115,15 +115,24 @@ impl<'a> Lower<'a> {
         self.defers = saved;
     }
 
-    /// Run one deferred statement or `deferred_*` call (in a scope of its own).
+    /// Run one deferred statement or `deferred_*` call (in a scope of its own), with the
+    /// context of its registration. The context state is saved and restored around it:
+    /// `run_defers` shortens `defers` while it runs, so a deferred statement's scope can
+    /// share a depth with an enclosing scope's `context` write, and closing it popped that
+    /// write for the rest of the procedure (M7, found by upstream `tests/core/net`:
+    /// `net.resolve` freed temp-allocator memory with the heap allocator).
     fn run_deferred(&mut self, d: &Deferred) {
+        let saved = (self.ctx, self.ctx_owned, std::mem::take(&mut self.ctx_stack));
+        self.ctx_owned = None;
         match d {
-            Deferred::Stmt(s) => {
+            Deferred::Stmt(s, ctx) => {
+                self.ctx = *ctx;
                 self.defers.push(Vec::new());
                 self.stmt(self.st(*s));
                 self.close_scope();
             }
-            Deferred::Call(pid, vals) => {
+            Deferred::Call(pid, vals, ctx) => {
+                self.ctx = *ctx;
                 let mut args = Vec::with_capacity(vals.len());
                 let mut tys = Vec::with_capacity(vals.len());
                 for &(s, t) in vals {
@@ -134,6 +143,7 @@ impl<'a> Lower<'a> {
                 self.call_with(CallKind::Direct(*pid), args, tys);
             }
         }
+        (self.ctx, self.ctx_owned, self.ctx_stack) = saved;
     }
 
     pub(super) fn stmt(&mut self, s: &'a Stmt) {
@@ -177,12 +187,26 @@ impl<'a> Lower<'a> {
                     }
                     return;
                 }
-                // All values are evaluated before any variable is initialised.
+                // All values are evaluated before any variable is initialised. A `---` among
+                // them leaves its variable zeroed, as when all are `---` (M7: core:crypto
+                // `t0, t1, xx: T = ---, ---, arg1^` was an internal error).
                 let tys: Vec<TypeId> = names.iter().zip(&refs).map(|(n, r)| self.decl_sym(n).map_or_else(|| self.ty(r), |x| x.1)).collect();
-                let vals = self.vals_list(&refs, Some(&tys));
-                for ((n, v), &t) in names.iter().zip(vals).zip(&tys) {
-                    if let Some((var, _)) = self.sym_var(n) {
+                let live: Vec<usize> = (0..refs.len()).filter(|&i| !matches!(refs[i].kind, ExprKind::Uninit)).collect();
+                let live_refs: Vec<&'a Expr> = live.iter().map(|&i| refs[i]).collect();
+                let live_tys: Vec<TypeId> = live.iter().map(|&i| tys[i]).collect();
+                let mut vals = self.vals_list(&live_refs, Some(&live_tys)).into_iter();
+                for (i, (n, &t)) in names.iter().zip(&tys).enumerate() {
+                    let Some((var, _)) = self.sym_var(n) else {
+                        if live.contains(&i) {
+                            vals.next();
+                        }
+                        continue;
+                    };
+                    if live.contains(&i) {
+                        let v = vals.next().expect("one value per live initializer");
                         self.store_place(Place::Var(var), t, v);
+                    } else {
+                        self.zero_var(var, t);
                     }
                 }
             }
@@ -296,7 +320,16 @@ impl<'a> Lower<'a> {
                     (self.place(target), b)
                 };
                 let a = self.load_place(p, t);
-                let v = if t.is_endian() && !matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+                let v = if self.vector_parts(t).is_some() {
+                    // Element by element (M7): `b` is of type `t` or broadcast.
+                    let rt = if rt.is_untyped() { self.innermost(t) } else { rt };
+                    let b = if self.ty(rhs0).is_untyped() { self.coerce(b, self.ty(rhs0), rt) } else { b };
+                    self.elementwise(op, t, (a, t), (b, rt))
+                } else if t.is_complex_like() {
+                    // M7: an untyped right-hand side converts to the target's type.
+                    let b = if self.tt.identical(rt, t) { b } else { self.coerce(b, rt, t) };
+                    self.complex_arith(op, t, a, b)
+                } else if t.is_endian() && !matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
                     self.endian_arith(op, t, a, b)
                 } else if matches!(op, BinaryOp::Shl | BinaryOp::Shr) && (t.is_endian() || rt.is_endian()) {
                     self.endian_shift(op, t, rt, a, b)
@@ -371,7 +404,7 @@ impl<'a> Lower<'a> {
             }
             StmtKind::TypeSwitch { label, by_ref, x, clauses, .. } => self.type_switch(label, by_ref, self.ex(x), self.ls(clauses)),
             StmtKind::Defer(d) => {
-                self.defers.last_mut().expect("defer inside a scope").push(Deferred::Stmt(d));
+                self.defers.last_mut().expect("defer inside a scope").push(Deferred::Stmt(d, self.ctx));
             }
             StmtKind::Return(vs) => {
                 let es = self.exprs(vs);
@@ -470,9 +503,12 @@ impl<'a> Lower<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn range_loop(&mut self, label: Option<Name>, var: Option<Name>, index: Option<Name>, lo: &'a Expr, hi: &'a Expr, inclusive: bool, body: Block) {
         let t = self.ty(lo);
-        let mt = self.mt(t);
+        // An endian-specific integer (M7) is iterated natively and stored in its byte order.
+        let endian = t.is_endian();
+        let mt = if endian { t.native() } else { self.mt(t) };
         let ty = self.sty(t);
         let lov = self.expr(lo);
+        let lov = if endian { Self::scalar(self.endian_to_native(t, V::S(lov))) } else { lov };
         let value = self.b.new_local(ty);
         let upper = self.b.new_local(ty);
         self.b.ins_void(InstKind::LocalSet(value, lov));
@@ -492,6 +528,7 @@ impl<'a> Lower<'a> {
         self.jump(head);
         self.b.switch_to(head);
         let up = self.expr(hi);
+        let up = if endian { Self::scalar(self.endian_to_native(t, V::S(up))) } else { up };
         self.b.ins_void(InstKind::LocalSet(upper, up));
         let cur = self.local_get(value, ty);
         let cc = match (inclusive, mt.signed()) {
@@ -508,7 +545,8 @@ impl<'a> Lower<'a> {
             && let Some((var, vt)) = self.sym_var(&v)
         {
             let cur = self.local_get(value, ty);
-            self.store_place(Place::Var(var), vt, V::S(cur));
+            let cur = if endian { self.native_to_endian(t, V::S(cur)) } else { V::S(cur) };
+            self.store_place(Place::Var(var), vt, cur);
         }
         if let (Some(i), Some(c)) = (index, count)
             && let Some((var, vt)) = self.sym_var(&i)
@@ -754,6 +792,59 @@ impl<'a> Lower<'a> {
         self.b.switch_to(done);
     }
 
+    /// `for e, i in Enum` (M7): the enum's field values in declaration order, read from a
+    /// constant table of `i64`s (upstream `lb_build_range_enum` reads them from the type
+    /// info's `values`), the index counting from 0.
+    fn for_in_enum(&mut self, label: Option<Name>, names: &'a [Name], x: &'a Expr, body: Block) {
+        let t = self.ty(x);
+        let Some(TypeKind::Enum(e)) = self.base_kind(t) else { unreachable!("checked enum") };
+        let n = e.fields.len() as u64;
+        let mut init: Vec<u8> = e.fields.iter().flat_map(|&(_, v)| (v as i64).to_le_bytes()).collect();
+        // An enum without fields gets one unused entry: the body is never entered, but it is
+        // still lowered (M7 maintainability review: `for e in Empty` was an internal error).
+        if init.is_empty() {
+            init = vec![0; 8];
+        }
+        let tab = self.new_static("enum_values", init, Vec::new());
+        let z = self.iconst(Ty::I64, 0);
+        let il = self.local_of(z);
+        let (head, body_b, done) = (self.b.new_block(), self.b.new_block(), self.b.new_block());
+        self.jump(head);
+        self.b.switch_to(head);
+        let i = self.local_get(il, Ty::I64);
+        let nn = self.iconst(Ty::I64, n);
+        let c = self.b.ins(InstKind::Icmp { cc: IntCC::Slt, ty: Ty::I64, a: i, b: nn }, Ty::I8);
+        self.b.terminate(Term::Br { cond: c, then_: body_b, else_: done });
+        self.b.switch_to(body_b);
+        let i = self.local_get(il, Ty::I64);
+        let one = self.iconst(Ty::I64, 1);
+        let i1 = self.b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: i, b: one }, Ty::I64);
+        self.b.ins_void(InstKind::LocalSet(il, i1));
+        self.defers.push(Vec::new());
+        if let Some(n0) = names.first()
+            && let Some((var, _)) = self.sym_var(n0)
+        {
+            let base = self.b.ins(InstKind::StaticAddr(tab), Ty::Ptr);
+            let p = self.b.ins(InstKind::PtrAdd { ptr: base, idx: Some(i), scale: 8, off: 0 }, Ty::Ptr);
+            let raw = self.load(Ty::I64, p, 0);
+            let em = self.mt(t);
+            let v = self.convert(TypeId::int(IntTy::I64), em, raw);
+            self.store_place(Place::Var(var), t, V::S(v));
+        }
+        if let Some(n1) = names.get(1)
+            && let Some((var, _)) = self.sym_var(n1)
+        {
+            self.store_place(Place::Var(var), TypeId::int(IntTy::Int), V::S(i));
+        }
+        let depth = self.defers.len();
+        self.targets.push(Target { label: label.map(|l| l.sym), brk: done, cont: Some(head), unlabeled: true, defer_depth: depth });
+        self.scoped(body.stmts);
+        self.targets.pop();
+        self.close_scope();
+        self.jump(head);
+        self.b.switch_to(done);
+    }
+
     /// `for a, b in next(&it)` (M5): call, stop when the last result is false, else bind the
     /// other results and run the body (upstream `lb_build_range_tuple`).
     pub(super) fn for_in_iter(&mut self, label: Option<Name>, names: &'a [Name], x: &'a Expr, body: Block) {
@@ -787,6 +878,9 @@ impl<'a> Lower<'a> {
         if self.ck.iter_calls.contains(&self.ck.key(x.id.0)) {
             return self.for_in_iter(label, names, x, body);
         }
+        if self.ck.enum_iters.contains(&self.ck.key(x.id.0)) {
+            return self.for_in_enum(label, names, x, body);
+        }
         let xt = self.ty(x);
         if xt.core() == Core::BitSet {
             return self.for_in_bit_set(label, names, x, body);
@@ -805,6 +899,9 @@ impl<'a> Lower<'a> {
         if mt.core() == Core::Map {
             return self.for_in_map(label, names, second_ref, x, body);
         }
+        if self.soa_info(mt).is_some() {
+            return self.for_in_soa(label, names, x, body);
+        }
         // A pointer to an array or a slice is iterated through.
         let (xt, via_ptr) = match self.base_kind(xt) {
             Some(TypeKind::Pointer(inner)) => (inner, true),
@@ -812,7 +909,13 @@ impl<'a> Lower<'a> {
         };
         // An enumerated array's index variable is its enum: `min + i` (M5.5).
         let mut enum_index = None;
+        // `[dynamic; N]T` (M7): the offset of its inline `len`.
+        let mut fixed_len = None;
         let (elem, len_const, dynamic) = match self.base_kind(xt) {
+            Some(TypeKind::FixedDynArray { cap, elem }) => {
+                fixed_len = Some(self.fixed_len_at(cap, elem) as u32);
+                (elem, None, true)
+            }
             Some(TypeKind::Array { elem, len }) => (elem, Some(len), false),
             Some(TypeKind::EnumArray { elem, index, min, len, .. }) => {
                 enum_index = Some((index, min));
@@ -829,14 +932,16 @@ impl<'a> Lower<'a> {
             match self.place(x) {
                 Place::Mem(p) => p,
                 Place::Var(var) => self.var_addr(var),
-                Place::Discard | Place::Map { .. } | Place::Swizzle { .. } => unreachable!("checked: addressable"),
+                Place::Discard | Place::Map { .. } | Place::Swizzle { .. } | Place::Soa { .. } | Place::BitField { .. } => unreachable!("checked: addressable"),
             }
         } else {
             let xv = self.val(x);
             self.mem_of(xv, xt)
         };
+        let len_off = fixed_len.unwrap_or(8);
         let (base, n) = match len_const {
             Some(n) => (xp, self.iconst(Ty::I64, n)),
+            None if fixed_len.is_some() => (xp, self.load(Ty::I64, xp, len_off)),
             None => (self.load(Ty::Ptr, xp, 0), self.load(Ty::I64, xp, 8)),
         };
         // A dynamic array is iterated in place: its length and data are read again on
@@ -870,7 +975,7 @@ impl<'a> Lower<'a> {
             let n = match live {
                 Some(l) => {
                     let p = self.local_get(l, Ty::Ptr);
-                    self.load(Ty::I64, p, 8)
+                    self.load(Ty::I64, p, len_off)
                 }
                 None => self.local_get(len_l, Ty::I64),
             };
@@ -881,7 +986,7 @@ impl<'a> Lower<'a> {
         self.defers.push(Vec::new());
         let i = self.local_get(idx, Ty::I64);
         let base = match live {
-            Some(l) if dynamic => {
+            Some(l) if dynamic && fixed_len.is_none() => {
                 let p = self.local_get(l, Ty::Ptr);
                 self.load(Ty::Ptr, p, 0)
             }
@@ -933,11 +1038,15 @@ impl<'a> Lower<'a> {
     }
 
     pub(super) fn switch(&mut self, label: Option<Name>, tag: Option<&'a Expr>, clauses: &'a [CaseClause]) {
+        // An endian-specific tag (M7) is compared natively.
+        let endian = tag.is_some_and(|t| self.ty(t).is_endian());
         let tag_info = tag.map(|t| {
             let ty = self.ty(t);
             let v = self.val(t);
+            let (v, ty) = if endian { (self.endian_to_native(ty, v), ty.native()) } else { (v, ty) };
             (ty, self.keep(&[(v, ty)])[0])
         });
+        let tag_ty = tag.map(|t| self.ty(t));
         let bodies: Vec<BlockId> = clauses.iter().map(|_| self.b.new_block()).collect();
         let done = self.b.new_block();
         let default = clauses.iter().position(|c| c.items.is_empty());
@@ -947,13 +1056,24 @@ impl<'a> Lower<'a> {
                 let cond = match (item, tag_info) {
                     (CaseItem::Single(e), None) => self.expr(self.ex(e)),
                     (CaseItem::Single(e), Some((t, kept))) => {
-                        let v = self.val_as(self.ex(e), t);
+                        let v = match tag_ty {
+                            Some(et) if endian => {
+                                let v = self.val_as(self.ex(e), et);
+                                self.endian_to_native(et, v)
+                            }
+                            _ => self.val_as(self.ex(e), t),
+                        };
                         let tv = self.restore(kept);
                         self.compare_v(BinaryOp::Eq, t, tv, v)
                     }
                     (CaseItem::Range { lo, hi, inclusive }, Some((t, kept))) => {
                         // lo <= tag && tag < hi (or <= hi); both bounds are evaluated.
-                        let bounds = self.eval_list(&[self.ex(lo), self.ex(hi)]);
+                        let mut bounds = self.eval_list(&[self.ex(lo), self.ex(hi)]);
+                        if let Some(et) = tag_ty.filter(|_| endian) {
+                            for b in bounds.iter_mut() {
+                                *b = Self::scalar(self.endian_to_native(et, V::S(*b)));
+                            }
+                        }
                         let tv = Self::scalar(self.restore(kept));
                         let mt = self.mt(t);
                         let c1 = self.compare(BinaryOp::LtEq, mt, bounds[0], tv);

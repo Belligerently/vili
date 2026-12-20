@@ -10,6 +10,13 @@ impl<'a> Lower<'a> {
         if let Some(CallTarget::Builtin(Builtin::Intr(i))) = self.ck.call(e.id) {
             return self.intrinsic(i, e);
         }
+        if let Some(CallTarget::Builtin(Builtin::SoaUnzip)) = self.ck.call(e.id) {
+            return self.soa_unzip(e);
+        }
+        if let Some(CallTarget::Builtin(Builtin::ExpandValues)) = self.ck.call(e.id) {
+            let ExprKind::Call { args, .. } = e.kind else { unreachable!() };
+            return self.expand_values(self.ex(self.ls(args)[0]));
+        }
         // A call to a disabled procedure: nothing, its arguments included (M5.5).
         if let Some(CallTarget::Proc(pid)) = self.ck.call(e.id)
             && self.ck.procs[pid].disabled
@@ -227,7 +234,7 @@ impl<'a> Lower<'a> {
             }
         }
         if let Some(scope) = self.defers.last_mut() {
-            scope.push(Deferred::Call(dpid, kept));
+            scope.push(Deferred::Call(dpid, kept, self.ctx));
         }
         results
     }
@@ -296,6 +303,23 @@ impl<'a> Lower<'a> {
                     }
                 }
             } else {
+                // A small raw union (M7, see `small_vararg_record`): its bytes as one integer,
+                // zero-extended to 32 bits.
+                if tys[i].core() == Core::Struct {
+                    let size = self.size(tys[i]);
+                    let p = self.mem_of(v, tys[i]);
+                    let x = match size {
+                        1 | 2 => {
+                            let ty = if size == 1 { Ty::I8 } else { Ty::I16 };
+                            let x = self.load(ty, p, 0);
+                            self.b.ins(InstKind::Cast { op: CastOp::Zext, from: ty, to: Ty::I32, a: x }, Ty::I32)
+                        }
+                        4 => self.load(Ty::I32, p, 0),
+                        _ => self.load(Ty::I64, p, 0),
+                    };
+                    extra.push(x);
+                    continue;
+                }
                 // C default argument promotions for variadic arguments.
                 let t = self.mt(tys[i]);
                 let v = Self::scalar(v);

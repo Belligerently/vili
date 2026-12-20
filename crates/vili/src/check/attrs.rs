@@ -147,10 +147,21 @@ impl<'a> Checker<'a> {
         Ok(r)
     }
 
-    /// Whether the attributes include `@(private="file")` (read in pass 1).
+    /// Whether a declaration is private to its file: `@(private="file")`, or any declaration
+    /// of a file tagged `#+private file` (M7: two such files may each declare the same name,
+    /// as upstream; Vili refused the second as a redeclaration). Read in pass 1.
+    /// In such a file, `@(private="package")` makes a declaration package-wide again
+    /// (core:nbio's `_Event_Loop`, ols's `add_populate_switch_cases_action`).
     pub(super) fn is_file_private(&self, list: &[Attribute]) -> bool {
-        list.iter()
-            .any(|a| self.nm(&a.name) == "private" && a.value.is_some_and(|v| matches!(self.ex(v).kind, ExprKind::Str(s) if self.file.lit(s) == b"file")))
+        let private_is = |want: &[u8]| {
+            list.iter()
+                .any(|a| self.nm(&a.name) == "private" && a.value.is_some_and(|v| matches!(self.ex(v).kind, ExprKind::Str(s) if self.file.lit(s) == want)))
+        };
+        if private_is(b"file") {
+            return true;
+        }
+        let tagged = self.file.file_tags.get(self.cur_file).is_some_and(|tags| tags.iter().any(|tg| tg.name == "private" && tg.value == "file"));
+        tagged && !private_is(b"package")
     }
 
     /// The `builtin` attribute alone, read without evaluating the others (pass 1).

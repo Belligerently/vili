@@ -112,6 +112,9 @@ pub const RECORD_TYPES: &[&str] = &[
     "Type_Info_Complex",
     "Type_Info_Quaternion",
     "Type_Info_Enumerated_Array",
+    // M7.
+    "Type_Info_Fixed_Capacity_Dynamic_Array",
+    "Type_Info_Bit_Field",
     "Source_Code_Location",
     "Allocator",
     "Map_Info",
@@ -167,11 +170,21 @@ impl<'a> Checker<'a> {
                     work.extend([elem, p, int]);
                 }
                 TypeKind::EnumArray { elem, index, .. } => work.extend([elem, index]),
+                // Upstream `add_min_dep_type_info`: the element, a pointer to it, the inline
+                // `[cap]elem` and `int`.
+                TypeKind::FixedDynArray { cap, elem } => {
+                    let (p, a) = (self.out.tt.pointer(elem), self.out.tt.array(cap, elem));
+                    work.extend([elem, p, a, int]);
+                }
                 TypeKind::DynArray(elem) => {
                     let p = self.out.tt.pointer(elem);
                     work.extend([elem, p, int, rec["Allocator"]]);
                 }
-                TypeKind::Struct(st) => work.extend(st.fields.iter().map(|f| f.ty)),
+                TypeKind::Struct(st) => {
+                    work.extend(st.fields.iter().map(|f| f.ty));
+                    // An `#soa` array's `soa_base_type` (M7).
+                    work.extend(st.soa.map(|s| s.elem));
+                }
                 TypeKind::Union(u) => {
                     match self.out.tt.union_tag_bytes(t) {
                         Ok(n) if n > 0 => work.push(uint_of_size(n)),
@@ -179,7 +192,12 @@ impl<'a> Checker<'a> {
                     }
                     work.extend(u.variants.iter().copied());
                 }
-                TypeKind::Enum(en) => work.push(en.base),
+                TypeKind::Enum(en) => work.push(en.declared),
+                // Upstream `add_min_dep_type_info` (M7).
+                TypeKind::BitField(bf) => {
+                    work.push(bf.backing);
+                    work.extend(bf.fields.iter().map(|f| f.ty));
+                }
                 TypeKind::BitSet { elem, .. } => {
                     work.push(elem);
                     work.push(bit_set_int(&mut self.out.tt, t));

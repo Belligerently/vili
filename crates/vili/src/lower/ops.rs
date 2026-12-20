@@ -41,8 +41,25 @@ impl<'a> Lower<'a> {
             }
             return eq;
         }
+        // An `#soa` slice or dynamic array against nil (M7, upstream
+        // `lb_emit_comp_against_nil`): its first column's pointer (its `len`, or `cap`, with
+        // no column).
+        if let Some((_, cols)) = self.soa_info(t)
+            && !matches!((a, b), (V::M(_), V::M(_)))
+        {
+            let m = mem_side(a, b);
+            let d = if cols > 0 {
+                self.load(Ty::I64, m, 0)
+            } else if self.soa_info(t).is_some_and(|(s, _)| s.kind == crate::types::SoaKind::Dynamic) {
+                self.soa_cap(t, m)
+            } else {
+                self.soa_len(t, m)
+            };
+            let z = self.iconst(Ty::I64, 0);
+            return self.b.ins(InstKind::Icmp { cc: eq_cc, ty: Ty::I64, a: d, b: z }, Ty::I8);
+        }
         // Two aggregates (a nil operand is a scalar constant).
-        if matches!(t.core(), Core::Struct | Core::Array | Core::Union) && matches!((a, b), (V::M(_), V::M(_))) {
+        if matches!(t.core(), Core::Struct | Core::Array | Core::Union | Core::BitField) && matches!((a, b), (V::M(_), V::M(_))) {
             return self.compare_aggr(op, t, a, b);
         }
         match t.core() {
@@ -100,6 +117,12 @@ impl<'a> Lower<'a> {
             }
             _ => {
                 let m = self.mt(t);
+                // `f16` (M7): compared as `f32` (exact).
+                if m.core() == Core::F16 {
+                    let x = self.f16_call("f16_to_f32", Self::scalar(a));
+                    let y = self.f16_call("f16_to_f32", Self::scalar(b));
+                    return self.compare(op, TypeId::F32, x, y);
+                }
                 self.compare(op, m, Self::scalar(a), Self::scalar(b))
             }
         }
@@ -164,6 +187,13 @@ impl<'a> Lower<'a> {
         }
         let m = self.mt(t);
         let rm = self.mt(rt);
+        // `f16` (M7): in `f32`, each result rounded back (exact for + - * /).
+        if m.core() == Core::F16 {
+            let x = self.f16_call("f16_to_f32", a);
+            let y = self.f16_call("f16_to_f32", b);
+            let r = self.arith(op, TypeId::F32, TypeId::F32, x, y);
+            return self.f16_call("f32_to_f16", r);
+        }
         self.arith(op, m, rm, a, b)
     }
 

@@ -50,6 +50,7 @@ fn help() {
     println!("  -no-entry-point     (check) a package without 'main' is not an error");
     println!("  -disable-assert     ODIN_DISABLE_ASSERT is true: assert() is not called");
     println!("  -no-bounds-check    ODIN_NO_BOUNDS_CHECK is true: no index or slice is checked");
+    println!("  -dynamic-literals   allow dynamic array and map literals in every file (else '#+feature dynamic-literals')");
     println!("  -o:MODE             accepted for compatibility; there is one code quality level (warns unless none/minimal)");
     println!("  -debug              accepted with a warning; Vili does not generate debug information");
     println!("  -build-mode:exe     the only build mode; -target:darwin_arm64 is the only target");
@@ -107,10 +108,14 @@ struct Opts {
     disable_assert: bool,
     /// `-no-bounds-check` (M6.5).
     no_bounds_check: bool,
+    /// `-dynamic-literals` (M7).
+    dynamic_literals: bool,
     /// `run`: the program's arguments (after `--`).
     program_args: Vec<String>,
     /// `-extra-linker-flags:"..."`, split at white space (passed to clang).
     linker_flags: Vec<String>,
+    /// `-export-dependencies:make|json` and `-export-dependencies-file:PATH` (M7).
+    export_deps: Option<(bool, Option<PathBuf>)>,
 }
 
 impl Opts {
@@ -123,6 +128,7 @@ impl Opts {
         l.no_entry_point = self.no_entry_point;
         l.disable_assert = self.disable_assert;
         l.no_bounds_check = self.no_bounds_check;
+        l.dynamic_literals = self.dynamic_literals;
         l
     }
 }
@@ -166,8 +172,10 @@ fn parse_args() -> Result<Opts, String> {
         no_entry_point: false,
         disable_assert: false,
         no_bounds_check: false,
+        dynamic_literals: false,
         program_args: Vec::new(),
         linker_flags: Vec::new(),
+        export_deps: None,
     };
     let mut input = None;
     let missing = |f: &str| format!("vili: {f} expects a value");
@@ -213,10 +221,30 @@ fn parse_args() -> Result<Opts, String> {
                 o.collections.push((name.into(), p));
             }
             ("-file", None) => {}
+            ("-export-dependencies", Some(v)) => {
+                let make = match v.as_str() {
+                    "make" => true,
+                    "json" => false,
+                    _ => return Err(format!("Invalid export format for -export-dependencies:<string>, got {v}\nValid export formats:\n\tmake\n\tjson")),
+                };
+                o.export_deps = Some((make, o.export_deps.take().and_then(|d| d.1)));
+            }
+            ("-export-dependencies-file", Some(v)) => {
+                if v.is_empty() {
+                    return Err(format!("Invalid -export-dependencies path, got {v}"));
+                }
+                let p = std::path::absolute(&v).map_err(|e| format!("Invalid -export-dependencies path, got {v} ({e})"))?;
+                o.export_deps = Some((o.export_deps.as_ref().is_none_or(|d| d.0), Some(p)));
+            }
+            // Upstream confines compile-time file access to these roots; Vili does not
+            // implement the confinement, so it refuses the option rather than ignore it.
+            ("-sandbox-root", _) => return Err("vili: -sandbox-root is not supported by Vili yet (compile-time file access is not confined)".into()),
             ("-extra-linker-flags", Some(v)) => o.linker_flags.extend(v.split_whitespace().map(str::to_string)),
             // Accepted for compatibility: options about optimization, code generation and
             // reporting that do not change what a Vili program does.
             ("-no-bounds-check", None) => o.no_bounds_check = true,
+            ("-dynamic-literals", None) => o.dynamic_literals = true,
+            ("-no-dynamic-literals", None) => o.dynamic_literals = false,
             ("-microarch", Some(_)) | ("-use-separate-modules", None) | ("-thread-count", Some(_)) | ("-no-threaded-checker", None) => {}
             // Vili does not report unused `-define`s, so there is nothing to ignore.
             ("-ignore-unused-defineables", None) => {}
@@ -246,6 +274,12 @@ fn parse_args() -> Result<Opts, String> {
         }
     }
     o.input = input.ok_or_else(|| "vili: no input file or directory".to_string())?;
+    if o.export_deps.is_some() && !matches!(o.cmd.as_str(), "build" | "run" | "test") {
+        return Err(format!("vili: -export-dependencies and -export-dependencies-file apply to 'build', 'run' and 'test' only, not '{}'", o.cmd));
+    }
+    if o.export_deps.as_ref().is_some_and(|d| d.1.is_none()) {
+        return Err("No dependency file specified with `-export-dependencies-file`".into());
+    }
     if (o.check_all || o.no_entry_point || o.export_uses.is_some()) && o.cmd != "check" {
         return Err("vili: --check-all, -no-entry-point and --export-uses apply to 'check' only".into());
     }
@@ -324,6 +358,9 @@ fn driver(startup_ns: u64, startup_instr: u64, wall: Instant) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    for w in &fe.warnings {
+        eprintln!("{w}");
+    }
     for (dest, opt) in [(&o.emit_oir, false), (&o.emit_oir_opt, true)] {
         let Some(dest) = dest else { continue };
         let text = if opt { oir::print::module_str(&oir::opt::optimize_module(&fe.module).0) } else { oir::print::module_str(&fe.module) };
@@ -359,7 +396,9 @@ fn driver(startup_ns: u64, startup_instr: u64, wall: Instant) -> ExitCode {
                 eprintln!("{msg}");
                 return ExitCode::from(1);
             }
-            let status = Command::new(&exe).args(&o.program_args).status();
+            // A bare file name (`-out:prog`) names a file here, not a program on `PATH`.
+            let path = if exe.components().count() == 1 && exe.is_relative() { Path::new(".").join(&exe) } else { exe.clone() };
+            let status = Command::new(&path).args(&o.program_args).status();
             if temp {
                 let _ = std::fs::remove_file(&exe);
             }
@@ -467,8 +506,10 @@ impl Opts {
             no_entry_point: false,
             disable_assert: self.disable_assert,
             no_bounds_check: self.no_bounds_check,
+            dynamic_literals: self.dynamic_literals,
             program_args: Vec::new(),
             linker_flags: self.linker_flags.clone(),
+            export_deps: self.export_deps.clone(),
         }
     }
 }
@@ -537,7 +578,78 @@ fn build(o: &Opts, fe: &vili::Frontend, t: &mut Timer) -> Result<u64, String> {
         let _ = std::fs::remove_file(&obj);
     }
     r?;
+    if let Some((make, Some(dest))) = &o.export_deps {
+        export_dependencies(*make, dest, &exe, fe)?;
+    }
     Ok(sys::peak_rss(false))
+}
+
+/// `-export-dependencies` (M7), in upstream's formats (`main.cpp` `export_dependencies`):
+/// the program's source files and the files compile-time directives found, each sorted by
+/// path. Paths that did not exist are not listed (upstream); Vili still records them in
+/// `Frontend::file_deps`.
+fn export_dependencies(make: bool, dest: &Path, exe: &Path, fe: &vili::Frontend) -> Result<(), String> {
+    let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().into_owned();
+    // A package with no files for the target has a placeholder part, not a file.
+    let mut sources: Vec<String> = fe.file.file_paths().filter(|p| Path::new(p).is_file()).map(|p| abs(Path::new(p))).collect();
+    sources.sort();
+    sources.dedup();
+    let mut loads: Vec<String> = fe.file_deps.iter().filter(|d| d.present && d.access != vili::check::FileAccess::Directory).map(|d| d.path.clone()).collect();
+    loads.sort();
+    loads.dedup();
+    let out = if make {
+        // Upstream `make_escape_path`.
+        let escape = |p: &str| -> Result<String, String> {
+            let mut s = String::new();
+            let b: Vec<char> = p.chars().collect();
+            for (i, &c) in b.iter().enumerate() {
+                if matches!(c, '\n' | '\r' | '\0') {
+                    return Err(format!("Cannot write {p} to a make dependency file"));
+                }
+                if matches!(c, ' ' | '\t' | '#') {
+                    s.extend(b[..i].iter().rev().take_while(|&&x| x == '\\').map(|_| '\\'));
+                    s.push('\\');
+                } else if c == '$' {
+                    s.push('$');
+                }
+                s.push(c);
+            }
+            Ok(s)
+        };
+        let mut line = escape(&abs(exe))? + ":";
+        let mut len = line.len();
+        for p in sources.iter().chain(&loads) {
+            if len >= 80 - 2 {
+                line.push_str(" \\\n ");
+                len = 1;
+            }
+            let e = escape(p)?;
+            line.push(' ');
+            line.push_str(&e);
+            len += 1 + e.len();
+        }
+        line + "\n"
+    } else {
+        let esc = |p: &str| {
+            let mut s = String::from("\"");
+            for c in p.chars() {
+                match c {
+                    '"' => s.push_str("\\\""),
+                    '\\' => s.push_str("\\\\"),
+                    '\n' => s.push_str("\\n"),
+                    '\r' => s.push_str("\\r"),
+                    '\t' => s.push_str("\\t"),
+                    c if (c as u32) < 0x20 => s.push_str(&format!("\\u{:04x}", c as u32)),
+                    c => s.push(c),
+                }
+            }
+            s + "\""
+        };
+        let list = |v: &[String]| v.iter().map(|p| format!("\t\t{}", esc(p))).collect::<Vec<_>>().join(",\n");
+        let nl = |v: &[String]| if v.is_empty() { "" } else { "\n" };
+        format!("{{\n\t\"source_files\": [\n{}{}\t],\n\t\"load_files\": [\n{}{}\t]\n}}\n", list(&sources), nl(&sources), list(&loads), nl(&loads))
+    };
+    std::fs::write(dest, out).map_err(|_| format!("Failed to export dependencies to: {}", dest.display()))
 }
 
 /// A new, empty file for the object in the temporary directory (`$TMPDIR`).

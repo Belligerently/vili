@@ -171,9 +171,31 @@ impl<'a> Checker<'a> {
                 _ => false,
             }
         }
+        // M7: a single-name constant declaration is declared first and checked when it is
+        // first named (or in order below), so it may name one declared later in the block.
+        let (depth, lits) = (self.scopes.len() as u32, self.deferred_lits.len() as u32);
+        for &s in self.ls(stmts) {
+            if let StmtKind::Const { names, values, .. } = self.st(s).kind
+                && let [name] = self.ls(names)
+                && self.ls(values).len() == 1
+            {
+                let sid = self.declare(name, SymKind::LocalPending { stmt: s, depth, lits })?;
+                self.local_consts.insert(name.span.lo, sid);
+            }
+        }
         for &s in self.ls(stmts) {
             let st = self.st(s);
             if is_const(self, st) {
+                let pre = match st.kind {
+                    StmtKind::Const { names, .. } => self.ls(names).first().and_then(|n| self.local_consts.get(&n.span.lo).copied()),
+                    _ => None,
+                };
+                if let Some(sid) = pre {
+                    if !matches!(self.out.syms[sid].kind, SymKind::LocalPending { .. }) {
+                        continue; // already checked where it was first named
+                    }
+                    self.out.syms[sid].kind = SymKind::InProgress;
+                }
                 self.stmt(st)?;
             }
         }
@@ -184,6 +206,17 @@ impl<'a> Checker<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Declare a block constant, or give its kind to the symbol declared ahead of it (M7).
+    fn declare_const(&mut self, name: &Name, kind: SymKind) -> PResult<SymId> {
+        match self.local_consts.get(&name.span.lo) {
+            Some(&sid) => {
+                self.out.syms[sid].kind = kind;
+                Ok(sid)
+            }
+            None => self.declare(name, kind),
+        }
     }
 
     pub(super) fn stmt(&mut self, s: &'a Stmt) -> PResult<()> {
@@ -212,7 +245,7 @@ impl<'a> Checker<'a> {
                 };
                 let mut tys = Vec::new();
                 if values.len() == 1 && names.len() > 1 {
-                    tys = self.multi_value(self.ex(values[0]), names.len(), names[0].span)?;
+                    tys = self.multi_value(self.ex(values[0]), names.len(), names[0].span, declared)?;
                     if let Some(d) = declared
                         && tys.iter().any(|&t| t != d)
                     {
@@ -288,7 +321,7 @@ impl<'a> Checker<'a> {
                 }
                 let value = self.ex(values[0]);
                 if ty.is_none() && matches!(strip_parens(self.file, value).kind, ExprKind::TypeLit(_) | ExprKind::DistinctType(_)) {
-                    let sid = self.declare(&names[0], SymKind::InProgress)?;
+                    let sid = self.declare_const(&names[0], SymKind::InProgress)?;
                     self.out.decl_syms.insert(self.out.key(names[0].span.lo), sid);
                     // Not a named type (a `bit_set` literal is an alias): an ordinary
                     // constant (M5.5 hardening: it stayed in progress, "Cyclic reference";
@@ -305,12 +338,12 @@ impl<'a> Checker<'a> {
                 if ty.is_none()
                     && let Some(kind) = self.proc_const(&names[0], value)?
                 {
-                    let sid = self.declare(&names[0], kind)?;
+                    let sid = self.declare_const(&names[0], kind)?;
                     self.out.decl_syms.insert(self.out.key(names[0].span.lo), sid);
                     return Ok(());
                 }
                 let kind = self.const_decl(ty.map(|t| self.ex(t)), self.ex(values[0]))?;
-                let sid = self.declare(&names[0], kind)?;
+                let sid = self.declare_const(&names[0], kind)?;
                 self.out.decl_syms.insert(self.out.key(names[0].span.lo), sid);
                 Ok(())
             }
@@ -356,7 +389,9 @@ impl<'a> Checker<'a> {
                 let t = self.unify(lo, &lop, hi, &hop, at(lo.span), "..")?;
                 let t = if t.is_untyped() { t.default_type() } else { t };
                 // Integers, and enums (M5: their integer values from lo to hi, typed as the enum).
-                if t.int_ty().is_none() && t.core() != Core::Enum {
+                // Endian-specific integers too (M7, core:image/tga): iterated natively.
+                let endian = matches!(t.core(), Core::EndianInt(i, _) if !i.is_wide());
+                if t.int_ty().is_none() && t.core() != Core::Enum && !endian {
                     return err(at(lo.span), Category::Unsupported, "only integer and enum ranges are supported by Vili");
                 }
                 self.convert(lo, &lop, t, "range")?;
@@ -399,6 +434,7 @@ impl<'a> Checker<'a> {
                         if !(matches!(
                             ty.core(),
                             Core::Int(_)
+                                | Core::EndianInt(..)
                                 | Core::F32
                                 | Core::F64
                                 | Core::Bool
@@ -441,11 +477,38 @@ impl<'a> Checker<'a> {
                             (CaseItem::Single(e), None) => {
                                 self.condition(self.ex(e), "case")?;
                             }
-                            (CaseItem::Range { lo, .. }, Some(t)) if t.core() == Core::Enum => {
-                                return err(at(self.ex(lo).span), Category::Unsupported, "enum ranges in 'case' are not supported by Vili");
+                            // `case .A ..= .B` (M7, upstream `add_to_seen_map`): every value in
+                            // the range counts as seen (duplicates and unhandled cases).
+                            (CaseItem::Range { lo, hi, inclusive }, Some(t)) if t.core() == Core::Enum => {
+                                let mut ends = [0i128; 2];
+                                for (k, e) in [lo, hi].into_iter().enumerate() {
+                                    let e = self.ex(e);
+                                    let op = self.expr(e, Some(t))?;
+                                    self.convert(e, &op, t, "case")?;
+                                    match self.out.const_of(e.id) {
+                                        // Enums are at most 64 bits (128-bit bases are invalid).
+                                        Some(ConstVal::Int(v)) => ends[k] = v.to_i128().expect("an enum value of at most 64 bits"),
+                                        _ => return err(at(e.span), Category::InvalidOp, "Expected a constant enum value in a case range"),
+                                    }
+                                }
+                                if ends[1] - ends[0] > 1 << 16 {
+                                    return err(
+                                        at(self.ex(lo).span),
+                                        Category::Unsupported,
+                                        "an enum case range of more than 65536 values is not supported by Vili",
+                                    );
+                                }
+                                let end = if inclusive { ends[1] } else { ends[1] - 1 };
+                                for v in ends[0]..=end {
+                                    let key = (t, CaseKey::Value(ConstVal::Int(crate::bignum::BigInt::from_i128(v))));
+                                    if seen.contains(&key) {
+                                        return err(at(self.ex(lo).span), Category::InvalidOp, format!("Duplicate case '{v}'"));
+                                    }
+                                    seen.push(key);
+                                }
                             }
                             (CaseItem::Range { lo, hi, inclusive }, Some(t)) => {
-                                if !matches!(t.core(), Core::Int(_) | Core::F32 | Core::F64) {
+                                if !matches!(t.core(), Core::Int(_) | Core::EndianInt(..) | Core::F32 | Core::F64) {
                                     return err(at(self.ex(lo).span), Category::InvalidOp, "Ranges are only allowed for numeric switch tags");
                                 }
                                 for (i, e) in [lo, hi].into_iter().enumerate() {
@@ -565,10 +628,12 @@ impl<'a> Checker<'a> {
                         None => None,
                     }
                 };
-                for &st in body.map_or(&[][..], |b| self.ls(b)) {
-                    self.stmt(self.st(st))?;
+                // M7: its constants may be named before they are declared, as in a block
+                // (core:nbio calls `sendfile_exec_native` above its declaration).
+                match body {
+                    Some(b) => self.block_stmts(b),
+                    None => Ok(()),
                 }
-                Ok(())
             }
             StmtKind::Using(_) => err(at(s.span), Category::Unsupported, "'using' is not supported by Vili yet"),
             // `#bounds_check`/`#no_bounds_check` (M6.5): lowering omits the checks; the
@@ -808,7 +873,7 @@ impl<'a> Checker<'a> {
             }
         }
         if tuple {
-            let tys = self.multi_value(self.ex(rhs[0]), lhs.len(), self.ex(lhs[0]).span)?;
+            let tys = self.multi_value(self.ex(rhs[0]), lhs.len(), self.ex(lhs[0]).span, targets[0])?;
             for ((t, rt), &l) in targets.iter().zip(&tys).zip(lhs) {
                 // Each result converts implicitly, as in a single assignment (M5.5: a
                 // variant to its union, `core:encoding/base64`).
@@ -827,7 +892,7 @@ impl<'a> Checker<'a> {
             }
             return Ok(());
         }
-        for (&r, t) in rhs.iter().zip(targets) {
+        for ((&r, t), &l) in rhs.iter().zip(targets).zip(lhs) {
             let r = self.ex(r);
             match (op, t) {
                 (None, None) => {
@@ -841,9 +906,15 @@ impl<'a> Checker<'a> {
                 (None, Some(t)) => {
                     let o = self.expr(r, Some(t))?;
                     self.convert(r, &o, t, "assignment")?;
+                    if let Some(bits) = self.bit_field_bits(self.ex(l)) {
+                        self.bit_field_fits(r, &o, t, bits)?;
+                    }
                 }
                 // `x &&= y`, `x ||= y` (M5): boolean target and operand.
                 (Some(bop), Some(t)) if bop.is_logical() => {
+                    if matches!(t.core(), Core::Array | Core::EnumArray) {
+                        return err(at(op_span), Category::InvalidOp, format!("Array programming is not allowed with the operator '{}='", bop.symbol()));
+                    }
                     if !t.is_boolean() {
                         return err(at(op_span), Category::InvalidOp, format!("Operator '{}' is only allowed with boolean expressions", bop.symbol()));
                     }
@@ -975,16 +1046,22 @@ impl<'a> Checker<'a> {
         }
         match self.out.call(call.id) {
             Some(CallTarget::Proc(p)) => Some(self.out.procs[p].results.clone()),
+            // M7: `atomic_compare_exchange_*` gives the value read and whether it exchanged.
+            Some(CallTarget::Builtin(Builtin::Intr(super::intrinsics::Intr::AtomicCas { .. }))) => Some(vec![self.out.ty(call.id), TypeId::BOOL]),
             _ => None,
         }
     }
 
-    /// The types of a multi-value expression (a call with several results, or the
-    /// two-value type assertion `u.(T)`) assigned to `n` targets.
-    pub(super) fn multi_value(&mut self, v: &Expr, n: usize, span: Span) -> PResult<Vec<TypeId>> {
+    /// The types of a single expression giving `n` values (a call with several results, or
+    /// a two-value form such as `u.(T)`, `m[k]` or `&m[k]`). `hint` is the first target's
+    /// type, if known (upstream `check_unpack_arguments`: M7, core:net `return res.?` with a
+    /// `union{IP4_Address, IP6_Address}` names the variant through the first result).
+    pub(super) fn multi_value(&mut self, v: &Expr, n: usize, span: Span, hint: Option<TypeId>) -> PResult<Vec<TypeId>> {
         let inner = strip_parens(self.file, v);
-        let op = self.expr(v, None)?;
-        if (matches!(inner.kind, ExprKind::TypeAssert { .. } | ExprKind::MaybeUnwrap(_)) || self.is_map_index(inner)) && n == 2 {
+        let op = self.expr(v, hint)?;
+        if (matches!(inner.kind, ExprKind::TypeAssert { .. } | ExprKind::MaybeUnwrap(_)) || self.is_map_index(inner) || self.is_two_value_addr_of(inner))
+            && n == 2
+        {
             self.out.ok_asserts.insert(self.out.key(inner.id.0));
             return Ok(vec![op.ty, TypeId::BOOL]);
         }
@@ -1025,7 +1102,7 @@ impl<'a> Checker<'a> {
         }
         if vs.len() == 1 && results.len() > 1 {
             let v = self.ex(vs[0]);
-            let tys = self.multi_value(v, results.len(), v.span)?;
+            let tys = self.multi_value(v, results.len(), v.span, results.first().copied())?;
             // Each value must be assignable to its result (M5: `return io.query_utility(..)`
             // returns an `io.Error` as an `os.Error` union).
             if tys.iter().zip(&results).any(|(&t, &r)| t != r && !self.implicitly(t, r)) {
@@ -1116,15 +1193,39 @@ impl<'a> Checker<'a> {
             self.scopes.pop();
             return r;
         }
-        if let OpKind::TypeExpr(_) = o.kind {
-            // Upstream iterates over an enum type's values (`for e in Enum`); Vili does not yet.
-            return err(at(x.span), Category::Unsupported, "iterating over the values of a type is not supported by Vili yet");
+        if let OpKind::TypeExpr(t) = o.kind {
+            // M7 (odin-http `for r in Method`): an enum type's values in declaration order,
+            // duplicates included, and their index (upstream `check_range_stmt`,
+            // `lb_build_range_enum`).
+            if t.core() != Core::Enum {
+                return err(at(x.span), Category::InvalidOp, format!("Cannot iterate over the type '{}'", self.tname(t)));
+            }
+            if reverse {
+                return err(at(x.span), Category::InvalidOp, "#reverse for is not supported for enum types");
+            }
+            if by_ref || second_ref {
+                let n = if by_ref { &names[0] } else { &names[1] };
+                return err(at(n.span), Category::NotAssignable, format!("The element variable '{}' cannot be made addressable", self.nm(n)));
+            }
+            self.need_type_info(t);
+            self.out.enum_iters.insert(self.out.key(x.id.0));
+            self.scopes.push(Scope::default());
+            for (n, ty) in names.iter().zip([t, TypeId::int(IntTy::Int)]) {
+                let sid = self.declare(n, SymKind::Var { ty, storage: Storage::Local, mutable: false, is_param: false })?;
+                self.out.decl_syms.insert(self.out.key(n.span.lo), sid);
+            }
+            self.breakables.push(Breakable { label: label.map(|l| l.sym), kind: BreakKind::Loop });
+            let r = self.block_of(body);
+            self.breakables.pop();
+            self.scopes.pop();
+            return r;
         }
         self.expect_value(x, &o)?;
         // A pointer to an array or a slice is iterated through (upstream `type_deref`).
         let (ty, addr) = match self.base_kind(o.ty) {
             Some(crate::types::TypeKind::Pointer(inner))
-                if matches!(inner.core(), Core::Array | Core::EnumArray | Core::Slice | Core::DynArray | Core::Map) =>
+                if matches!(inner.core(), Core::Array | Core::EnumArray | Core::Slice | Core::DynArray | Core::FixedDynArray | Core::Map)
+                    || self.soa_of(inner).is_some() =>
             {
                 (inner, true)
             }
@@ -1168,6 +1269,17 @@ impl<'a> Checker<'a> {
         // The second variable: the index (`int`), or an enumerated array's enum.
         let mut index_ty = TypeId::int(IntTy::Int);
         let elem = match self.base_kind(ty) {
+            // An `#soa` array (M7): each element gathered from the columns, by value.
+            Some(crate::types::TypeKind::Struct(crate::types::StructType { soa: Some(soa), .. })) => {
+                if by_ref {
+                    return err(
+                        at(names[0].span),
+                        Category::Unsupported,
+                        "iterating an #soa array by reference ('for &v in s', an #soa pointer) is not supported by Vili yet",
+                    );
+                }
+                soa.elem
+            }
             Some(crate::types::TypeKind::Array { elem, .. }) => {
                 if by_ref && !addr {
                     return err(at(x.span), Category::NotAssignable, format!("Cannot iterate by reference over '{}', value is not addressable", self.text(x)));
@@ -1194,6 +1306,22 @@ impl<'a> Checker<'a> {
                     return err(at(names[1].span), Category::ArgCount, "Too many variables in a 'for in' loop over a bit_set");
                 }
                 self.need_type_info(o.ty);
+                elem
+            }
+            // `[dynamic; N]T` (M7): iterated in place over `0..<len`, `len` read on every
+            // iteration (upstream `lb_build_range_indexed` with a count pointer); a value
+            // that is not addressable through a copy, by value only.
+            Some(crate::types::TypeKind::FixedDynArray { elem, .. }) => {
+                if !addr {
+                    if by_ref {
+                        return err(
+                            at(x.span),
+                            Category::NotAssignable,
+                            format!("Cannot iterate by reference over '{}', value is not addressable", self.text(x)),
+                        );
+                    }
+                    self.out.dyn_array_values.insert(self.out.key(x.id.0));
+                }
                 elem
             }
             Some(crate::types::TypeKind::DynArray(elem)) => {
@@ -1256,8 +1384,16 @@ impl<'a> Checker<'a> {
 
     #[allow(clippy::too_many_arguments)]
     fn type_switch(&mut self, s: &Stmt, label: Option<Name>, var: Name, by_ref: bool, x: &Expr, clauses: &'a [CaseClause], partial: bool) -> PResult<()> {
-        let o = self.expr(x, None)?;
+        let mut o = self.expr(x, None)?;
         self.expect_value(x, &o)?;
+        // A pointer to a union or `any` switches on what it points to, which is addressable
+        // (M7: upstream `check_valid_type_switch_type` takes `type_deref`; ols's printer).
+        if let Some(crate::types::TypeKind::Pointer(inner)) = self.base_kind(o.ty)
+            && matches!(inner.core(), Core::Union | Core::Any)
+        {
+            o = Operand { ty: inner, val: None, kind: OpKind::Value, addr: true };
+            self.out.switch_derefs.insert(self.out.key(x.id.0));
+        }
         let is_any = o.ty.core() == Core::Any;
         if o.ty.core() != Core::Union && !is_any {
             return err(at(x.span), Category::InvalidOp, format!("Type switch requires a union, got '{}'", self.tname(o.ty)));

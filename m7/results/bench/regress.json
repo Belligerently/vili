@@ -1,0 +1,811 @@
+{
+ "env": {
+  "vili": "vili 0.1.0-alpha.2 (unknown revision; arm64 macOS; backends: cranelift, native, native-baseline; Odin language and libraries: dev-2026-12)",
+  "vili_tree": "71ffafdcf0e8fe684e070c7ef135368463b2b757 + uncommitted changes",
+  "vili_alpha2": "vili 0.1.0-alpha.2 (unknown revision; arm64 macOS; backends: cranelift, native, native-baseline; Odin language and libraries: dev-2026-12)",
+  "official": "<repo>/third_party/odin-release/odin-macos-arm64-nightly+2026-12-01/odin version dev-2026-12-nightly:709b1cf",
+  "machine": "arm64",
+  "chip": "Apple M2",
+  "memory_bytes": 8589934592,
+  "macos": "27.2.1",
+  "power": "Now drawing from 'AC Power'",
+  "low_power_mode": false,
+  "time": "2026-12-19 23:48:56"
+ },
+ "metric": "medians of 3: compiler instructions retired and peak RSS; program instructions retired; __text bytes",
+ "workloads": {
+  "aggregates": {
+   "official -o:none": {
+    "compile_instructions": 925090784,
+    "compile_instructions_runs": [
+     927860651,
+     923875505,
+     925090784
+    ],
+    "compile_peak_rss": 159989760,
+    "run_instructions": 1073947680,
+    "run_instructions_runs": [
+     1073944786,
+     1074096810,
+     1073947680
+    ],
+    "text_bytes": 32944
+   },
+   "official -o:minimal": {
+    "compile_instructions": 875324143,
+    "compile_instructions_runs": [
+     875324143,
+     872731608,
+     875439628
+    ],
+    "compile_peak_rss": 160940032,
+    "run_instructions": 352948870,
+    "run_instructions_runs": [
+     352932410,
+     352948870,
+     353016682
+    ],
+    "text_bytes": 22664
+   },
+   "vili native": {
+    "compile_instructions": 100237201,
+    "compile_instructions_runs": [
+     104245918,
+     100078928,
+     100237201
+    ],
+    "compile_peak_rss": 42221568,
+    "run_instructions": 500415845,
+    "run_instructions_runs": [
+     500489529,
+     500409113,
+     500415845
+    ],
+    "text_bytes": 30424
+   },
+   "vili-alpha2 native": {
+    "compile_instructions": 99051424,
+    "compile_instructions_runs": [
+     99464633,
+     99051424,
+     99033118
+    ],
+    "compile_peak_rss": 42123264,
+    "run_instructions": 500483584,
+    "run_instructions_runs": [
+     500500661,
+     500356404,
+     500483584
+    ],
+    "text_bytes": 30472
+   }
+  },
+  "calls": {
+   "official -o:none": {
+    "compile_instructions": 896370307,
+    "compile_instructions_runs": [
+     895673958,
+     896370307,
+     897120550
+    ],
+    "compile_peak_rss": 159580160,
+    "run_instructions": 613105184,
+    "run_instructions_runs": [
+     613105184,
+     613069486,
+     613510832
+    ],
+    "text_bytes": 31388
+   },
+   "official -o:minimal": {
+    "compile_instructions": 861709208,
+    "compile_instructions_runs": [
+     864439248,
+     860147477,
+     861709208
+    ],
+    "compile_peak_rss": 160808960,
+    "run_instructions": 378459828,
+    "run_instructions_runs": [
+     378452094,
+     378468775,
+     378459828
+    ],
+    "text_bytes": 22016
+   },
+   "vili native": {
+    "compile_instructions": 98924582,
+    "compile_instructions_runs": [
+     103165002,
+     98899886,
+     98924582
+    ],
+    "compile_peak_rss": 42188800,
+    "run_instructions": 409573609,
+    "run_instructions_runs": [
+     409573609,
+     409596105,
+     409529370
+    ],
+    "text_bytes": 29156
+   },
+   "vili-alpha2 native": {
+    "compile_instructions": 98325898,
+    "compile_instructions_runs": [
+     98437575,
+     98325898,
+     98241493
+    ],
+    "compile_peak_rss": 42254336,
+    "run_instructions": 409556660,
+    "run_instructions_runs": [
+     409556660,
+     409507842,
+     409557506
+    ],
+    "text_bytes": 29204
+   }
+  },
+  "float_arith": {
+   "official -o:none": {
+    "compile_instructions": 898844046,
+    "compile_instructions_runs": [
+     897178328,
+     898844046,
+     899100870
+    ],
+    "compile_peak_rss": 159629312,
+    "run_instructions": 572964525,
+    "run_instructions_runs": [
+     572803497,
+     572964525,
+     572973234
+    ],
+    "text_bytes": 31272
+   },
+   "official -o:minimal": {
+    "compile_instructions": 863465557,
+    "compile_instructions_runs": [
+     863465557,
+     861642658,
+     865364094
+    ],
+    "compile_peak_rss": 160727040,
+    "run_instructions": 428698323,
+    "run_instructions_runs": [
+     428710792,
+     428698323,
+     428676286
+    ],
+    "text_bytes": 21936
+   },
+   "vili native": {
+    "compile_instructions": 99136535,
+    "compile_instructions_runs": [
+     103177414,
+     98992565,
+     99136535
+    ],
+    "compile_peak_rss": 42287104,
+    "run_instructions": 364134735,
+    "run_instructions_runs": [
+     364134735,
+     364116182,
+     364178045
+    ],
+    "text_bytes": 29056
+   },
+   "vili-alpha2 native": {
+    "compile_instructions": 98234320,
+    "compile_instructions_runs": [
+     98261717,
+     98182783,
+     98234320
+    ],
+    "compile_peak_rss": 42369024,
+    "run_instructions": 364072754,
+    "run_instructions_runs": [
+     364105898,
+     364049778,
+     364072754
+    ],
+    "text_bytes": 29104
+   }
+  },
+  "int_arith": {
+   "official -o:none": {
+    "compile_instructions": 900077962,
+    "compile_instructions_runs": [
+     891252357,
+     900077962,
+     900247969
+    ],
+    "compile_peak_rss": 159662080,
+    "run_instructions": 2374532255,
+    "run_instructions_runs": [
+     2374532255,
+     2374240875,
+     2374557903
+    ],
+    "text_bytes": 31240
+   },
+   "official -o:minimal": {
+    "compile_instructions": 859337995,
+    "compile_instructions_runs": [
+     859337995,
+     860562832,
+     855248077
+    ],
+    "compile_peak_rss": 160448512,
+    "run_instructions": 1413344496,
+    "run_instructions_runs": [
+     1413447830,
+     1413344496,
+     1413334064
+    ],
+    "text_bytes": 21884
+   },
+   "vili native": {
+    "compile_instructions": 98706427,
+    "compile_instructions_runs": [
+     102865462,
+     98700958,
+     98706427
+    ],
+    "compile_peak_rss": 42172416,
+    "run_instructions": 972473471,
+    "run_instructions_runs": [
+     972473471,
+     972403403,
+     972535885
+    ],
+    "text_bytes": 28992
+   },
+   "vili-alpha2 native": {
+    "compile_instructions": 97924790,
+    "compile_instructions_runs": [
+     98131868,
+     97924790,
+     97796510
+    ],
+    "compile_peak_rss": 42123264,
+    "run_instructions": 972593884,
+    "run_instructions_runs": [
+     972618922,
+     972461355,
+     972593884
+    ],
+    "text_bytes": 29040
+   }
+  },
+  "loops": {
+   "official -o:none": {
+    "compile_instructions": 896485114,
+    "compile_instructions_runs": [
+     893487089,
+     896951280,
+     896485114
+    ],
+    "compile_peak_rss": 159531008,
+    "run_instructions": 4479959974,
+    "run_instructions_runs": [
+     4479959974,
+     4479982423,
+     4479959742
+    ],
+    "text_bytes": 31252
+   },
+   "official -o:minimal": {
+    "compile_instructions": 859703170,
+    "compile_instructions_runs": [
+     859703170,
+     860158337,
+     859314331
+    ],
+    "compile_peak_rss": 160727040,
+    "run_instructions": 3743265017,
+    "run_instructions_runs": [
+     3743265017,
+     3743347681,
+     3743207029
+    ],
+    "text_bytes": 21948
+   },
+   "vili native": {
+    "compile_instructions": 98864022,
+    "compile_instructions_runs": [
+     102915287,
+     98839769,
+     98864022
+    ],
+    "compile_peak_rss": 42205184,
+    "run_instructions": 2212102203,
+    "run_instructions_runs": [
+     2212102203,
+     2212063679,
+     2212152967
+    ],
+    "text_bytes": 29016
+   },
+   "vili-alpha2 native": {
+    "compile_instructions": 98103681,
+    "compile_instructions_runs": [
+     98120178,
+     98066080,
+     98103681
+    ],
+    "compile_peak_rss": 42369024,
+    "run_instructions": 2212202595,
+    "run_instructions_runs": [
+     2212249030,
+     2212057661,
+     2212202595
+    ],
+    "text_bytes": 29064
+   }
+  },
+  "matmul": {
+   "official -o:none": {
+    "compile_instructions": 926288309,
+    "compile_instructions_runs": [
+     921730042,
+     926288309,
+     927232085
+    ],
+    "compile_peak_rss": 159711232,
+    "run_instructions": 1439960965,
+    "run_instructions_runs": [
+     1440161360,
+     1439960965,
+     1439953415
+    ],
+    "text_bytes": 32076
+   },
+   "official -o:minimal": {
+    "compile_instructions": 889738444,
+    "compile_instructions_runs": [
+     885941657,
+     889738444,
+     894866096
+    ],
+    "compile_peak_rss": 160792576,
+    "run_instructions": 1316782099,
+    "run_instructions_runs": [
+     1316574987,
+     1316782099,
+     1316819212
+    ],
+    "text_bytes": 22808
+   },
+   "vili native": {
+    "compile_instructions": 101895583,
+    "compile_instructions_runs": [
+     105646982,
+     101895583,
+     101841914
+    ],
+    "compile_peak_rss": 44531712,
+    "run_instructions": 1436186759,
+    "run_instructions_runs": [
+     1436186759,
+     1436284387,
+     1436180199
+    ],
+    "text_bytes": 30492
+   },
+   "vili-alpha2 native": {
+    "compile_instructions": 100876271,
+    "compile_instructions_runs": [
+     101163417,
+     100749330,
+     100876271
+    ],
+    "compile_peak_rss": 44515328,
+    "run_instructions": 1436303992,
+    "run_instructions_runs": [
+     1436376376,
+     1436245029,
+     1436303992
+    ],
+    "text_bytes": 30540
+   }
+  },
+  "pointers": {
+   "official -o:none": {
+    "compile_instructions": 993065086,
+    "compile_instructions_runs": [
+     993065086,
+     992820159,
+     994025949
+    ],
+    "compile_peak_rss": 159727616,
+    "run_instructions": 220896329,
+    "run_instructions_runs": [
+     220888231,
+     220896329,
+     221089685
+    ],
+    "text_bytes": 32252
+   },
+   "official -o:minimal": {
+    "compile_instructions": 954848144,
+    "compile_instructions_runs": [
+     955297894,
+     953712493,
+     954848144
+    ],
+    "compile_peak_rss": 160677888,
+    "run_instructions": 196124863,
+    "run_instructions_runs": [
+     196145620,
+     196059696,
+     196124863
+    ],
+    "text_bytes": 22832
+   },
+   "vili native": {
+    "compile_instructions": 110370345,
+    "compile_instructions_runs": [
+     114344549,
+     110370345,
+     110074499
+    ],
+    "compile_peak_rss": 55918592,
+    "run_instructions": 105779131,
+    "run_instructions_runs": [
+     105779131,
+     105678589,
+     105822637
+    ],
+    "text_bytes": 30592
+   },
+   "vili-alpha2 native": {
+    "compile_instructions": 109329428,
+    "compile_instructions_runs": [
+     109815939,
+     109305631,
+     109329428
+    ],
+    "compile_peak_rss": 55787520,
+    "run_instructions": 105898689,
+    "run_instructions_runs": [
+     105791758,
+     105898689,
+     106020561
+    ],
+    "text_bytes": 30640
+   }
+  },
+  "sort": {
+   "official -o:none": {
+    "compile_instructions": 1055798020,
+    "compile_instructions_runs": [
+     1055798020,
+     1053111686,
+     1056627797
+    ],
+    "compile_peak_rss": 159809536,
+    "run_instructions": 2142408976,
+    "run_instructions_runs": [
+     2143173912,
+     2142408976,
+     2142291950
+    ],
+    "text_bytes": 32824
+   },
+   "official -o:minimal": {
+    "compile_instructions": 1014894626,
+    "compile_instructions_runs": [
+     1014894626,
+     1017063901,
+     1013138757
+    ],
+    "compile_peak_rss": 160858112,
+    "run_instructions": 1544217527,
+    "run_instructions_runs": [
+     1544053057,
+     1544217527,
+     1544273607
+    ],
+    "text_bytes": 23092
+   },
+   "vili native": {
+    "compile_instructions": 119191504,
+    "compile_instructions_runs": [
+     123248297,
+     118880250,
+     119191504
+    ],
+    "compile_peak_rss": 65765376,
+    "run_instructions": 1015335114,
+    "run_instructions_runs": [
+     1015335114,
+     1015268498,
+     1015441266
+    ],
+    "text_bytes": 31544
+   },
+   "vili-alpha2 native": {
+    "compile_instructions": 118240029,
+    "compile_instructions_runs": [
+     118310813,
+     118024779,
+     118240029
+    ],
+    "compile_peak_rss": 65716224,
+    "run_instructions": 1015277584,
+    "run_instructions_runs": [
+     1015270920,
+     1015299523,
+     1015277584
+    ],
+    "text_bytes": 31592
+   }
+  },
+  "structs_arrays": {
+   "official -o:none": {
+    "compile_instructions": 902551163,
+    "compile_instructions_runs": [
+     898688134,
+     904766515,
+     902551163
+    ],
+    "compile_peak_rss": 159662080,
+    "run_instructions": 183016310,
+    "run_instructions_runs": [
+     183016310,
+     183629124,
+     182990627
+    ],
+    "text_bytes": 31860
+   },
+   "official -o:minimal": {
+    "compile_instructions": 865643923,
+    "compile_instructions_runs": [
+     865643923,
+     868019587,
+     864754205
+    ],
+    "compile_peak_rss": 160874496,
+    "run_instructions": 138452439,
+    "run_instructions_runs": [
+     138452439,
+     138423561,
+     138460005
+    ],
+    "text_bytes": 22360
+   },
+   "vili native": {
+    "compile_instructions": 99877675,
+    "compile_instructions_runs": [
+     103947554,
+     99877675,
+     99735357
+    ],
+    "compile_peak_rss": 42549248,
+    "run_instructions": 120848699,
+    "run_instructions_runs": [
+     120894484,
+     120848699,
+     120831082
+    ],
+    "text_bytes": 29908
+   },
+   "vili-alpha2 native": {
+    "compile_instructions": 99109216,
+    "compile_instructions_runs": [
+     99618582,
+     99109216,
+     99024023
+    ],
+    "compile_peak_rss": 42418176,
+    "run_instructions": 120876805,
+    "run_instructions_runs": [
+     120876805,
+     120903314,
+     120842362
+    ],
+    "text_bytes": 29956
+   }
+  },
+  "RS1": {
+   "official -o:none": {
+    "compile_instructions": 5843706839,
+    "compile_instructions_runs": [
+     5827428128,
+     5843706839,
+     5850283056
+    ],
+    "compile_peak_rss": 323829760,
+    "run_instructions": 544354999,
+    "run_instructions_runs": [
+     544789053,
+     544118950,
+     544354999
+    ],
+    "text_bytes": 375996
+   },
+   "official -o:minimal": {
+    "compile_instructions": 5002684798,
+    "compile_instructions_runs": [
+     4991762208,
+     5003462993,
+     5002684798
+    ],
+    "compile_peak_rss": 321372160,
+    "run_instructions": 395566685,
+    "run_instructions_runs": [
+     396355328,
+     394868124,
+     395566685
+    ],
+    "text_bytes": 287712
+   },
+   "vili native": {
+    "compile_instructions": 713774476,
+    "compile_instructions_runs": [
+     747166574,
+     712974244,
+     713774476
+    ],
+    "compile_peak_rss": 44728320,
+    "run_instructions": 718935472,
+    "run_instructions_runs": [
+     718961970,
+     718120634,
+     718935472
+    ],
+    "text_bytes": 307884
+   },
+   "vili-alpha2 native": {
+    "compile_instructions": 706601736,
+    "compile_instructions_runs": [
+     707129460,
+     706601736,
+     706514314
+    ],
+    "compile_peak_rss": 43991040,
+    "run_instructions": 718279557,
+    "run_instructions_runs": [
+     718162446,
+     718704479,
+     718279557
+    ],
+    "text_bytes": 308176
+   }
+  },
+  "RS2": {
+   "official -o:none": {
+    "compile_instructions": 5278265176,
+    "compile_instructions_runs": [
+     5234876334,
+     5284515482,
+     5278265176
+    ],
+    "compile_peak_rss": 307658752,
+    "run_instructions": 822022878,
+    "run_instructions_runs": [
+     822022878,
+     822118430,
+     821844135
+    ],
+    "text_bytes": 325488
+   },
+   "official -o:minimal": {
+    "compile_instructions": 4460800926,
+    "compile_instructions_runs": [
+     4458879003,
+     4460800926,
+     4463253084
+    ],
+    "compile_peak_rss": 306855936,
+    "run_instructions": 648596860,
+    "run_instructions_runs": [
+     648663799,
+     648555893,
+     648596860
+    ],
+    "text_bytes": 248180
+   },
+   "vili native": {
+    "compile_instructions": 646704630,
+    "compile_instructions_runs": [
+     680848324,
+     646549206,
+     646704630
+    ],
+    "compile_peak_rss": 43466752,
+    "run_instructions": 629003179,
+    "run_instructions_runs": [
+     629161220,
+     629003179,
+     629000792
+    ],
+    "text_bytes": 264884
+   },
+   "vili-alpha2 native": {
+    "compile_instructions": 641930430,
+    "compile_instructions_runs": [
+     641930430,
+     642124064,
+     641284340
+    ],
+    "compile_peak_rss": 43155456,
+    "run_instructions": 629392505,
+    "run_instructions_runs": [
+     629304651,
+     629392505,
+     629754682
+    ],
+    "text_bytes": 265176
+   }
+  },
+  "RS3": {
+   "official -o:none": {
+    "compile_instructions": 5359123673,
+    "compile_instructions_runs": [
+     5341670242,
+     5359123673,
+     5372952097
+    ],
+    "compile_peak_rss": 312131584,
+    "run_instructions": 769141531,
+    "run_instructions_runs": [
+     769148873,
+     769141531,
+     769063635
+    ],
+    "text_bytes": 335292
+   },
+   "official -o:minimal": {
+    "compile_instructions": 4549405401,
+    "compile_instructions_runs": [
+     4547494469,
+     4549405401,
+     4559145213
+    ],
+    "compile_peak_rss": 311312384,
+    "run_instructions": 561269050,
+    "run_instructions_runs": [
+     561269050,
+     561308578,
+     561230614
+    ],
+    "text_bytes": 257204
+   },
+   "vili native": {
+    "compile_instructions": 655171759,
+    "compile_instructions_runs": [
+     688445879,
+     654952723,
+     655171759
+    ],
+    "compile_peak_rss": 43335680,
+    "run_instructions": 520061597,
+    "run_instructions_runs": [
+     519998097,
+     520061597,
+     520076988
+    ],
+    "text_bytes": 273572
+   },
+   "vili-alpha2 native": {
+    "compile_instructions": 649860912,
+    "compile_instructions_runs": [
+     650643453,
+     649860912,
+     649847339
+    ],
+    "compile_peak_rss": 43450368,
+    "run_instructions": 520271783,
+    "run_instructions_runs": [
+     520224917,
+     520271783,
+     520305098
+    ],
+    "text_bytes": 273864
+   }
+  }
+ },
+ "failures": []
+}

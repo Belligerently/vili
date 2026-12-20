@@ -27,6 +27,7 @@ mod encval;
 mod frontbench;
 mod fuzz;
 mod layoutgen;
+mod m7gen;
 mod oirgen;
 mod progen;
 mod semgen;
@@ -322,7 +323,14 @@ fn corpus(env: &Env, filter: &str) -> bool {
             }
             let off_text = String::from_utf8_lossy(&off.stderr).to_string() + &String::from_utf8_lossy(&off.stdout);
             let (ol, oc, _) = first_diag(&off_text).ok_or_else(|| format!("cannot parse official diagnostic: {off_text}"))?;
-            let ours = vili(env, &["check", p.to_str().unwrap()]);
+            // M7: `// vili-mode: runtime` (in the first lines) checks the file with
+            // `base:runtime` (Vili's `--runtime`), for errors in calls to runtime procedures.
+            let runtime = text.lines().take(3).any(|l| l.trim() == "// vili-mode: runtime");
+            let mut args = vec!["check", p.to_str().unwrap()];
+            if runtime {
+                args.push("--runtime");
+            }
+            let ours = vili(env, &args);
             if ours.status.success() {
                 return Err("vili accepts the file".into());
             }
@@ -365,9 +373,22 @@ fn corpus(env: &Env, filter: &str) -> bool {
             let ref_exe = official_build(env, p, b"runtime").map_err(|e| format!("official build failed: {e}"))?;
             let expect = run_exe_full(&ref_exe, &[]);
             let mut errs = Vec::new();
+            // M7: `// vili-backends: native` (in the first lines) limits a test to the
+            // backends named; every other backend must then refuse the program with a
+            // "not supported by the ... backend" error (as Cranelift refuses `intrinsics.alloca`).
+            let text = std::fs::read_to_string(p).unwrap_or_default();
+            let only: Option<Vec<&str>> =
+                text.lines().take(3).find_map(|l| l.strip_prefix("// vili-backends: ")).map(|l| l.split(',').map(str::trim).collect());
             for backend in &env.backends {
                 let exe = env.work.join("out").join(format!("rt_{name}.{backend}"));
                 let b = vili(env, &["build", p.to_str().unwrap(), "--runtime", "-o", exe.to_str().unwrap(), "--backend", backend]);
+                if only.as_ref().is_some_and(|o| !o.contains(&backend.as_str())) {
+                    let msg = String::from_utf8_lossy(&b.stderr);
+                    if b.status.success() || !msg.contains("not supported by the") {
+                        errs.push(format!("{backend} should refuse this test (vili-backends), got: {}", msg.trim()));
+                    }
+                    continue;
+                }
                 if !b.status.success() {
                     errs.push(format!("vili build ({backend}) failed: {}", String::from_utf8_lossy(&b.stderr).trim()));
                     continue;
@@ -609,6 +630,11 @@ fn main() {
             let seed = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
             fuzz::run(&env, n, seed)
         }
+        Some("m7fuzz") => {
+            let n = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(100);
+            let seed = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
+            m7gen::run(&env, n, seed, args.iter().any(|a| a == "--invalid"))
+        }
         Some("covfuzz") => {
             let n = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(20_000);
             let seed = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
@@ -616,7 +642,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: difftest (corpus [FILTER] | gen N [SEED] | fuzz N [SEED] | covfuzz N [SEED] [--unguided] | fuzz-dump N [SEED] [DIR] | abi N [SEED] | enc N [SEED] | oir N [SEED] | unwind | bench KIND SIZE SEED BACKEND REPS [OBJ] | bench-check KIND SIZE SEED | frontend FILE [REPS])"
+                "usage: difftest (corpus [FILTER] | gen N [SEED] | fuzz N [SEED] | m7fuzz N [SEED] [--invalid] | covfuzz N [SEED] [--unguided] | fuzz-dump N [SEED] [DIR] | abi N [SEED] | enc N [SEED] | oir N [SEED] | unwind | bench KIND SIZE SEED BACKEND REPS [OBJ] | bench-check KIND SIZE SEED | frontend FILE [REPS])"
             );
             std::process::exit(2);
         }

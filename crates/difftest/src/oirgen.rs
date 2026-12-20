@@ -963,7 +963,7 @@ impl Lower<'_> {
                 }
                 types.push(0);
                 let d = DataId(self.va_types.len() as u32);
-                self.va_types.push(Data { name: format!("va_types{}", d.0), bytes: types });
+                self.va_types.push(Data { name: format!("va_types{}", d.0), bytes: types, align: 1 });
                 let p = self.b.ins(InstKind::DataAddr(d), Ty::Ptr);
                 vals.insert(1, p);
                 self.b.call_extern(X_VA, &vals, 2, None);
@@ -1072,7 +1072,7 @@ fn lower(p: &Prog) -> Module {
     let mut m = Module { name: "oirgen".into(), ..Default::default() };
     m.externs = ck_externs();
     m.globals = p.globals.iter().enumerate().map(|(i, (t, init))| Global { name: format!("g{i}"), ty: *t, init: *init }).collect();
-    let mut data: Vec<Data> = p.mem.data.iter().enumerate().map(|(i, b)| Data { name: format!("md{i}"), bytes: b.clone() }).collect();
+    let mut data: Vec<Data> = p.mem.data.iter().enumerate().map(|(i, b)| Data { name: format!("md{i}"), bytes: b.clone(), align: 1 }).collect();
     m.statics = p
         .mem
         .statics

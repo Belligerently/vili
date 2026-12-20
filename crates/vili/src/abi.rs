@@ -156,6 +156,9 @@ pub fn is_aggregate(t: TypeId) -> bool {
             | Core::Map
             | Core::Simd
             | Core::EnumArray
+            | Core::FixedDynArray
+            // M7: in memory, like a struct of its backing type's size.
+            | Core::BitField
             | Core::Complex(_)
             | Core::Quaternion(_)
     ) || t.native().int_ty().is_some_and(|i| i.is_wide())

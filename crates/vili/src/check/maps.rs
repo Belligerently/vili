@@ -6,8 +6,9 @@
 //! (`lb_map_get_proc_for_type`/`lb_map_set_proc_for_type`), which inline the same probing;
 //! the observable behaviour is the same (checked by `tests/odin/runtime`).
 //!
-//! Key types are limited to the ones Vili can compare: integers, booleans, enums, bit_sets,
-//! pointers, floats and strings. Other key types are refused as unsupported.
+//! Key types are the ones Vili can compare and hash as upstream does: integers, booleans,
+//! enums, bit_sets, pointers, floats and strings, and (M7) comparable structs, unions and
+//! fixed arrays of such types. Other key types are refused as unsupported.
 
 use super::*;
 use crate::types::TypeKind;
@@ -22,21 +23,28 @@ pub enum KeyHash {
     String,
     /// `runtime.default_hasher_f64(f64(key), seed)`.
     Float,
+    /// M7: a struct, union or fixed array that is not compared bytewise: its fields, its
+    /// held variant or its elements hashed in turn, each by its own hasher, the seed
+    /// threaded through (upstream `lb_hasher_proc_for_type`).
+    Composite,
 }
 
 impl KeyHash {
-    pub fn runtime_proc(self) -> &'static str {
+    pub fn runtime_proc(self) -> Option<&'static str> {
         match self {
-            KeyHash::Fixed => "default_hasher_fixed",
-            KeyHash::String => "default_hasher_string",
-            KeyHash::Float => "default_hasher_f64",
+            KeyHash::Fixed => Some("default_hasher_fixed"),
+            KeyHash::String => Some("default_hasher_string"),
+            KeyHash::Float => Some("default_hasher_f64"),
+            KeyHash::Composite => None,
         }
     }
 }
 
-/// How keys of type `t` are hashed, if Vili supports them.
-pub fn key_hash(t: TypeId) -> Option<KeyHash> {
+/// How keys of type `t` are hashed, if Vili supports them (a composite's parts are checked
+/// by `Checker::need_key`).
+pub fn key_hash(tt: &crate::types::TypeTable, t: TypeId) -> Option<KeyHash> {
     match t.core() {
+        Core::Struct | Core::Union | Core::Array if tt.comparable(t) => Some(if tt.simple_compare(t) { KeyHash::Fixed } else { KeyHash::Composite }),
         Core::Int(_) | Core::Bool | Core::B8 | Core::B16 | Core::B32 | Core::B64 => Some(KeyHash::Fixed),
         Core::Enum | Core::BitSet | Core::Pointer | Core::MultiPointer | Core::Rawptr => Some(KeyHash::Fixed),
         // M5 (`core:fmt` keeps a `map[typeid]User_Formatter`): upstream hashes both with
@@ -60,10 +68,28 @@ impl<'a> Checker<'a> {
     /// Keys of type `k` are hashed and compared by procedures the lowering generates; reach
     /// the runtime procedure they call.
     pub(super) fn need_key(&mut self, k: TypeId, span: Span) -> PResult<KeyHash> {
-        let Some(h) = key_hash(k) else {
+        let Some(h) = key_hash(&self.out.tt, k) else {
             return err(at(span), Category::Unsupported, format!("maps with keys of type '{}' are not supported by Vili yet", self.tname(k)));
         };
-        self.runtime_proc(h.runtime_proc(), span)?;
+        match h.runtime_proc() {
+            Some(p) => {
+                self.runtime_proc(p, span)?;
+            }
+            // Every part needs a hasher of its own (M7).
+            None => {
+                let parts: Vec<TypeId> = match self.base_kind(k) {
+                    Some(TypeKind::Struct(st)) => st.fields.iter().map(|f| f.ty).collect(),
+                    Some(TypeKind::Union(u)) => u.variants.to_vec(),
+                    Some(TypeKind::Array { elem, .. }) => vec![elem],
+                    _ => unreachable!("composite key"),
+                };
+                for p in parts {
+                    self.need_key(p, span).map_err(|_| {
+                        Diag::new(at(span), Category::Unsupported, format!("maps with keys of type '{}' are not supported by Vili yet", self.tname(k)))
+                    })?;
+                }
+            }
+        }
         Ok(h)
     }
 
@@ -100,6 +126,18 @@ impl<'a> Checker<'a> {
     /// Is `e` a map index `m[k]`?
     pub(super) fn is_map_index(&self, e: &Expr) -> bool {
         self.out.map_index.contains(&self.out.key(e.id.0))
+    }
+
+    /// Is `e` an address that can give two values: `&m[k]`, the element pointer
+    /// and whether it is not nil (M7, upstream `Addressing_OptionalOkPtr`; ols uses
+    /// `(&m[k]) or_break`)?
+    /// Also `&u.(T)` / `&u.?` (M7, upstream `lb_build_unary_and` with a tuple type): the
+    /// payload's address (nil when `u` holds another type) and whether it does.
+    pub(super) fn is_two_value_addr_of(&self, e: &Expr) -> bool {
+        matches!(e.kind, ExprKind::AddrOf(x) if {
+            let xi = strip_parens(self.file, self.ex(x));
+            self.is_map_index(xi) || matches!(xi.kind, ExprKind::TypeAssert { .. } | ExprKind::MaybeUnwrap(_))
+        })
     }
 
     /// The assignment target `m[k]` (already checked as an expression): an insertion.

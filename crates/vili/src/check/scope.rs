@@ -72,7 +72,7 @@ impl<'a> Checker<'a> {
     pub(super) fn global_enum(&mut self, name: &str, values: &[(&str, i128)], base: TypeId) -> TypeId {
         let fields: Vec<(Sym, i128)> = values.iter().map(|&(n, v)| (self.out.tt.names.intern(n), v)).collect();
         let named = self.out.tt.declare_named(name, Core::Enum, false);
-        let e = self.out.tt.intern(crate::types::TypeKind::Enum(crate::types::EnumType { base, fields: fields.into() }));
+        let e = self.out.tt.intern(crate::types::TypeKind::Enum(crate::types::EnumType { base, fields: fields.into(), declared: base }));
         self.out.tt.set_base(named, e);
         named
     }
@@ -293,6 +293,7 @@ impl<'a> Checker<'a> {
             ("size_of", Builtin::SizeOf),
             ("align_of", Builtin::AlignOf),
             ("offset_of", Builtin::OffsetOf),
+            ("offset_of_by_string", Builtin::OffsetOfByString),
             ("card", Builtin::Card),
             ("raw_data", Builtin::RawData),
             ("min", Builtin::Min),
@@ -303,9 +304,16 @@ impl<'a> Checker<'a> {
             ("typeid_of", Builtin::TypeidOf),
             ("type_info_of", Builtin::TypeInfoOf),
             ("real", Builtin::Component(0)),
+            ("complex", Builtin::Complex),
+            ("soa_zip", Builtin::SoaZip),
+            ("soa_unzip", Builtin::SoaUnzip),
+            ("quaternion", Builtin::Quaternion),
             ("imag", Builtin::Component(1)),
             ("jmag", Builtin::Component(2)),
             ("kmag", Builtin::Component(3)),
+            ("conj", Builtin::Conj),
+            ("swizzle", Builtin::Swizzle),
+            ("expand_values", Builtin::ExpandValues),
             // `unreachable :: proc() -> !` (M5): lowered as `intrinsics.trap()`, as upstream
             // (`lb_emit_unreachable`: `llvm.trap`).
             ("unreachable", Builtin::Intr(super::intrinsics::Intr::Trap)),

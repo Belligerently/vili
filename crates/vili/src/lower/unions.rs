@@ -116,9 +116,14 @@ impl<'a> Lower<'a> {
     }
 
     pub(super) fn type_switch(&mut self, label: Option<Name>, by_ref: bool, x: &'a Expr, clauses: &'a [CaseClause]) {
-        let ut = self.ty(x);
+        let deref = self.ck.switch_derefs.contains(&self.ck.key(x.id.0));
+        let ut = match (deref, self.base_kind(self.ty(x))) {
+            (true, Some(TypeKind::Pointer(inner))) => inner,
+            _ => self.ty(x),
+        };
         let xv = self.val(x);
-        let up = self.mem_of(xv, ut);
+        // Through a pointer (M7): the union it points to.
+        let up = if deref { Self::scalar(xv) } else { self.mem_of(xv, ut) };
         // `switch v in u` switches on a copy, `switch &v in u` on the union itself.
         let up = if by_ref {
             up

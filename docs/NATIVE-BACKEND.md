@@ -125,7 +125,7 @@ The encoder is original: written from the Arm Architecture Reference Manual's en
 - **Fixed stack arguments:** packed at natural size and alignment (`char` at +0, `short` at +2, `int` at +4, …). This is Apple's deviation from AAPCS64's 8-byte slots, and was verified against clang.
 - **Narrow arguments (i8/i16) with `Ext::Sext`/`Zext`:**
   - The caller extends them to 32 bits.
-  - The callee re-extends stack arguments when loading them (`ldrsb`/`ldrsh`/`ldrb`/`ldrh`).
+  - The callee loads stack arguments with zero-extending loads (`ldrb`/`ldrh`, `crates/codegen_native/src/func.rs`, `mem_of`); the upper bits of a narrow OIR value are unspecified, so every use that depends on them extends again. (Corrected in M7: this line used to say `ldrsb`/`ldrsh`.)
   - For register arguments, the callee trusts the ABI extension when the signature declares one.
 - **Variadic arguments:** always on the stack in 8-byte slots, after the fixed arguments. `int` arguments are `sxtw`'d to 64 bits, and floats are already promoted to `double` by OIR.
 
@@ -161,13 +161,14 @@ It is the correctness-first reference:
 2. **Pools:**
    - caller-saved x9–x14 and v16–v28 for values not live across a call;
    - callee-saved x19–x28 and v8–v15 for values that cross a call.
-   - When a pool is exhausted, the new value goes to a stack slot. Nothing is evicted, so there is never a reload decision to make.
+   - When a pool is exhausted, a value already in a register may be evicted to a stack slot (since M3A, `evict` in `func.rs`): the victim is never an operand of the current instruction, and it stays in its slot for the rest of its life, so there is never a reload decision to make. If no register can be evicted, the new value goes to a stack slot. The eviction store addresses the slot from the frame base (sp, or x28 in a function with `alloca`). (Corrected in M7: this line used to say nothing is evicted.)
    - Slots are reused per block.
 3. **Local homes** (the only cross-block storage):
    - Each local gets a weight: its accesses × 8^loop-depth. Loop depth comes from back edges in block order, which the frontend guarantees for loops.
    - The heaviest locals get registers:
-     - in leaf functions, caller-saved x9–x11 / v16–v24 plus the callee-saved pools;
-     - in functions with calls, callee-saved registers only.
+     - in leaf functions, caller-saved x9–x11 / v16–v24 plus the callee-saved integer pool (up to 10 registers); a leaf function gets no callee-saved float homes;
+     - in functions with calls (since M6), callee-saved registers (up to 8 integer, 6 float), plus caller-saved x9–x11 / v16–v21 for locals that are live across no call.
+     - (Corrected in M7 from the M2-era description; `func.rs`, the home-pool table.)
    - All other locals get stack slots.
    - Locals with no accesses get nothing. Only locals that may be read before being written are zero-initialized.
 4. **Copy avoidance:**

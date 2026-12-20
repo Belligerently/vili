@@ -93,7 +93,7 @@ impl<'a> Lower<'a> {
         if ty.bits() > 8 { self.b.ins(InstKind::Un { op: UnOp::Bswap, ty, a: x }, ty) } else { x }
     }
 
-    fn bin64(&mut self, op: BinOp, a: ValueId, b: ValueId) -> ValueId {
+    pub(super) fn bin64(&mut self, op: BinOp, a: ValueId, b: ValueId) -> ValueId {
         self.b.ins(InstKind::Bin { op, ty: Ty::I64, a, b }, Ty::I64)
     }
 
@@ -299,7 +299,9 @@ impl<'a> Lower<'a> {
         }
         if is_wide(from) && to.is_float() {
             let name = if from.signed() { "floattidf" } else { "floattidf_unsigned" };
-            return self.runtime_call(name, vec![v]).swap_remove(0).0;
+            let d = self.runtime_call(name, vec![v]).swap_remove(0).0;
+            // To `f32` through `f64`, rounding twice, as upstream does (M7).
+            return if to.core() == Core::F64 { d } else { V::S(self.convert(TypeId::F64, to, Self::scalar(d))) };
         }
         if is_wide(to) && (from.is_float() || from.core() == Core::F16) {
             let x = Self::scalar(v);

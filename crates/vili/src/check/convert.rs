@@ -27,6 +27,16 @@ impl<'a> Checker<'a> {
         if target.core() == Core::Any && op.ty.core() != Core::Any {
             return self.convert_to_any(e, op);
         }
+        // An untyped string constant to a `u8`, `u16` or `rune` array of as many elements
+        // (upstream `convert_to_typed`; M7, core:odin/doc-format `magic != Magic_String`).
+        if op.ty == TypeId::UNTYPED_STRING
+            && let Some(ConstVal::Str(s)) = &op.val
+            && let Some(TypeKind::Array { len, elem }) = self.base_kind(target)
+            && crate::types::string_array_elems(s, elem.core()).is_some_and(|(n, _)| n == len)
+        {
+            self.set_final(e, target, op.val.clone());
+            return Ok(());
+        }
         if let Some(elem) = self.broadcast_elem(op.ty, target) {
             // Array programming: a value of the element type fills every element (upstream
             // `check_distance_between_types` / `convert_to_typed`). The expression keeps the
@@ -34,7 +44,7 @@ impl<'a> Checker<'a> {
             return self.convert(e, op, elem, context);
         }
         if op.ty == TypeId::UNTYPED_NIL {
-            if !TypeTable::nillable(target.core()) {
+            if !self.out.tt.has_nil(target) {
                 return err(at(e.span), Category::TypeMismatch, format!("Cannot convert 'nil' to '{}'", self.tname(target)));
             }
             self.set_final(e, target, None);
@@ -180,6 +190,17 @@ impl<'a> Checker<'a> {
         if from == TypeId::INVALID || from == target || (!from.is_untyped() && self.implicitly(from, target)) {
             return None;
         }
+        // Upstream `check_is_assignable_to_with_score`: only a value assignable to the
+        // element is broadcast (M7: `x: [3]u8 = #load(..)` named the element type), or one
+        // that broadcasts into the element in turn (`[4][8]Item = Item{..}`, upstream test
+        // `const_array_broadcast`; the M7 check above first missed this nesting).
+        if !from.is_untyped()
+            && !self.implicitly(from, elem)
+            && self.broadcast_elem(from, elem).is_none()
+            && !matches!(self.base_kind(from), None | Some(TypeKind::Named { .. } | TypeKind::Predeclared))
+        {
+            return None;
+        }
         Some(elem)
     }
 
@@ -318,6 +339,26 @@ impl<'a> Checker<'a> {
         if from == TypeId::INVALID {
             return Ok(Operand::invalid());
         }
+        // An integer-backed `bit_field` casts as its backing integer (M7, upstream
+        // `core_type`): to and from any integer or float type, a constant representable.
+        let bf_int = |s: &Self, t: TypeId| match s.base_kind(t) {
+            Some(TypeKind::BitField(b)) => Some(s.out.tt.base(b.backing).unwrap_or(b.backing)).filter(|c| c.is_integer()),
+            _ => None,
+        };
+        let (fi, ti) = (bf_int(self, from), bf_int(self, to));
+        if !self.out.tt.identical(from, to) && (fi.is_some() || ti.is_some()) {
+            let (f2, t2) = (fi.unwrap_or(from), ti.unwrap_or(to));
+            let numeric = |t: TypeId| t.is_integer() || t.is_any_float() || matches!(t.core(), Core::UntypedInt | Core::UntypedFloat | Core::UntypedRune);
+            if numeric(f2) && numeric(t2) {
+                if let Some(v) = &o.val {
+                    let v = self.represent(x, v, from, t2, true)?;
+                    if from.is_untyped() {
+                        self.set_final(x, t2, Some(v));
+                    }
+                }
+                return Ok(Operand::value(to, None));
+            }
+        }
         // A basic constant cast to an array or `#simd` type of a basic element (upstream
         // `check_cast_internal`, M5: `#simd[4]u8(u8(0xff))`, `simd.u8x16(0xff)`): the value,
         // representable as the element, in every element; still a constant.
@@ -336,6 +377,32 @@ impl<'a> Checker<'a> {
             let simd = matches!(self.base_kind(to), Some(TypeKind::Simd { .. }));
             return Ok(Operand::value(to, simd.then_some(v)));
         }
+        // A non-constant scalar to an array or `#simd` type whose element it casts to, and a
+        // `#simd` vector to another of the same length, lane by lane (upstream
+        // `check_is_castable_to`; M7, core:compress/deflate `simd.u8x16(c)` and core:hash
+        // `cast(#simd[16]u32)bytes`). Plain integer, float and boolean elements only.
+        let plain = |t: TypeId| matches!(t.core(), Core::Int(i) if !i.is_wide()) || matches!(t.core(), Core::F32 | Core::F64) || t.is_boolean();
+        if o.val.is_none()
+            && let Some(TypeKind::Array { elem, .. } | TypeKind::Simd { elem, .. }) = self.base_kind(to)
+            && plain(from)
+            && plain(elem)
+            && !(from.is_boolean() && !elem.is_boolean() && !elem.is_integer())
+            && !(elem.is_boolean() && !from.is_boolean())
+        {
+            if from.is_untyped() {
+                self.retype(x, from.default_type())?;
+            }
+            return Ok(Operand::value(to, None));
+        }
+        if let (Some(TypeKind::Simd { len: a, elem: fe }), Some(TypeKind::Simd { len: b, elem: te })) = (self.base_kind(from), self.base_kind(to))
+            && a == b
+            && from != to
+            && plain(fe)
+            && plain(te)
+            && fe.is_boolean() == te.is_boolean()
+        {
+            return Ok(Operand::value(to, None));
+        }
         // An untyped constant to a union: as an assignment, to the variant it is
         // representable in (M5.5: `U(1)`; upstream `check_is_castable_to`).
         if from.is_untyped() && from != TypeId::UNTYPED_NIL && to.core() == Core::Union && self.fits_hint(x, &o, to) {
@@ -350,6 +417,21 @@ impl<'a> Checker<'a> {
         }
         let ok = match (from.core(), to.core()) {
             _ if from == to => true,
+            // A constant `cstring` has no address to cast to a pointer (M7, an accepted-invalid
+            // program: upstream checks the constant is representable as the pointer type).
+            (Core::Cstring | Core::Cstring16, Core::Pointer | Core::Rawptr | Core::MultiPointer) if matches!(o.val, Some(ConstVal::Str(_))) => false,
+            // A `bit_field` and the core type of its backing type, either way (M7, upstream
+            // `check_is_castable_to`): the same bits.
+            (Core::BitField, _) | (_, Core::BitField) => {
+                let (bf, other) = if from.core() == Core::BitField { (from, to) } else { (to, from) };
+                match self.base_kind(bf) {
+                    Some(TypeKind::BitField(b)) => {
+                        let core = self.out.tt.base(b.backing).unwrap_or(b.backing);
+                        self.out.tt.identical(core, other)
+                    }
+                    _ => false,
+                }
+            }
             (Core::UntypedString, Core::Cstring | Core::String | Core::String16 | Core::Cstring16) => true,
             // Any boolean type to any other (M5: `b8(true)`).
             _ if from.is_boolean() && to.is_boolean() => true,
@@ -360,12 +442,14 @@ impl<'a> Checker<'a> {
             // M5: `f16`, endian, complex and quaternion targets of untyped constants.
             (Core::UntypedInt | Core::UntypedFloat | Core::UntypedRune, _) if to.is_number() || to.is_complex_like() => true,
             (Core::Enum, Core::Int(_) | Core::F32 | Core::F64) | (Core::Int(_) | Core::UntypedInt | Core::UntypedRune, Core::Enum) => true,
+            // Endian-specific integers too (M7, core:image `PNG_Chunk_Type(u32be(..))`).
+            (Core::Enum, Core::EndianInt(..)) | (Core::EndianInt(..), Core::Enum) => true,
             // Upstream's `core_type` of an enum is its integer base type (M5): enums cast
             // to and from other enums, floats and booleans like integers.
             (Core::Enum, Core::Enum) | (Core::F32 | Core::F64, Core::Enum) => true,
             (Core::Enum, _) if to.is_boolean() => true,
             (_, Core::Enum) if from.is_boolean() => true,
-            (Core::UntypedNil, c) => TypeTable::nillable(c),
+            (Core::UntypedNil, _) => self.out.tt.has_nil(to),
             // `[]u8` -> `string` (upstream `check_is_castable_to`; not the reverse).
             (Core::Slice, Core::String) => matches!(self.base_kind(from), Some(crate::types::TypeKind::Slice(el)) if el.core() == Core::Int(IntTy::U8)),
             // `[]u16` -> `string16` (M5).
@@ -399,9 +483,10 @@ impl<'a> Checker<'a> {
         if o.val.is_none() && (is_wide(nf) || is_wide(nt)) {
             // M5: 128-bit integers <-> floats call the runtime's compiler-rt procedures
             // (`__floattidf`, `__fixdfti`, ...), as the official compiler's code does. A
-            // float source converts exactly to `f64` first; an `f32`/`f16` target would
-            // round twice through `f64` (the runtime has no `__floattisf`), so it is refused.
-            if is_wide(nf) && nt.core() == Core::F64 {
+            // float source converts exactly to `f64` first. M7: an `f32`/`f16` target is
+            // converted from the `f64` result, rounding twice, exactly as upstream
+            // (`lb_emit_conv`); Vili refused this before, to avoid the double rounding.
+            if is_wide(nf) && nt.is_any_float() {
                 self.runtime_proc(if nf.signed() { "floattidf" } else { "floattidf_unsigned" }, x.span)?;
             } else if is_wide(nt) && nf.is_any_float() {
                 self.runtime_proc(if nt.signed() { "fixdfti" } else { "fixunsdfti" }, x.span)?;
@@ -450,6 +535,11 @@ impl<'a> Checker<'a> {
                     | Core::Enum
                     | Core::String
                     | Core::Cstring
+                    // M7 (upstream `tests/core/strings`): `string16("abc")` is a UTF-16
+                    // constant. Without this it became a `string` value, and its UTF-8 bytes
+                    // were read as UTF-16 units.
+                    | Core::String16
+                    | Core::Cstring16
             );
         if o.val.is_some() && !const_target {
             if from.is_untyped() {
@@ -496,6 +586,12 @@ impl<'a> Checker<'a> {
             Some(crate::types::TypeKind::Union(u)) => u.variants.to_vec(),
             _ => Vec::new(),
         }
+    }
+
+    /// Whether `t` is an enum or bit_set with a big-endian base (M7): native in registers, swapped in
+    /// memory.
+    pub(super) fn swapped_in_memory(&self, t: TypeId) -> bool {
+        self.out.tt.swapped_in_memory(t)
     }
 
     pub(super) fn enum_base(&self, t: TypeId) -> TypeId {

@@ -180,6 +180,29 @@ impl<'m> Heap<'m> {
         Ok(base)
     }
 
+    /// A new stack object of `size` bytes (`alloca`), released by [`Self::truncate`].
+    fn push_object(&mut self, size: usize) -> Result<Bits, Stop> {
+        let id = self.next_id;
+        if id as u64 >= FUNC_OBJ - 1 || size > 1 << 30 {
+            return Err(Stop::Error("alloca exceeds the interpreter's limits".into()));
+        }
+        let (mut bytes, mut init) = self.spare.pop().unwrap_or_default();
+        bytes.clear();
+        bytes.resize(size, 0);
+        init.clear();
+        init.resize(size, 0);
+        self.slots.push(SlotObj { id, bytes, init });
+        self.next_id = id + 1;
+        Ok(enc(id, 0))
+    }
+
+    /// Release the stack objects above the first `n`.
+    fn truncate(&mut self, n: usize) {
+        while self.slots.len() > n {
+            self.pop_frame(1);
+        }
+    }
+
     fn pop_frame(&mut self, n: usize) {
         for _ in 0..n {
             if let Some(o) = self.slots.pop()
@@ -514,10 +537,12 @@ pub fn eval_cast(op: CastOp, from: Ty, to: Ty, a: Bits) -> Bits {
 /// its 8 MiB native stack depends on the backend's frame sizes.
 pub const MAX_DEPTH: usize = 20_000;
 /// Stack for a thread running the interpreter: each OIR call is one native `exec` frame
-/// (about 2.1 KiB unoptimized, 0.35 KiB optimized; locals and values live on the heap),
-/// so `MAX_DEPTH` needs about 43 MiB in the worst (debug) case. Checked by
+/// (locals and values live on the heap). Measured in M7, after the atomics and `alloca`
+/// were added to `exec`: `MAX_DEPTH` needs 128–136 MiB unoptimized (about 7 KiB a frame) and
+/// 12–16 MiB optimized. (M6.5 measured 2.1 and 0.35 KiB; at 128 MiB the unoptimized
+/// frontend-only build then overflowed: found by `scripts/verify.sh full`.) Checked by
 /// `deepest_recursion_fits_the_stack`; only touched pages become resident.
-pub const INTERP_STACK: usize = 128 << 20;
+pub const INTERP_STACK: usize = 256 << 20;
 
 pub struct Interpreter<'m, H: Host> {
     module: &'m Module,
@@ -576,6 +601,7 @@ impl<'m, H: Host> Interpreter<'m, H> {
             return Err(Stop::Error(format!("call depth exceeds the interpreter's limit of {MAX_DEPTH}")));
         }
         self.depth += 1;
+        let mark = self.heap.slots.len();
         let slots = &self.module.funcs[fid.index()].slots;
         let r = if slots.is_empty() {
             self.exec(fid, args, 0)
@@ -589,6 +615,8 @@ impl<'m, H: Host> Interpreter<'m, H> {
                 Err(e) => Err(e),
             }
         };
+        // `alloca` objects of this call.
+        self.heap.truncate(mark);
         self.depth -= 1;
         r
     }
@@ -703,6 +731,44 @@ impl<'m, H: Host> Interpreter<'m, H> {
                         }
                         None
                     }
+                    // M7: the interpreter runs one thread, so atomics are plain accesses.
+                    InstKind::AtomicLoad { ty, ptr, .. } => Some(self.heap.load(*ty, vals[ptr.index()])?),
+                    InstKind::AtomicStore { ty, ptr, val, .. } => {
+                        self.heap.store(*ty, vals[ptr.index()], vals[val.index()] & mask(*ty))?;
+                        None
+                    }
+                    InstKind::AtomicRmw { op, ty, ptr, val, .. } => {
+                        let p = vals[ptr.index()];
+                        let old = self.heap.load(*ty, p)?;
+                        let v = vals[val.index()];
+                        let new = match op {
+                            RmwOp::Add => old.wrapping_add(v),
+                            RmwOp::Sub => old.wrapping_sub(v),
+                            RmwOp::And => old & v,
+                            RmwOp::Nand => !(old & v),
+                            RmwOp::Or => old | v,
+                            RmwOp::Xor => old ^ v,
+                            RmwOp::Xchg => v,
+                        };
+                        self.heap.store(*ty, p, new & mask(*ty))?;
+                        Some(old)
+                    }
+                    InstKind::AtomicCas { ty, ptr, expected, new, .. } => {
+                        let p = vals[ptr.index()];
+                        let old = self.heap.load(*ty, p)?;
+                        if old & mask(*ty) == vals[expected.index()] & mask(*ty) {
+                            self.heap.store(*ty, p, vals[new.index()] & mask(*ty))?;
+                        }
+                        Some(old)
+                    }
+                    InstKind::Fence { .. } | InstKind::SpinHint => None,
+                    // The executed-instruction count (M7): it only increases, as a hardware
+                    // counter does; the interpreter has no clock. Its "frequency": the
+                    // arm64 Apple silicon counter's 24 MHz.
+                    InstKind::ReadCycleCounter { frequency: false } => Some(self.steps as Bits),
+                    InstKind::ReadCycleCounter { frequency: true } => Some(24_000_000),
+                    // A fresh stack object, released when the calling function returns.
+                    InstKind::Alloca { size, .. } => Some(self.heap.push_object(vals[size.index()] as usize)?),
                 };
                 if let (Some(dst), Some(v)) = (inst.result, r) {
                     vals[dst.index()] = v;

@@ -224,7 +224,7 @@ fn check_all_checks_unreached_library_declarations() {
     std::fs::create_dir_all(root.join("base/runtime")).unwrap();
     write(
         &root.join("core/lib/lib.odin"),
-        "package lib\n\nused :: proc() -> int { return 1 }\n\nunsupported :: proc() -> i64 { return intrinsics.read_cycle_counter() }\n\nimport \"base:intrinsics\"\n",
+        "package lib\n\nused :: proc() -> int { return 1 }\n\nunsupported :: proc() -> uintptr { return intrinsics.syscall(0) }\n\nimport \"base:intrinsics\"\n",
     );
     write(
         &d.join("app/main.odin"),
@@ -236,7 +236,7 @@ fn check_all_checks_unreached_library_declarations() {
     let o = check(&["--check-all"]);
     let err = text(&o).1;
     assert!(!o.status.success(), "unreached unsupported declaration not reported");
-    assert!(err.contains("intrinsics.read_cycle_counter is not supported") && err.contains("--check-all: 1 declaration(s)"), "{err}");
+    assert!(err.contains("intrinsics.syscall is not supported") && err.contains("--check-all: 1 declaration(s)"), "{err}");
     write(&root.join("core/lib/bad.odin"), "package lib\n\nunused :: proc() { x: string = 5 }\n");
     assert!(check(&[]).status.success(), "unreached library declarations are not checked without --check-all");
     let err = text(&check(&["--check-all"])).1;
@@ -464,4 +464,28 @@ fn no_bounds_check_disables_checks() {
     assert!(err.contains("Bounds check failed: 3 is out of range 0..<2"), "{err}");
     assert!(!o.status.success());
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// M7 audit: named `soa_zip` arguments in another order than the hint's fields must not take
+/// the hint's type (the columns would sit under the wrong fields). Official Odin's checker
+/// accepts this program and its backend then fails an assertion; Vili rejects it.
+#[test]
+fn soa_zip_hint_needs_field_order() {
+    let dir = scratch("soa_zip_order");
+    let main = dir.join("main.odin");
+    write(
+        &main,
+        "package main\nS :: struct { b: f32, a: int }\nmain :: proc() {\n\tints := []int{1, 2, 3}\n\tfls := []f32{0.5, 1.5, 2.5}\n\ts: #soa[]S = soa_zip(a = ints, b = fls)\n\t_ = s\n}\n",
+    );
+    let o = vili().args(["check", main.to_str().unwrap()]).output().unwrap();
+    let (_, err) = text(&o);
+    assert!(!o.status.success(), "accepted: {err}");
+    assert!(err.contains("main.odin(6:"), "unexpected diagnostic: {err}");
+    let ordered = dir.join("ordered.odin");
+    write(
+        &ordered,
+        "package main\nS :: struct { a: int, b: f32 }\nmain :: proc() {\n\tints := []int{1, 2, 3}\n\tfls := []f32{0.5, 1.5, 2.5}\n\ts: #soa[]S = soa_zip(a = ints, b = fls)\n\t_ = s\n}\n",
+    );
+    let o = vili().args(["check", ordered.to_str().unwrap()]).output().unwrap();
+    assert!(o.status.success(), "rejected: {}", text(&o).1);
 }

@@ -151,6 +151,27 @@ pub fn inst_str(m: &Module, f: &Func, inst: &Inst) -> String {
         InstKind::SliceCheck { lo, hi, len } => {
             let _ = write!(s, "check.slice {lo}, {hi}, {len}");
         }
+        InstKind::AtomicLoad { ty, ptr, order } => {
+            let _ = write!(s, "atomic.load.{}.{} [{ptr}]", ty.name(), order.name());
+        }
+        InstKind::AtomicStore { ty, ptr, val, order } => {
+            let _ = write!(s, "atomic.store.{}.{} [{ptr}], {val}", ty.name(), order.name());
+        }
+        InstKind::AtomicRmw { op, ty, ptr, val, order } => {
+            let _ = write!(s, "atomic.{}.{}.{} [{ptr}], {val}", op.name(), ty.name(), order.name());
+        }
+        InstKind::AtomicCas { ty, ptr, expected, new, success, failure } => {
+            let _ = write!(s, "atomic.cas.{}.{}.{} [{ptr}], {expected}, {new}", ty.name(), success.name(), failure.name());
+        }
+        InstKind::SpinHint => s.push_str("spin_hint"),
+        InstKind::ReadCycleCounter { frequency: false } => s.push_str("read_cycle_counter"),
+        InstKind::ReadCycleCounter { frequency: true } => s.push_str("read_cycle_counter_frequency"),
+        InstKind::Alloca { size, align } => {
+            let _ = write!(s, "alloca {size}, align {align}");
+        }
+        InstKind::Fence { order, thread } => {
+            let _ = write!(s, "{}.{}", if *thread { "fence" } else { "signal_fence" }, order.name());
+        }
     }
     s
 }
@@ -193,7 +214,8 @@ pub fn module_str(m: &Module) -> String {
     let mut s = String::new();
     let _ = writeln!(s, "module {}", m.name);
     for (i, d) in m.data.iter().enumerate() {
-        let _ = writeln!(s, "data d{i} @{} = {:?}", d.name, String::from_utf8_lossy(&d.bytes));
+        let al = if d.align > 1 { format!(" align {}", d.align) } else { String::new() };
+        let _ = writeln!(s, "data d{i} @{}{al} = {:?}", d.name, String::from_utf8_lossy(&d.bytes));
     }
     for (i, g) in m.globals.iter().enumerate() {
         let _ = writeln!(s, "global g{i} @{}: {} = {:#x}", g.name, g.ty.name(), g.init);

@@ -397,6 +397,10 @@ pub enum ExprKind {
         x: ExprId,
         name: Name,
     },
+    /// The implicit first argument of the selector call `x->name(..)` (M7, upstream
+    /// `check_selector_call_expr`): `x`, `x^` or `&x`, whichever the procedure's first
+    /// parameter accepts; `x` is evaluated once, for the callee.
+    ArrowArg(ExprId),
 }
 
 /// Bodies of record, enum and bit_set type literals (kept out of `ExprKind` so it stays
@@ -804,6 +808,10 @@ pub struct File {
     pub attr_lists: Vec<Attribute>,
     /// Declarations inside procedure bodies ([`StmtKind::LocalDecl`]).
     pub local_decls: Vec<Decl>,
+    // ---- M7
+    /// Compound literals written after `#partial` (`#partial [E]T{.A = x}`): enumerated
+    /// array literals may then leave cases out.
+    pub partial_lits: crate::intern::FxHashSet<ExprId>,
 }
 
 impl File {

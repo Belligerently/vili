@@ -333,6 +333,18 @@ impl BigInt {
     pub fn bits(&self) -> u64 {
         mag_bits(&self.mag)
     }
+    /// The low 128 bits in two's complement (M7): `u128` values above `i128::MAX` included;
+    /// `None` when the magnitude needs more than 128 bits.
+    pub fn to_bits128(&self) -> Option<u128> {
+        if self.bits() > 128 {
+            return None;
+        }
+        let mut m: u128 = 0;
+        for (i, w) in self.mag.iter().enumerate() {
+            m |= (*w as u128) << (32 * i);
+        }
+        Some(if self.neg { m.wrapping_neg() } else { m })
+    }
     pub fn to_i128(&self) -> Option<i128> {
         if self.bits() > 128 {
             return None;

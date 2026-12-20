@@ -1,4 +1,4 @@
-//! Name resolution, constant evaluation and type checking for the M1 subset.
+//! Name resolution, constant evaluation and type checking.
 //!
 //! Modules (M3A): `scope` (symbols, scopes, universe), `decl` (declaration collection and
 //! package-level resolution), `typeres` (type expressions), `stmt` (statements, termination),
@@ -24,7 +24,9 @@ use std::rc::Rc;
 
 mod aggr;
 mod args;
+pub mod arrayops;
 pub use args::{ArgSrc, Location};
+pub use load::{FileAccess, FileDep};
 mod attrs;
 mod builtins;
 mod call;
@@ -34,11 +36,13 @@ mod decl;
 mod directive;
 mod expr;
 pub mod intrinsics;
+pub mod load;
 pub mod maps;
 mod orexpr;
 mod poly;
 mod poly_record;
 mod scope;
+mod soa;
 mod stmt;
 pub mod typeinfo;
 mod typeres;
@@ -64,6 +68,8 @@ pub type SymId = usize;
 pub enum Storage {
     Local,
     Global(usize),
+    /// A foreign variable (M7): an index into `Checked::foreign_vars`.
+    Foreign(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -110,6 +116,15 @@ pub enum SymKind {
     RecordTemplate(usize),
     /// Resolution in progress (used to detect cycles).
     InProgress,
+    /// A block's constant, type or procedure declaration not yet checked (M7: upstream
+    /// `check_scope_decls` makes a block's constant declarations order-independent, so one
+    /// may name another declared later). `depth` is the number of scopes and `lits` the
+    /// number of deferred-literal lists in effect in that block: it is checked there.
+    LocalPending {
+        stmt: StmtId,
+        depth: u32,
+        lits: u32,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -128,6 +143,8 @@ pub enum Builtin {
     SizeOf,
     AlignOf,
     OffsetOf,
+    /// `offset_of_by_string(T, "field")` (M7).
+    OffsetOfByString,
     Card,
     /// M4.
     RawData,
@@ -141,6 +158,19 @@ pub enum Builtin {
     TypeInfoOf,
     /// `real`, `imag`, `jmag`, `kmag` (M5): component 0..4 of a complex or quaternion.
     Component(u8),
+    /// `complex(re, im)` and `quaternion(w = .., x = .., y = .., z = ..)` (M7): run-time
+    /// values (Vili has no complex or quaternion constants).
+    Complex,
+    Quaternion,
+    /// `conj(x)` of a complex or quaternion value (M7, core:math/cmplx).
+    Conj,
+    /// `swizzle(x, indices..)` of an array or `#simd` vector (M7): a value.
+    Swizzle,
+    /// `expand_values(x)` (M7): the fields or elements of `x` as several values, like `**x`.
+    ExpandValues,
+    /// `soa_zip(slices..)` / `soa_unzip(s)` (M7).
+    SoaZip,
+    SoaUnzip,
     /// A `base:intrinsics` procedure (M4).
     Intr(intrinsics::Intr),
 }
@@ -276,6 +306,13 @@ pub enum Selection {
     /// A swizzle of two to four elements of an array (`v.xy`, `c.bgr`): element `i` of the
     /// result is element `indices >> 2*i & 3` of `x` (upstream `swizzle_indices`).
     Swizzle { indices: u8, count: u8, deref: bool },
+    /// Column `index` of an `#soa` slice or dynamic array (M7): the slice of its `len`
+    /// elements.
+    SoaColumn { index: u32, deref: bool },
+    /// Field `index` of the `bit_field` of type `bt` at byte `off` of what `x` denotes (M7;
+    /// `off` is not 0 for a struct's `using` bit_field field): its bits, read and written in
+    /// place; it has no address.
+    BitField { index: u32, deref: bool, off: u32, bt: TypeId },
 }
 
 pub struct Checked {
@@ -368,6 +405,9 @@ pub struct Checked {
     /// Named structure literal elements setting a field reached through `using` fields:
     /// its byte offset and type (M5.5 hardening).
     pub promoted_elems: FxHashMap<u64, (u64, TypeId)>,
+    /// Struct literal elements naming a field of a `using` bit_field field (M7, core:rexcode
+    /// `Instruction{length = ..}`): (that field's offset, its bit_field type, field index).
+    pub promoted_bits: FxHashMap<u64, (u64, TypeId, u32)>,
     /// `B :: distinct A` with `A` a named type: B → A (M5.5 hardening: a distinct copy of a
     /// record satisfies a `$T/A` specialization).
     pub distinct_of: FxHashMap<TypeId, TypeId>,
@@ -383,11 +423,33 @@ pub struct Checked {
     /// Type assertions used in the two-value form `v, ok := u.(T)`, and map indexes in
     /// the form `v, ok := m[k]`.
     pub ok_asserts: FxHashSet<u64>,
+    /// Type switch operands that are pointers to the union or `any` switched on (M7).
+    pub switch_derefs: FxHashSet<u64>,
+    /// The link name of each foreign variable (`foreign lib { name: T }`; M7).
+    pub foreign_vars: Vec<String>,
+    /// Every compile-time file access (`#load`, `#exists`, `#load_directory`; M7), for
+    /// `-export-dependencies` and future incremental compilation.
+    pub file_deps: Vec<FileDep>,
+    /// The value of each `#location(..)` expression (M7), by expression key.
+    pub locations: FxHashMap<u64, Location>,
+    /// `#load(..) or_else y` whose file could not be read and whose `y` is a constant
+    /// compound literal (M7): the expression is `y`.
+    pub load_fallbacks: FxHashSet<u64>,
+    /// The files of each `#load_directory(..)` expression (M7): the
+    /// `runtime.Load_Directory_File` type and (name, contents) in order.
+    pub load_dirs: FxHashMap<u64, (TypeId, LoadedFiles)>,
+    /// Warnings (M7): (source offset, message), reported when the program compiles.
+    pub warnings: Vec<(u32, String)>,
+    /// The implicit first argument of each selector call `x->f(..)` (keyed by the
+    /// `ArrowArg`): 0 `x`, 1 `x^`, 2 `&x` (M7); 3 keyed by `x` itself when it is `&x`.
+    pub arrow_args: FxHashMap<u64, u8>,
     /// M5: `for a, b in f()` over a call whose last result is a boolean (the iterator
     /// form), keyed by the iterated expression.
     pub iter_calls: FxHashSet<u64>,
     /// M5: the iterated expressions of `#reverse for` loops.
     pub reverse_loops: FxHashSet<u64>,
+    /// M7: `for e, i in Enum`, over an enum type's values, keyed by the iterated expression.
+    pub enum_iters: FxHashSet<u64>,
     /// `for x in d` over a dynamic array value that is not addressable (a parameter, a call
     /// result): iterated over a copy of its header (M5.5, `core:encoding/xml`).
     pub dyn_array_values: FxHashSet<u64>,
@@ -396,7 +458,8 @@ pub struct Checked {
     pub addressable_asserts: FxHashSet<u64>,
     /// Map index expressions `m[k]` (M4).
     pub map_index: FxHashSet<u64>,
-    /// The location passed to `runtime.__dynamic_map_set` for each map insertion target.
+    /// The location passed to `runtime.__dynamic_map_set` for each map insertion target,
+    /// and to the runtime by each dynamic array or map literal (M7, keyed by the literal).
     pub map_locs: FxHashMap<u64, Rc<Location>>,
     /// Types whose run-time type information is needed (M4; `typeinfo.rs`).
     pub type_info_types: FxHashSet<TypeId>,
@@ -476,25 +539,18 @@ fn at(span: Span) -> Span {
     Span { lo: span.lo, hi: span.lo + 1 }
 }
 
-const UNSUPPORTED_BUILTINS: &[&str] = &[
-    "swizzle",
-    "complex",
-    "quaternion",
-    "conj",
-    "expand_values",
-    "soa_zip",
-    "soa_unzip",
-    "make",
-    "new",
-    "delete",
-    "free",
-    "append",
-    "copy",
-    "panic",
-    "assert",
-];
+/// The closing parenthesis of the call spanning `span`: upstream reports wrong argument counts
+/// of builtins and directives there.
+fn close_paren(span: Span) -> Span {
+    at(Span { lo: span.hi.saturating_sub(1).max(span.lo), hi: span.hi })
+}
+
+const UNSUPPORTED_BUILTINS: &[&str] = &["make", "new", "delete", "free", "append", "copy", "panic", "assert"];
 
 const NO_SYM: u32 = u32::MAX;
+
+/// The (name, contents) of the files of one `#load_directory(..)`, in order (M7).
+pub type LoadedFiles = Rc<[(Rc<str>, Rc<[u8]>)]>;
 
 impl Checked {
     /// The literal (signature and body) of procedure `pid`.
@@ -625,12 +681,16 @@ pub struct ProgramInfo {
     pub disable_assert: bool,
     /// `-no-bounds-check` (M6.5).
     pub no_bounds_check: bool,
+    /// `-dynamic-literals` (M7).
+    pub dynamic_literals: bool,
     /// File-scope `when`s whose branch is decided by a cycle search (M5.5 hardening):
     /// (declaration index, branch taken).
     pub forced_whens: Vec<(usize, bool)>,
     /// A trial of a `when` cycle's branches (its members): only the file-scope
     /// declarations are collected, then the choice is judged (`whencycle`).
     pub when_trial: Option<Vec<usize>>,
+    /// `-collection:name=path` (M7, for `#load("name:path")`): absolute directories.
+    pub collections: Vec<(String, String)>,
 }
 
 impl ProgramInfo {
@@ -667,8 +727,15 @@ impl ProgramInfo {
             no_entry_point: p.options.no_entry_point,
             disable_assert: p.options.disable_assert,
             no_bounds_check: p.options.no_bounds_check,
+            dynamic_literals: p.options.dynamic_literals,
             forced_whens: Vec::new(),
             when_trial: None,
+            collections: p
+                .options
+                .collections
+                .iter()
+                .map(|(n, d)| (n.clone(), d.canonicalize().unwrap_or_else(|_| d.clone()).to_string_lossy().into_owned()))
+                .collect(),
         }
     }
 }
@@ -689,6 +756,7 @@ fn new_checker<'a>(file: &'a File, prog: &ProgramInfo) -> Checker<'a> {
     let npkg = file.packages.len().max(1);
     Checker {
         callee_views: FxHashMap::default(),
+        load_cache: FxHashMap::default(),
         file,
         prog: prog.clone(),
         pkg_scopes: vec![Scope::default(); npkg],
@@ -702,6 +770,7 @@ fn new_checker<'a>(file: &'a File, prog: &ProgramInfo) -> Checker<'a> {
         in_progress_decls: FxHashMap::default(),
         reresolving: Vec::new(),
         intrinsic_syms: FxHashMap::default(),
+        intrinsic_enums: FxHashMap::default(),
         poly_instances: FxHashMap::default(),
         inst_depth: FxHashMap::default(),
         record_depth: 0,
@@ -715,6 +784,7 @@ fn new_checker<'a>(file: &'a File, prog: &ProgramInfo) -> Checker<'a> {
         foreign_links: FxHashMap::default(),
         next_inst: 1,
         deferred_lits: Vec::new(),
+        local_consts: FxHashMap::default(),
         poly_score: 0,
         dep_stack: Vec::new(),
         out: Checked {
@@ -758,14 +828,24 @@ fn new_checker<'a>(file: &'a File, prog: &ProgramInfo) -> Checker<'a> {
             field_elems: FxHashMap::default(),
             multi_elems: FxHashSet::default(),
             promoted_elems: FxHashMap::default(),
+            promoted_bits: FxHashMap::default(),
             distinct_of: FxHashMap::default(),
             field_ranges: FxHashMap::default(),
             addr_taken: FxHashSet::default(),
             c_vararg_elems: FxHashMap::default(),
             clause_syms: FxHashMap::default(),
             ok_asserts: FxHashSet::default(),
+            switch_derefs: FxHashSet::default(),
+            foreign_vars: Vec::new(),
+            file_deps: Vec::new(),
+            locations: FxHashMap::default(),
+            load_fallbacks: Default::default(),
+            load_dirs: FxHashMap::default(),
+            warnings: Vec::new(),
+            arrow_args: FxHashMap::default(),
             iter_calls: FxHashSet::default(),
             reverse_loops: FxHashSet::default(),
+            enum_iters: FxHashSet::default(),
             dyn_array_values: FxHashSet::default(),
             addressable_asserts: FxHashSet::default(),
             map_index: FxHashSet::default(),
@@ -797,6 +877,8 @@ struct Checker<'a> {
     /// Argument-checking views of procedures, built once per procedure (M6.5: building one
     /// per call cloned the parameter lists and names every time).
     callee_views: FxHashMap<usize, std::rc::Rc<args::CalleeView>>,
+    /// Compile-time file accesses, cached by resolved path (M7, `load`).
+    load_cache: FxHashMap<String, load::LoadEntry>,
     file: &'a File,
     prog: ProgramInfo,
     /// Package-level names of each package.
@@ -851,6 +933,9 @@ struct Checker<'a> {
     reresolving: Vec<SymId>,
     /// Symbols of the `base:intrinsics` procedures used so far (M4).
     intrinsic_syms: FxHashMap<Sym, SymId>,
+    /// The enum types `base:intrinsics` declares, by name, created on first use (M7: the
+    /// atomics name `Atomic_Memory_Order` without the program naming it).
+    intrinsic_enums: FxHashMap<&'static str, TypeId>,
     /// Instances of polymorphic procedures by (template, bindings) (M4).
     poly_instances: FxHashMap<(usize, String), usize>,
     /// Instantiation depth of each polymorphic procedure instance (M5.5, audit A-04):
@@ -875,11 +960,16 @@ struct Checker<'a> {
     nested_templates: FxHashMap<usize, NestedTemplate>,
     /// Procedure type of each foreign link name declared so far (M5: a redeclaration must
     /// have an identical type, upstream `check_foreign_procedure`).
-    foreign_links: FxHashMap<String, TypeId>,
+    /// Foreign procedures by link name: their type and `#c_vararg` element (`None` for
+    /// `..any` or none), which `ProcSig` does not record (M7).
+    foreign_links: FxHashMap<String, (TypeId, Option<TypeId>)>,
     /// The next instance context id.
     next_inst: u32,
     /// Per open block: named local procedures whose bodies are checked at its end.
     deferred_lits: Vec<Vec<(usize, &'a ProcLit)>>,
+    /// The symbols of block constants declared ahead of their statements (M7), by the
+    /// position of the declared name.
+    local_consts: FxHashMap<u32, SymId>,
     /// The fit score of the last template candidate of a procedure group (see
     /// `poly::group_fit`).
     poly_score: u32,
@@ -960,8 +1050,12 @@ pub fn expr_text(f: &File, e: &Expr) -> String {
         ExprKind::Binary { op, l, r, .. } => format!("{} {} {}", t(l), op.symbol(), t(r)),
         ExprKind::Ternary { cond, then_, else_ } => format!("{} if {} else {}", t(then_), t(cond), t(else_)),
         ExprKind::Call { callee, args } => {
-            format!("{}({})", t(callee), f.list(args).iter().map(|&a| t(a)).collect::<Vec<_>>().join(", "))
+            // A selector call's implicit first argument is not written (upstream
+            // `modified_call`).
+            let args: Vec<String> = f.list(args).iter().filter(|&&a| !matches!(f.expr(a).kind, ExprKind::ArrowArg(_))).map(|&a| t(a)).collect();
+            format!("{}({})", t(callee), args.join(", "))
         }
+        ExprKind::ArrowArg(x) => t(x),
         ExprKind::Cast { ty, x } => format!("cast({}){}", t(ty), t(x)),
         ExprKind::Transmute { ty, x } => format!("transmute({}){}", t(ty), t(x)),
         ExprKind::AddrOf(x) => format!("&{}", t(x)),
@@ -998,7 +1092,8 @@ pub fn expr_text(f: &File, e: &Expr) -> String {
         ExprKind::FixedDynArrayType { cap, elem } => format!("[dynamic; {}]{}", t(cap), t(elem)),
         ExprKind::MatrixType { rows, cols, elem } => format!("matrix[{}, {}]{}", t(rows), t(cols), t(elem)),
         ExprKind::TypeDirective { name, ty, .. } => format!("#{} {}", f.name(&name), t(ty)),
-        ExprKind::Directive { name, .. } => format!("#{}", f.name(&name)),
+        ExprKind::Directive { name, args } if f.list(args).is_empty() => format!("#{}", f.name(&name)),
+        ExprKind::Directive { name, args } => format!("#{}({})", f.name(&name), f.list(args).iter().map(|&a| t(a)).collect::<Vec<_>>().join(", ")),
         ExprKind::InlineCall { x, .. } => t(x),
         ExprKind::MustTail(x) => format!("#must_tail {}", t(x)),
         ExprKind::Asm => "asm".to_string(),

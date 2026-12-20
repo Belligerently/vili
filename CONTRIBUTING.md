@@ -69,4 +69,9 @@ bash m3/verify.sh          # the full verification suite, about 15 minutes
 
 ## AI assistance
 
-Most of Vili has been written with AI assistance (Claude, through Claude Code). Treat AI-written changes like any other: the tests, the differential checks and review decide whether they are correct.
+Most of Vili has been written with AI assistance (Claude, through Claude Code); see [README.md](README.md#development-with-ai-assistance) for who does what. The same expectations apply to every change, whether written by hand or with an AI tool, including the project's own:
+- **Understand the change.** The author can explain what it does and why it is correct.
+- **Tests.** A change comes with tests that would fail without it, and passes the differential suites.
+- **Evidence for performance claims.** A reproducible command, the raw data and the configuration (see [docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
+- **Correctness and maintainability first.** They take precedence over development speed. A feature that cannot yet be implemented correctly is refused with `[unsupported]`.
+- **Honest review claims.** An AI-assisted audit is described as such, never as an independent or human review.

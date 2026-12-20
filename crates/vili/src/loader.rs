@@ -61,6 +61,9 @@ pub struct LoadOptions {
     /// `-no-bounds-check` (M6.5): `ODIN_NO_BOUNDS_CHECK` is true and no index or slice
     /// is checked.
     pub no_bounds_check: bool,
+    /// `-dynamic-literals` (M7): literals of dynamic arrays and maps are allowed in every
+    /// file, not only those with `#+feature dynamic-literals`.
+    pub dynamic_literals: bool,
 }
 
 impl LoadOptions {
@@ -76,6 +79,7 @@ impl LoadOptions {
             no_entry_point: false,
             disable_assert: false,
             no_bounds_check: false,
+            dynamic_literals: false,
         }
     }
 }

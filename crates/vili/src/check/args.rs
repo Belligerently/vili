@@ -191,7 +191,9 @@ impl<'a> Checker<'a> {
                 if src[i].is_some() || (Some(i) == cv.variadic && !variadic_args.is_empty()) {
                     return err(at(self.ex(name).span), Category::Redeclared, format!("Duplicate parameter '{pname}' in procedure call"));
                 }
-                src[i] = Some(if Some(i) == cv.variadic { ArgSrc::Variadic(vec![ArgSrc::Expr(value)]) } else { ArgSrc::Expr(value) });
+                // A named variadic argument is the slice itself, as `..s` (M7: upstream;
+                // ols `cons(elems = {lhs, rhs})`; Vili took it as one element).
+                src[i] = Some(ArgSrc::Expr(value));
                 continue;
             }
             if named_seen {
@@ -209,10 +211,14 @@ impl<'a> Checker<'a> {
             // A call with several results passes each result as an argument (M5,
             // upstream `check_unpack_arguments`); `#optional_ok` calls pass one value.
             let inner = strip_parens(self.file, ae);
-            let items: Vec<ArgSrc> = if let ExprKind::Call { callee: c, .. } = inner.kind
-                && self.may_have_several_results(self.ex(c))
-                && self.optional_results(inner).is_none()
-            {
+            let several = match inner.kind {
+                // `f(**s)` and `f(expand_values(s))` (M7): one argument per field.
+                ExprKind::Unary { op: UnaryOp::ExpandValues, .. } => true,
+                ExprKind::Call { callee: c, .. } if self.is_expand_values(self.ex(c)) => true,
+                ExprKind::Call { callee: c, .. } => self.may_have_several_results(self.ex(c)) && self.optional_results(inner).is_none(),
+                _ => false,
+            };
+            let items: Vec<ArgSrc> = if several {
                 let o = self.expr(ae, None)?;
                 prechecked.insert(a);
                 match o.kind {
@@ -370,6 +376,12 @@ impl<'a> Checker<'a> {
 
     /// Whether a call through `callee` may have several results: not a builtin procedure
     /// (whose results Vili types from the argument's context) or an intrinsic.
+    /// Is `callee` the builtin `expand_values` (M7)?
+    pub(super) fn is_expand_values(&self, callee: &Expr) -> bool {
+        matches!(strip_parens(self.file, callee).kind, ExprKind::Ident(n)
+            if self.lookup(n).is_some_and(|id| matches!(self.out.syms[id].kind, SymKind::Builtin(Builtin::ExpandValues))))
+    }
+
     pub(super) fn may_have_several_results(&self, callee: &Expr) -> bool {
         let callee = strip_parens(self.file, callee);
         let kind_of = |s: &Self, n: Sym| s.lookup(n).map(|id| s.out.syms[id].kind.clone());

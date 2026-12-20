@@ -9,8 +9,8 @@
 //! and body are checked with the bindings in scope. Constant parameters are compile-time
 //! only: instances do not take them at run time.
 //!
-//! Not supported yet: polymorphic record types (`struct($T)`), `where` clauses, and
-//! polymorphic names that only a default value or result could bind.
+//! Polymorphic record types (`struct($T)`) are in `poly_record.rs`; `where` clauses are
+//! checked per instance (M5).
 
 use super::*;
 use crate::types::TypeKind;
@@ -232,6 +232,11 @@ impl<'a> Checker<'a> {
                 };
             }
             let span = self.ex(a).span;
+            // A group member whose parameters beyond the results have no default does not
+            // fit (M7: cbor `err_conv(..)` with 2- and 3-value members).
+            if group && lit.params[ts.len()..].iter().any(|p| p.default.is_none() && !p.has(pflag::VARIADIC)) {
+                return Ok(None);
+            }
             infos = (0..by_param.len()).map(|i| ts.get(i).map(|&ty| ArgInfo { ty, val: None, is_type: false, span, expr: a })).collect();
         } else {
             for (i, a) in by_param.iter().enumerate() {
@@ -403,6 +408,23 @@ impl<'a> Checker<'a> {
     pub(super) fn scaled_score(&self, a: &ArgInfo, pt: TypeId, variadic: bool) -> Option<u32> {
         // An implicit selector in a group call (M5.5): it fits an enum with that member.
         if a.ty == TypeId::INVALID {
+            // An untyped compound literal (M7): it fits a type a compound literal can have.
+            if let ExprKind::Compound { ty: None, .. } = strip_parens(self.file, self.ex(a.expr)).kind {
+                let ok = matches!(
+                    pt.core(),
+                    Core::Struct
+                        | Core::Array
+                        | Core::Slice
+                        | Core::DynArray
+                        | Core::Map
+                        | Core::BitSet
+                        | Core::EnumArray
+                        | Core::BitField
+                        | Core::Simd
+                        | Core::FixedDynArray
+                );
+                return ok.then_some(if variadic { 11 } else { 12 });
+            }
             let ExprKind::ImplicitSel(name) = strip_parens(self.file, self.ex(a.expr)).kind else { return None };
             let Some(TypeKind::Enum(en)) = self.base_kind(pt) else { return None };
             let member = self.out.tt.names.lookup(self.nm(&name)).is_some_and(|s| en.fields.iter().any(|f| f.0 == s));
@@ -435,7 +457,7 @@ impl<'a> Checker<'a> {
                 _ => false,
             };
             fits.then_some(if a.ty.default_type() == pt { 2 } else { 1 })
-        } else if (a.ty == TypeId::UNTYPED_NIL && TypeTable::nillable(pt.core())) || (!a.ty.is_untyped() && self.implicitly(a.ty, pt)) {
+        } else if (a.ty == TypeId::UNTYPED_NIL && self.out.tt.has_nil(pt)) || (!a.ty.is_untyped() && self.implicitly(a.ty, pt)) {
             Some(1)
         } else {
             None
@@ -581,6 +603,25 @@ impl<'a> Checker<'a> {
         r
     }
 
+    /// An array length (or `#simd` lane count, `[dynamic; N]` capacity) pattern against
+    /// the count `n`: `$N` binds it (or must equal its binding), a constant must equal it.
+    fn poly_count(&mut self, le: &'a Expr, n: u64, b: &mut Bindings) -> PResult<bool> {
+        match le.kind {
+            ExprKind::PolyType { name, .. } => {
+                let v = ConstVal::Int(BigInt::from_i128(n as i128));
+                Ok(match b.iter().find(|(x, _)| *x == name.sym) {
+                    Some((_, Binding::Const(_, pv))) => *pv == v,
+                    Some(_) => false,
+                    None => {
+                        self.bind(b, name.sym, Binding::Const(TypeId::int(IntTy::Int), v));
+                        true
+                    }
+                })
+            }
+            _ => Ok(self.const_count(le, "array length")? == n),
+        }
+    }
+
     /// Match type pattern `pat` against type `t`, binding polymorphic names.
     pub(super) fn poly_match(&mut self, pat: &'a Expr, t: TypeId, b: &mut Bindings) -> PResult<bool> {
         let base = self.out.tt.base(t).unwrap_or(t);
@@ -617,23 +658,20 @@ impl<'a> Checker<'a> {
                 TypeKind::Map { key: k, value: v } => Ok(self.poly_match(self.ex(key), k, b)? && self.poly_match(self.ex(value), v, b)?),
                 _ => Ok(false),
             },
+            // `[dynamic; $N]$E` (M7): the capacity binds or matches like an array count
+            // (upstream `subst_unify`).
+            ExprKind::FixedDynArrayType { cap, elem } => match kind {
+                TypeKind::FixedDynArray { cap: n, elem: e } => {
+                    let ce = self.ex(cap);
+                    let cap_ok = self.poly_count(ce, n, b)?;
+                    Ok(cap_ok && self.poly_match(self.ex(elem), e, b)?)
+                }
+                _ => Ok(false),
+            },
             ExprKind::ArrayType { len: Some(len), elem } => match kind {
                 TypeKind::Array { len: n, elem: e } => {
                     let le = self.ex(len);
-                    let len_ok = match le.kind {
-                        ExprKind::PolyType { name, .. } => {
-                            let v = ConstVal::Int(BigInt::from_i128(n as i128));
-                            match b.iter().find(|(x, _)| *x == name.sym) {
-                                Some((_, Binding::Const(_, pv))) => *pv == v,
-                                Some(_) => false,
-                                None => {
-                                    self.bind(b, name.sym, Binding::Const(TypeId::int(IntTy::Int), v));
-                                    true
-                                }
-                            }
-                        }
-                        _ => self.const_count(le, "array length")? == n,
-                    };
+                    let len_ok = self.poly_count(le, n, b)?;
                     Ok(len_ok && self.poly_match(self.ex(elem), e, b)?)
                 }
                 _ => Ok(false),
@@ -653,7 +691,18 @@ impl<'a> Checker<'a> {
                 let Some(ti) = self.record_template_of(self.ex(callee))? else {
                     return err(at(pat.span), Category::Unsupported, format!("the polymorphic pattern '{}' is not supported by Vili yet", self.text(pat)));
                 };
-                let Some((it, ib)) = self.record_instance_info(t).cloned() else { return Ok(false) };
+                // A distinct type of an instance matches as the instance (M7, core:odin/doc-format
+                // `String :: distinct Array(byte)`; upstream `base_type`).
+                let mut inst = t;
+                let mut steps = 0;
+                while self.record_instance_info(inst).is_none()
+                    && steps < 16
+                    && let Some(&d) = self.out.distinct_of.get(&inst)
+                {
+                    inst = d;
+                    steps += 1;
+                }
+                let Some((it, ib)) = self.record_instance_info(inst).cloned() else { return Ok(false) };
                 if it != ti {
                     return Ok(false);
                 }
@@ -723,10 +772,31 @@ impl<'a> Checker<'a> {
                 }
                 Ok(true)
             }
-            // `#soa`/`#sparse`/... types are not supported, so no argument has one.
+            // `#soa[]$E`, `#soa[dynamic]$E`, `#soa[$N]$E` (M7, upstream `subst_unify` on
+            // `soa_elem`): the kind must agree, the element (and the length) bind.
+            ExprKind::TypeDirective { name, arg: None, ty } if self.nm(&name) == "soa" => {
+                let TypeKind::Struct(crate::types::StructType { soa: Some(s), .. }) = kind else { return Ok(false) };
+                use crate::types::SoaKind;
+                match (self.ex(ty).kind, s.kind) {
+                    (ExprKind::SliceType(x), SoaKind::Slice) | (ExprKind::DynArrayType(x), SoaKind::Dynamic) => self.poly_match(self.ex(x), s.elem, b),
+                    (ExprKind::ArrayType { len: Some(len), elem }, SoaKind::Fixed) => {
+                        let le = self.ex(len);
+                        let n = s.count;
+                        let len_ok = self.poly_count(le, n, b)?;
+                        Ok(len_ok && self.poly_match(self.ex(elem), s.elem, b)?)
+                    }
+                    _ => Ok(false),
+                }
+            }
+            // `#simd[$N]$E` (M7, core:simd `to_array`): like an array pattern.
+            ExprKind::TypeDirective { name, arg: None, ty } if self.nm(&name) == "simd" => match (self.ex(ty).kind, kind) {
+                (ExprKind::ArrayType { len: Some(len), elem }, TypeKind::Simd { len: n, elem: e }) => {
+                    Ok(self.poly_count(self.ex(len), n, b)? && self.poly_match(self.ex(elem), e, b)?)
+                }
+                _ => Ok(false),
+            },
+            // `#sparse`/... types are not supported, so no argument has one.
             ExprKind::TypeDirective { name, .. } if self.nm(&name) != "simd" => Ok(false),
-            // Fixed-capacity dynamic arrays are not supported, so no value has such a type.
-            ExprKind::FixedDynArrayType { .. } => Ok(false),
             _ if self.has_poly(pat) => {
                 err(at(pat.span), Category::Unsupported, format!("the polymorphic pattern '{}' is not supported by Vili yet", self.text(pat)))
             }
@@ -759,7 +829,10 @@ impl<'a> Checker<'a> {
                     }
                     return Ok(false);
                 }
-                Ok(p == t || pb == base)
+                // M7 (odin-http `cb: $C/proc(op: ^Operation, p: T)`): procedure types are
+                // identical whatever their parameter names (upstream `are_types_identical`),
+                // though the names are part of the interned type.
+                Ok(p == t || pb == base || (pb.core() == Core::Proc && self.out.tt.identical(pb, base)))
             }
         }
     }

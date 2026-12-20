@@ -27,10 +27,12 @@ use crate::intern::FxHashMap;
 use crate::intern::Sym;
 use crate::types::{ConstVal, Core, IntTy, TypeId, TypeKind, TypeTable};
 use oir::{
-    AbiParam, AddrOf, BinOp, BlockId, CallConv, CastOp, DataId, ExternId, FloatCC, FuncBuilder, FuncId, GlobalId, InstKind, IntCC, Linkage, LocalId, Sig,
-    SlotId, StaticId, Term, Ty, UnOp, ValueId,
+    AbiParam, AddrOf, AtomicOrder, BinOp, BlockId, CallConv, CastOp, DataId, ExternId, FloatCC, FuncBuilder, FuncId, GlobalId, InstKind, IntCC, Linkage,
+    LocalId, Sig, SlotId, StaticId, Term, Ty, UnOp, ValueId,
 };
 
+mod arrayops;
+mod bitfield;
 mod call;
 mod equal;
 mod guard;
@@ -45,6 +47,7 @@ mod wide;
 use wide::is_wide;
 mod orexpr;
 mod simd;
+mod soa;
 mod statics;
 
 /// Name of the C entry point emitted in subset mode.
@@ -69,6 +72,8 @@ enum Var {
     Global(GlobalId),
     /// A global in a static.
     Static(StaticId),
+    /// A foreign variable: the external symbol's memory (M7).
+    Extern(ExternId),
 }
 
 /// A value: a scalar, or the address of an aggregate.
@@ -99,6 +104,19 @@ enum Place {
         elem: TypeId,
         indices: u8,
         count: u8,
+    },
+    /// Field `index` of the `bit_field` of type `bt` at `base` (M7, `lower/bitfield.rs`).
+    BitField {
+        base: ValueId,
+        bt: TypeId,
+        index: u32,
+    },
+    /// Element `idx` of the `#soa` array of type `st` at `base` (M7): gathered from its
+    /// columns when read, scattered to them when written.
+    Soa {
+        base: LocalId,
+        idx: LocalId,
+        st: TypeId,
     },
 }
 
@@ -131,6 +149,10 @@ struct Helpers {
     sigs: FxHashMap<TypeId, (oir::SigId, abi::Lowered)>,
     /// C library functions the lowering calls (M4).
     externs: FxHashMap<&'static str, ExternId>,
+    /// The external symbol of each foreign variable used (M7).
+    foreign_vars: FxHashMap<usize, ExternId>,
+    /// The backing array of each `#load_directory(..)` expression (M7), by checker key.
+    load_dirs: FxHashMap<u64, (StaticId, u64)>,
     /// The `runtime.Type_Info` record of each type information entry, and the invalid
     /// type's (M4).
     ti_records: FxHashMap<crate::check::typeinfo::TiEntry, StaticId>,
@@ -204,10 +226,14 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
             let sig = p.abi.as_ref().expect("lowered signature").sig.clone();
             match m.externs.iter().position(|e| e.name == p.link_name) {
                 Some(i) if m.externs[i].sig == sig && m.externs[i].variadic == p.c_vararg => callees.push(Callee::Extern(ExternId(i as u32))),
-                Some(_) => guard::fail(
-                    p.span.lo,
-                    format!("foreign procedure '{}' is declared with different machine signatures; Vili does not support this yet", p.link_name),
-                ),
+                Some(_) => {
+                    guard::fail(
+                        p.span.lo,
+                        format!("foreign procedure '{}' is declared with different machine signatures; Vili does not support this yet", p.link_name),
+                    );
+                    // Keeps `callees` indexed by procedure (M7: an index panic followed).
+                    callees.push(Callee::Extern(ExternId(u32::MAX)));
+                }
                 None => {
                     m.externs.push(oir::Extern { name: p.link_name.clone(), sig, variadic: p.c_vararg });
                     callees.push(Callee::Extern(ExternId(m.externs.len() as u32 - 1)));
@@ -253,11 +279,22 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
                 thread_local: g.thread_local,
             };
             match &g.init {
+                // A string constant of a `u8`, `u16` or `rune` array type (M7): its elements.
+                Some(ConstVal::Str(s))
+                    if let Some(TypeKind::Array { elem, .. }) = tt.base(g.ty).map(|b| tt.kind(b).clone())
+                        && let Some((_, bytes)) = string_array_elems(s, elem.core()) =>
+                {
+                    st.init = vec![0; st.size as usize];
+                    st.init[..bytes.len()].copy_from_slice(&bytes);
+                }
+                // An empty `string` has a null data pointer (upstream).
                 Some(ConstVal::Str(s)) if g.ty.core() == Core::String => {
-                    let id = intern_str(&mut m, &mut strings, s);
                     st.init = vec![0; 16];
                     st.init[8..16].copy_from_slice(&(s.len() as u64).to_le_bytes());
-                    st.relocs.push((0, AddrOf::Data(id, 0)));
+                    if !s.is_empty() {
+                        let id = intern_str(&mut m, &mut strings, s);
+                        st.relocs.push((0, AddrOf::Data(id, 0)));
+                    }
                 }
                 // `string16`/`cstring16` (M5): UTF-16 data.
                 Some(ConstVal::Str(s)) if matches!(g.ty.core(), Core::String16 | Core::Cstring16) => {
@@ -266,7 +303,18 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
                     if g.ty.core() == Core::String16 {
                         st.init[8..16].copy_from_slice(&(utf16_units(s).len() as u64).to_le_bytes());
                     }
-                    st.relocs.push((0, AddrOf::Data(id, 0)));
+                    if !(s.is_empty() && g.ty.core() == Core::String16) {
+                        st.relocs.push((0, AddrOf::Data(id, 0)));
+                    }
+                }
+                // A slice from `#load` (M7): {data, count}, null data when empty.
+                Some(ConstVal::Str(s)) if let Some((align, es)) = byte_slice_layout(&mut *tt, g.ty) => {
+                    st.init = vec![0; 16];
+                    st.init[8..16].copy_from_slice(&(s.len() as u64 / es).to_le_bytes());
+                    if !s.is_empty() {
+                        let id = intern_blob(&mut m, &mut strings, s, align);
+                        st.relocs.push((0, AddrOf::Data(id, 0)));
+                    }
                 }
                 Some(ConstVal::Str(s)) => {
                     let id = intern_str(&mut m, &mut strings, s);
@@ -276,6 +324,10 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
                 Some(v) => {
                     let ty = abi::scalar_ty(tt, g.ty);
                     st.init = const_bits_of(g.ty, ty, v).to_le_bytes()[..ty.bytes() as usize].to_vec();
+                    // An enum or bit_set of a big-endian type is swapped in memory (M7).
+                    if tt.swapped_in_memory(g.ty) {
+                        st.init.reverse();
+                    }
                 }
                 None => {}
             }
@@ -315,8 +367,10 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
                 nfuncs,
                 b,
                 vars: FxHashMap::default(),
+                over_aligned: FxHashMap::default(),
                 targets: Vec::new(),
                 defers: Vec::new(),
+                arrow_cache: FxHashMap::default(),
                 ctx: None,
                 ctx_stack: Vec::new(),
                 ctx_owned: None,
@@ -356,8 +410,10 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
             nfuncs,
             b,
             vars: FxHashMap::default(),
+            over_aligned: FxHashMap::default(),
             targets: Vec::new(),
             defers: Vec::new(),
+            arrow_cache: FxHashMap::default(),
             ctx: None,
             ctx_stack: Vec::new(),
             ctx_owned: None,
@@ -405,8 +461,10 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
             nfuncs,
             b,
             vars: FxHashMap::default(),
+            over_aligned: FxHashMap::default(),
             targets: Vec::new(),
             defers: Vec::new(),
+            arrow_cache: FxHashMap::default(),
             ctx: None,
             ctx_stack: Vec::new(),
             ctx_owned: None,
@@ -442,8 +500,10 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
             nfuncs,
             b,
             vars: FxHashMap::default(),
+            over_aligned: FxHashMap::default(),
             targets: Vec::new(),
             defers: Vec::new(),
+            arrow_cache: FxHashMap::default(),
             ctx: None,
             ctx_stack: Vec::new(),
             ctx_owned: None,
@@ -487,8 +547,10 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
                     nfuncs,
                     b,
                     vars: FxHashMap::default(),
+                    over_aligned: FxHashMap::default(),
                     targets: Vec::new(),
                     defers: Vec::new(),
+                    arrow_cache: FxHashMap::default(),
                     ctx: None,
                     ctx_stack: Vec::new(),
                     ctx_owned: None,
@@ -506,14 +568,11 @@ fn lower_with(file: &File, ck: &Checked, tt: &mut TypeTable) -> oir::Module {
     m
 }
 
+pub(crate) use crate::types::{string_array_elems, utf16_units};
+
 /// Runtime procedures the compiler defines (declared `foreign` by `base:runtime`).
 fn is_runtime_synth(link_name: &str) -> bool {
     matches!(link_name, "__$startup_runtime" | "__$cleanup_runtime")
-}
-
-/// The UTF-16 code units of a constant's (UTF-8) text, as upstream's `string_to_string16`.
-pub(crate) fn utf16_units(s: &[u8]) -> Vec<u16> {
-    String::from_utf8_lossy(s).encode_utf16().collect()
 }
 
 /// A `string16`/`cstring16` constant's data: its UTF-16 code units, little-endian, with a
@@ -524,13 +583,44 @@ fn intern_str16(m: &mut oir::Module, strings: &mut FxHashMap<Vec<u8>, DataId>, s
     intern_str(m, strings, &bytes)
 }
 
+/// For a slice type `t`, the data alignment and element size of a constant of it made from
+/// bytes (`#load(path, []T)`; upstream `lb_find_or_add_entity_string_byte_slice_with_type`):
+/// `[]u8` data is byte-aligned, other data is aligned to `max(align_of(T), 16)`.
+fn byte_slice_layout(tt: &mut TypeTable, t: TypeId) -> Option<(u32, u64)> {
+    let Some(TypeKind::Slice(elem)) = tt.base(t).map(|b| tt.kind(b).clone()) else { return None };
+    if elem == TypeId::int(IntTy::U8) {
+        return Some((1, 1));
+    }
+    let l = tt.layout(elem).expect("checked layout");
+    Some((l.align.max(16) as u32, l.size.max(1)))
+}
+
+/// Interned constant data `s` aligned to `align` (M7, `#load` slices; a NUL byte follows).
+fn intern_blob(m: &mut oir::Module, strings: &mut FxHashMap<Vec<u8>, DataId>, s: &[u8], align: u32) -> DataId {
+    if align <= 1 {
+        return intern_str(m, strings, s);
+    }
+    // The key ends in a non-zero byte, so it never equals a string's key (which ends in 0).
+    let mut key = s.to_vec();
+    key.push(0);
+    key.push(align.trailing_zeros() as u8 + 1);
+    let next = strings.len();
+    let id = *strings.entry(key).or_insert_with(|| DataId(next as u32));
+    if id.index() == m.data.len() {
+        let mut bytes = s.to_vec();
+        bytes.push(0);
+        m.data.push(oir::Data { name: format!("main.$str{}", id.0), bytes, align });
+    }
+    id
+}
+
 fn intern_str(m: &mut oir::Module, strings: &mut FxHashMap<Vec<u8>, DataId>, s: &[u8]) -> DataId {
     let mut bytes = s.to_vec();
     bytes.push(0);
     let next = strings.len();
     let id = *strings.entry(bytes.clone()).or_insert_with(|| DataId(next as u32));
     if id.index() == m.data.len() {
-        m.data.push(oir::Data { name: format!("main.$str{}", id.0), bytes });
+        m.data.push(oir::Data { name: format!("main.$str{}", id.0), bytes, align: 1 });
     }
     id
 }
@@ -641,13 +731,15 @@ fn const_bits(ty: Ty, v: &ConstVal) -> u64 {
     }
 }
 
-/// What runs when a scope closes.
+/// What runs when a scope closes, with the context current where it was registered: a
+/// deferred statement sees that context, not the one current at the exit (M7, upstream
+/// `lb_build_defer_stmt` restores `context_stack.count` to the defer's).
 #[derive(Clone, Debug)]
 enum Deferred {
     /// A `defer` statement.
-    Stmt(StmtId),
+    Stmt(StmtId, Option<LocalId>),
     /// A `deferred_*` procedure (M5) with the values it receives, kept in temporaries.
-    Call(usize, Vec<(SlotId, TypeId)>),
+    Call(usize, Vec<(SlotId, TypeId)>, Option<LocalId>),
 }
 
 struct Target {
@@ -661,6 +753,10 @@ struct Target {
 }
 
 struct Lower<'a> {
+    /// The address of `x` of a selector call `x->f(..)` being lowered (keyed by `x`'s
+    /// expression): `x` is evaluated once, for the callee, and read again for the implicit
+    /// first argument (M7, upstream `selector_values`).
+    arrow_cache: FxHashMap<u32, LocalId>,
     f: &'a File,
     ck: &'a Checked,
     tt: &'a mut TypeTable,
@@ -671,6 +767,9 @@ struct Lower<'a> {
     globals: &'a [Var],
     nfuncs: u32,
     b: FuncBuilder,
+    /// Stack slots of types aligned above 16 (M7, `#align(64)`): over-allocated at 16 and
+    /// addressed rounded up to their alignment (OIR slots are aligned to at most 16).
+    over_aligned: FxHashMap<SlotId, u32>,
     vars: FxHashMap<usize, Var>,
     targets: Vec<Target>,
     /// Deferred statements of each open scope (innermost last).
@@ -739,6 +838,10 @@ impl<'a> Lower<'a> {
     fn size(&mut self, t: TypeId) -> u32 {
         self.tt.size_of(t).expect("checked layout") as u32
     }
+    /// The offset of `len` in `[dynamic; cap]elem` (M7).
+    fn fixed_len_at(&mut self, cap: u64, elem: TypeId) -> u64 {
+        self.tt.fixed_dyn_len_offset(cap, elem).expect("checked layout")
+    }
     fn align(&mut self, t: TypeId) -> u32 {
         self.tt.align_of(t).expect("checked layout").max(1) as u32
     }
@@ -800,14 +903,27 @@ impl<'a> Lower<'a> {
     /// A fresh stack slot of `size` bytes, padded to a multiple of 8 so the ABI's
     /// register-sized parts can be read and written whole.
     fn raw_temp(&mut self, size: u32, align: u32) -> SlotId {
-        self.b.new_slot(size.max(1).next_multiple_of(8), align.clamp(1, 16))
+        if align > 16 {
+            let s = self.b.new_slot((size.max(1) + align - 16).next_multiple_of(8), 16);
+            self.over_aligned.insert(s, align);
+            return s;
+        }
+        self.b.new_slot(size.max(1).next_multiple_of(8), align.max(1))
     }
     fn temp(&mut self, t: TypeId) -> SlotId {
         let (size, align) = (self.size(t), self.align(t));
         self.raw_temp(size, align)
     }
     fn slot_addr(&mut self, s: SlotId) -> ValueId {
-        self.b.ins(InstKind::SlotAddr(s), Ty::Ptr)
+        let p = self.b.ins(InstKind::SlotAddr(s), Ty::Ptr);
+        let Some(&align) = self.over_aligned.get(&s) else { return p };
+        // `(p + align - 1) & -align`.
+        let i = self.b.ins(InstKind::Cast { op: CastOp::PtrToInt, from: Ty::Ptr, to: Ty::I64, a: p }, Ty::I64);
+        let k = self.iconst(Ty::I64, u64::from(align - 1));
+        let i = self.b.ins(InstKind::Bin { op: BinOp::Add, ty: Ty::I64, a: i, b: k }, Ty::I64);
+        let m = self.iconst(Ty::I64, !u64::from(align - 1));
+        let i = self.b.ins(InstKind::Bin { op: BinOp::And, ty: Ty::I64, a: i, b: m }, Ty::I64);
+        self.b.ins(InstKind::Cast { op: CastOp::IntToPtr, from: Ty::I64, to: Ty::Ptr, a: i }, Ty::Ptr)
     }
     fn ptr_add(&mut self, p: ValueId, off: u32) -> ValueId {
         if off == 0 {
@@ -887,6 +1003,7 @@ impl<'a> Lower<'a> {
                 let s = self.temp(t);
                 let p = self.slot_addr(s);
                 let ty = self.sty(t);
+                let x = self.swap_memory_order(t, ty, x);
                 self.store_at(ty, p, 0, x);
                 p
             }
@@ -928,9 +1045,84 @@ impl<'a> Lower<'a> {
 
     // ------------------------------------------------------------- constants
 
+    /// The data pointer of a `string` constant: null when empty, as upstream emits
+    /// (`lb_const_value`; M7: ols `delete`s such strings, which frees a null pointer).
     fn str_data(&mut self, s: &[u8]) -> ValueId {
+        if s.is_empty() {
+            return self.iconst(Ty::Ptr, 0);
+        }
+        self.cstr_data(s)
+    }
+
+    /// The data pointer of a `cstring` constant (never null).
+    fn cstr_data(&mut self, s: &[u8]) -> ValueId {
         let id = intern_str(self.m, self.strings, s);
         self.b.ins(InstKind::DataAddr(id), Ty::Ptr)
+    }
+
+    /// The static `[N]runtime.Load_Directory_File` of a `#load_directory` (one per
+    /// expression): each `{name: string, data: []u8}`, empty data with a null pointer.
+    fn load_dir_static(&mut self, key: u64) -> (StaticId, u64) {
+        if let Some(&r) = self.helpers.load_dirs.get(&key) {
+            return r;
+        }
+        let (fty, files) = self.ck.load_dirs[&key].clone();
+        let offs = self.tt.field_offsets(fty).expect("checked layout");
+        let esize = self.tt.layout(fty).expect("checked layout").size;
+        let mut init = vec![0u8; (esize * files.len() as u64).max(1) as usize];
+        let mut relocs = Vec::new();
+        for (i, (name, data)) in files.iter().enumerate() {
+            let base = i as u64 * esize;
+            for (fi, bytes) in [(0usize, name.as_bytes()), (1, &data[..])] {
+                let at = (base + offs[fi]) as usize;
+                if !bytes.is_empty() {
+                    let id = intern_str(self.m, self.strings, bytes);
+                    relocs.push((at as u32, AddrOf::Data(id, 0)));
+                }
+                init[at + 8..at + 16].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+            }
+        }
+        let align = self.tt.layout(fty).expect("checked layout").align.max(1) as u32;
+        let id = StaticId(self.m.statics.len() as u32);
+        let name = format!("vili.load_directory.{}", self.m.statics.len());
+        self.m.statics.push(oir::Static { name, size: init.len() as u32, align, init, relocs, thread_local: false });
+        let r = (id, files.len() as u64);
+        self.helpers.load_dirs.insert(key, r);
+        r
+    }
+
+    /// A unary operator on a scalar value `v` of type `t` (not 128-bit, complex or `f16`).
+    pub(super) fn unary_scalar(&mut self, op: UnaryOp, t: TypeId, v: ValueId) -> ValueId {
+        let mt = self.mt(t);
+        let ty = self.sty(t);
+        match op {
+            UnaryOp::Pos => v,
+            UnaryOp::Neg if mt.is_float() => self.b.ins(InstKind::Un { op: UnOp::FNeg, ty, a: v }, ty),
+            UnaryOp::ExpandValues => unreachable!("lowered above"),
+            UnaryOp::CDeref => unreachable!("rejected by the checker"),
+            UnaryOp::Neg => self.b.ins(InstKind::Un { op: UnOp::Neg, ty, a: v }, ty),
+            // `b8`..`b64` too (M5.5): compared in 8 bits, then given the type's width.
+            // By truthiness: a payload other than 0 or 1 (a transmute) is true, so its
+            // negation is `false` (M5.5: tests/issues/test_issue_bool_comparison_truthiness).
+            // `~b` on a boolean is a bitwise not of its whole width (M7: upstream
+            // `LLVMBuildNot` on the `i8`/`iN` value, so `~true` is 254, still true).
+            UnaryOp::BitNot if mt.is_boolean() => self.b.ins(InstKind::Un { op: UnOp::Not, ty, a: v }, ty),
+            UnaryOp::Not if mt.is_boolean() => {
+                let z = self.iconst(ty, 0);
+                let n = self.b.ins(InstKind::Icmp { cc: IntCC::Eq, ty, a: v, b: z }, Ty::I8);
+                self.bool_width(n, Ty::I8, ty)
+            }
+            UnaryOp::BitNot if t.core() == Core::BitSet => {
+                // The complement within the set's range.
+                let Some(TypeKind::BitSet { lo, hi, .. }) = self.base_kind(t) else { unreachable!() };
+                let bits = (hi - lo + 1) as u32;
+                let full = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+                let m = self.iconst(ty, full);
+                self.b.ins(InstKind::Bin { op: BinOp::Xor, ty, a: v, b: m }, ty)
+            }
+            UnaryOp::BitNot => self.b.ins(InstKind::Un { op: UnOp::Not, ty, a: v }, ty),
+            UnaryOp::Not => unreachable!("checked"),
+        }
     }
 
     /// A `string` value {data, len} in a fresh temporary.
@@ -944,6 +1136,21 @@ impl<'a> Lower<'a> {
 
     fn constant(&mut self, t: TypeId, v: &ConstVal) -> V {
         let t = if t.is_untyped() && t != TypeId::UNTYPED_STRING { t.default_type() } else { t };
+        // A string constant of a `u8`, `u16` or `rune` array type (M7): its elements.
+        if let ConstVal::Str(s) = v
+            && let Some(TypeKind::Array { elem, .. }) = self.base_kind(t)
+            && let Some((_, bytes)) = string_array_elems(s, elem.core())
+        {
+            let r = self.temp(t);
+            let p = self.slot_addr(r);
+            if !bytes.is_empty() {
+                let al = self.align(elem);
+                let id = intern_blob(self.m, self.strings, &bytes, al);
+                let src = self.b.ins(InstKind::DataAddr(id), Ty::Ptr);
+                self.copy(p, src, bytes.len() as u32);
+            }
+            return V::M(p);
+        }
         // A scalar constant of an array or `#simd` type (M5, `x: simd.u8x16 : u8(0xff)`):
         // the element value in every element.
         if let Some(TypeKind::Array { len, elem } | TypeKind::Simd { len, elem }) = self.base_kind(t)
@@ -965,8 +1172,12 @@ impl<'a> Lower<'a> {
             }
             ConstVal::Float(f) if is_wide(t) => self.wide_const(&f.as_integer().expect("integral constant")),
             ConstVal::Str(s) if t.core() == Core::String16 => {
-                let id = intern_str16(self.m, self.strings, s);
-                let data = self.b.ins(InstKind::DataAddr(id), Ty::Ptr);
+                let data = if s.is_empty() {
+                    self.iconst(Ty::Ptr, 0)
+                } else {
+                    let id = intern_str16(self.m, self.strings, s);
+                    self.b.ins(InstKind::DataAddr(id), Ty::Ptr)
+                };
                 let len = self.iconst(Ty::I64, utf16_units(s).len() as u64);
                 self.make_string(data, len)
             }
@@ -979,7 +1190,21 @@ impl<'a> Lower<'a> {
                 let len = self.iconst(Ty::I64, s.len() as u64);
                 self.make_string(data, len)
             }
-            ConstVal::Str(s) => V::S(self.str_data(s)),
+            ConstVal::Str(s) if let Some((align, es)) = byte_slice_layout(&mut *self.tt, t) => {
+                let data = if s.is_empty() {
+                    self.iconst(Ty::Ptr, 0)
+                } else {
+                    let id = intern_blob(self.m, self.strings, s, align);
+                    self.b.ins(InstKind::DataAddr(id), Ty::Ptr)
+                };
+                let r = self.temp(t);
+                let p = self.slot_addr(r);
+                self.store_at(Ty::Ptr, p, 0, data);
+                let n = self.iconst(Ty::I64, s.len() as u64 / es);
+                self.store_at(Ty::I64, p, 8, n);
+                V::M(p)
+            }
+            ConstVal::Str(s) => V::S(self.cstr_data(s)),
             // `f16` (M5): its binary16 bits in an `I16` value.
             ConstVal::Float(f) if t.core() == Core::F16 => V::S(self.iconst(Ty::I16, crate::floatbits::f64_to_f16(f.to_f64()) as u64)),
             ConstVal::Int(i) if t.core() == Core::F16 => V::S(self.iconst(Ty::I16, crate::floatbits::f64_to_f16(i.to_f64()) as u64)),
@@ -1044,9 +1269,26 @@ impl<'a> Lower<'a> {
         Some((self.new_var(sid, ty), ty))
     }
 
-    fn var_of(&self, sid: usize) -> Var {
+    fn var_of(&mut self, sid: usize) -> Var {
         match &self.ck.syms[sid].kind {
             SymKind::Var { storage: Storage::Global(g), .. } => self.globals[*g],
+            // Declared on first use, so an unused one needs no symbol (M7).
+            &SymKind::Var { storage: Storage::Foreign(i), .. } => {
+                if let Some(&x) = self.helpers.foreign_vars.get(&i) {
+                    return Var::Extern(x);
+                }
+                // Several declarations of one symbol (two packages) share it.
+                let name = &self.ck.foreign_vars[i];
+                let x = match self.m.externs.iter().position(|x| &x.name == name) {
+                    Some(k) => ExternId(k as u32),
+                    None => {
+                        self.m.externs.push(oir::Extern { name: name.clone(), sig: Sig::simple(Vec::new(), None, CallConv::C), variadic: false });
+                        ExternId(self.m.externs.len() as u32 - 1)
+                    }
+                };
+                self.helpers.foreign_vars.insert(i, x);
+                Var::Extern(x)
+            }
             _ => *self.vars.get(&sid).expect("variable declared before use"),
         }
     }
@@ -1056,6 +1298,7 @@ impl<'a> Lower<'a> {
             Var::Slot(s) => self.slot_addr(s),
             Var::Ind(l) => self.local_get(l, Ty::Ptr),
             Var::Static(s) => self.b.ins(InstKind::StaticAddr(s), Ty::Ptr),
+            Var::Extern(x) => self.b.ins(InstKind::ExternAddr(x), Ty::Ptr),
             Var::Reg(_) | Var::Global(_) => unreachable!("scalar register variable has no address"),
         }
     }
@@ -1089,6 +1332,8 @@ impl<'a> Lower<'a> {
                 }
                 V::M(self.slot_addr(s))
             }
+            Place::Soa { base, idx, st } => self.soa_load(st, base, idx),
+            Place::BitField { base, bt, index } => self.bit_field_load(base, bt, index),
             Place::Discard => unreachable!("load from `_`"),
         }
     }
@@ -1125,8 +1370,20 @@ impl<'a> Lower<'a> {
             V::M(a)
         } else {
             let ty = self.sty(t);
-            V::S(self.load(ty, a, 0))
+            let x = self.load(ty, a, 0);
+            V::S(self.swap_memory_order(t, ty, x))
         }
+    }
+
+    /// Whether `t` is an enum or bit_set with a big-endian base (M7): native in registers, swapped in
+    /// memory.
+    pub(super) fn swapped_in_memory(&self, t: TypeId) -> bool {
+        self.tt.swapped_in_memory(t)
+    }
+
+    /// A scalar of type `t` swapped between register and memory order (its own inverse).
+    fn swap_memory_order(&mut self, t: TypeId, ty: Ty, x: ValueId) -> ValueId {
+        if self.swapped_in_memory(t) { self.b.ins(InstKind::Un { op: UnOp::Bswap, ty, a: x }, ty) } else { x }
     }
 
     fn store_place(&mut self, p: Place, t: TypeId, v: V) {
@@ -1141,6 +1398,8 @@ impl<'a> Lower<'a> {
             Place::Mem(a) => self.store_mem(a, t, v),
             Place::Map { mp, key, mt, at } => self.map_store(mp, key, mt, at, v),
             Place::Swizzle { base, elem, indices, count } => self.store_swizzle(base, elem, indices, count, t, v),
+            Place::BitField { base, bt, index } => self.bit_field_store(base, bt, index, v),
+            Place::Soa { base, idx, st } => self.soa_store(st, base, idx, v),
         }
     }
 
@@ -1173,6 +1432,7 @@ impl<'a> Lower<'a> {
             }
             V::S(x) => {
                 let ty = self.sty(t);
+                let x = self.swap_memory_order(t, ty, x);
                 self.store_at(ty, a, 0, x);
             }
         }
@@ -1322,7 +1582,14 @@ impl<'a> Lower<'a> {
         let p = &self.ck.procs[self.pid];
         let (results, rsyms) = (p.results.clone(), p.result_syms.clone());
         let vals: Vec<V> = if vals.is_empty() && !results.is_empty() {
-            rsyms.iter().zip(&results).map(|(&s, &t)| self.load_place(Place::Var(self.var_of(s)), t)).collect()
+            rsyms
+                .iter()
+                .zip(&results)
+                .map(|(&s, &t)| {
+                    let v = self.var_of(s);
+                    self.load_place(Place::Var(v), t)
+                })
+                .collect()
         } else {
             vals
         };
@@ -1362,6 +1629,11 @@ impl<'a> Lower<'a> {
 
     fn place(&mut self, e: &'a Expr) -> Place {
         let e = self.strip(e);
+        if !self.arrow_cache.is_empty()
+            && let Some(&l) = self.arrow_cache.get(&e.id.0)
+        {
+            return Place::Mem(self.local_get(l, Ty::Ptr));
+        }
         match e.kind {
             // A package member `pkg.name` is resolved like an identifier.
             ExprKind::Ident(_) | ExprKind::Selector { .. } if !matches!(e.kind, ExprKind::Selector { .. }) || self.ck.ident(e.id).is_some() => {
@@ -1376,15 +1648,44 @@ impl<'a> Lower<'a> {
                 Place::Mem(p)
             }
             ExprKind::Deref(x) => Place::Mem(self.expr(self.ex(x))),
-            ExprKind::Selector { x, .. } => {
+            ExprKind::Selector { x, .. } | ExprKind::ArrowSel { x, .. } => {
+                if let ExprKind::ArrowSel { .. } = e.kind {
+                    self.arrow_receiver(x);
+                }
                 let x = self.ex(x);
                 let sel = *self.ck.selections.get(&self.ck.key(e.id.0)).expect("checked selector");
                 let deref = match sel {
                     Selection::Field { deref, .. }
                     | Selection::Builtin { deref, .. }
                     | Selection::UsingPtr { deref, .. }
-                    | Selection::Swizzle { deref, .. } => deref,
+                    | Selection::Swizzle { deref, .. }
+                    | Selection::SoaColumn { deref, .. }
+                    | Selection::BitField { deref, .. } => deref,
                 };
+                // A field of an `#soa` element (M7): within its column.
+                if !deref && self.is_soa_index(x) {
+                    let Place::Soa { base, idx, st } = self.place(x) else { unreachable!("an #soa element") };
+                    let elem = self.ty(x);
+                    let off = match sel {
+                        Selection::Field { index, .. } => self.tt.field_offsets(elem).expect("checked layout")[index as usize] as u32,
+                        Selection::Builtin { off, .. } => off,
+                        Selection::Swizzle { indices, count: 1, .. } => {
+                            let Some(TypeKind::Array { elem: ae, .. }) = self.base_kind(elem) else { unreachable!("checked swizzle") };
+                            u32::from(indices & 3) * self.size(ae)
+                        }
+                        Selection::UsingPtr { ptr_off, off, .. } => {
+                            let a = self.soa_field_place(st, base, idx, ptr_off);
+                            let p = self.load(Ty::Ptr, a, 0);
+                            return Place::Mem(self.ptr_add(p, off));
+                        }
+                        Selection::BitField { index, off, bt, .. } => {
+                            let a = self.soa_field_place(st, base, idx, off);
+                            return Place::BitField { base: a, bt, index };
+                        }
+                        Selection::Swizzle { .. } | Selection::SoaColumn { .. } => unreachable!("checked: an #soa element"),
+                    };
+                    return Place::Mem(self.soa_field_place(st, base, idx, off));
+                }
                 let (base, st) = if deref {
                     let pt = self.ty(x);
                     let Some(TypeKind::Pointer(inner)) = self.base_kind(pt) else { unreachable!() };
@@ -1395,6 +1696,10 @@ impl<'a> Lower<'a> {
                     (self.mem_of(v, xt), xt)
                 };
                 let off = match sel {
+                    Selection::SoaColumn { index, .. } => {
+                        let t = self.ty(e);
+                        return self.soa_column_slice(st, base, index as usize, t);
+                    }
                     Selection::Field { index, .. } => self.tt.field_offsets(st).expect("checked layout")[index as usize] as u32,
                     Selection::Builtin { off, .. } => off,
                     Selection::UsingPtr { ptr_off, off, .. } => {
@@ -1405,6 +1710,10 @@ impl<'a> Lower<'a> {
                         let Some(TypeKind::Array { elem, .. }) = self.base_kind(st) else { unreachable!("checked swizzle") };
                         return Place::Swizzle { base, elem, indices, count };
                     }
+                    Selection::BitField { index, off, bt, .. } => {
+                        let a = self.ptr_add(base, off);
+                        return Place::BitField { base: a, bt, index };
+                    }
                 };
                 Place::Mem(self.ptr_add(base, off))
             }
@@ -1412,6 +1721,9 @@ impl<'a> Lower<'a> {
                 let (x, i) = (self.ex(x), self.ex(i));
                 if self.is_map_index(e) {
                     return self.map_place(e, x, i);
+                }
+                if self.is_soa_index(e) {
+                    return self.soa_index_place(x, i);
                 }
                 Place::Mem(self.index_addr(x, i))
             }
@@ -1449,7 +1761,9 @@ impl<'a> Lower<'a> {
             return (self.load(Ty::Ptr, p, 0), Some(self.load(Ty::I64, p, 8)), TypeId::int(IntTy::U8));
         }
         let (kind, via_ptr) = match self.base_kind(xt) {
-            Some(TypeKind::Pointer(inner)) if matches!(inner.core(), Core::Array | Core::Slice | Core::DynArray | Core::EnumArray) => {
+            Some(TypeKind::Pointer(inner))
+                if matches!(inner.core(), Core::Array | Core::Slice | Core::DynArray | Core::EnumArray | Core::FixedDynArray | Core::MultiPointer) =>
+            {
                 (self.base_kind(inner), true)
             }
             k => (k, false),
@@ -1473,6 +1787,21 @@ impl<'a> Lower<'a> {
                     self.mem_of(v, xt)
                 };
                 (self.load(Ty::Ptr, p, 0), Some(self.load(Ty::I64, p, 8)), elem)
+            }
+            // `[dynamic; N]T` (M7): the inline data at 0, `len` after it.
+            Some(TypeKind::FixedDynArray { cap, elem }) => {
+                let p = if via_ptr {
+                    self.expr(x)
+                } else {
+                    let v = self.val(x);
+                    self.mem_of(v, xt)
+                };
+                let lo = self.fixed_len_at(cap, elem) as u32;
+                (p, Some(self.load(Ty::I64, p, lo)), elem)
+            }
+            Some(TypeKind::MultiPointer(elem)) if via_ptr => {
+                let p = self.expr(x);
+                (self.load(Ty::Ptr, p, 0), None, elem)
             }
             Some(TypeKind::MultiPointer(elem)) => (self.expr(x), None, elem),
             _ => unreachable!("checked index operand"),
@@ -1567,9 +1896,12 @@ impl<'a> Lower<'a> {
         }
         let any = |s: &Self, xs: &[ExprId]| xs.iter().any(|&x| s.has_cf(s.ex(x)));
         match e.kind {
-            ExprKind::Paren(x) | ExprKind::InlineCall { x, .. } | ExprKind::Unary { x, .. } | ExprKind::Cast { x, .. } | ExprKind::Transmute { x, .. } => {
-                self.has_cf(self.ex(x))
-            }
+            ExprKind::Paren(x)
+            | ExprKind::InlineCall { x, .. }
+            | ExprKind::Unary { x, .. }
+            | ExprKind::Cast { x, .. }
+            | ExprKind::AutoCast(x)
+            | ExprKind::Transmute { x, .. } => self.has_cf(self.ex(x)),
             ExprKind::AddrOf(x) | ExprKind::Deref(x) | ExprKind::Selector { x, .. } => self.has_cf(self.ex(x)),
             ExprKind::Binary { op: BinaryOp::CmpAnd | BinaryOp::CmpOr, .. }
             | ExprKind::Ternary { .. }
@@ -1651,6 +1983,33 @@ impl<'a> Lower<'a> {
 
     fn expr(&mut self, e: &'a Expr) -> ValueId {
         Self::scalar(self.val(e))
+    }
+
+    /// Evaluate `x` of a selector call `x->f(..)` once (M7): its address (its own when the
+    /// first argument is `&x`, else a copy of its value) is cached until the implicit
+    /// argument reads it.
+    fn arrow_receiver(&mut self, x: ExprId) {
+        if self.arrow_cache.contains_key(&x.0) {
+            return;
+        }
+        let xe = self.ex(x);
+        let xt = self.ty(xe);
+        let by_addr = self.ck.arrow_args.get(&self.ck.key(x.0)) == Some(&3);
+        let addr = if by_addr {
+            match self.place(xe) {
+                Place::Mem(p) => p,
+                Place::Var(var) => self.var_addr(var),
+                p => {
+                    let v = self.load_place(p, xt);
+                    self.mem_of(v, xt)
+                }
+            }
+        } else {
+            let v = self.val(xe);
+            self.mem_of(v, xt)
+        };
+        let l = self.local_of(addr);
+        self.arrow_cache.insert(x.0, l);
     }
 
     fn val(&mut self, e: &'a Expr) -> V {
@@ -1820,6 +2179,12 @@ impl<'a> Lower<'a> {
         if let Some(v) = self.ck.const_of(e.id) {
             return Some(self.constant(t, v));
         }
+        if !self.arrow_cache.is_empty()
+            && let Some(&l) = self.arrow_cache.get(&e.id.0)
+        {
+            let p = self.local_get(l, Ty::Ptr);
+            return Some(self.load_mem(p, t));
+        }
         Some(match e.kind {
             ExprKind::Paren(x) | ExprKind::InlineCall { x, .. } => return self.val_any(self.ex(x)),
             ExprKind::WhenTernary { .. } => return self.val_any(self.strip(e)),
@@ -1829,7 +2194,25 @@ impl<'a> Lower<'a> {
                 let p = self.ctx_ptr();
                 self.load_mem(p, t)
             }
+            ExprKind::OrElse { y, .. } if self.ck.load_fallbacks.contains(&self.ck.key(e.id.0)) => self.val_as(self.ex(y), t),
             ExprKind::OrElse { x, y } => self.or_else(self.ex(x), self.ex(y), t),
+            // `#load_directory(..)` (M7): a slice of a static `[N]Load_Directory_File`.
+            ExprKind::Directive { .. } if self.ck.load_dirs.contains_key(&self.ck.key(e.id.0)) => {
+                let (st, n) = self.load_dir_static(self.ck.key(e.id.0));
+                let data = if n == 0 { self.iconst(Ty::Ptr, 0) } else { self.b.ins(InstKind::StaticAddr(st), Ty::Ptr) };
+                let r = self.temp(t);
+                let p = self.slot_addr(r);
+                self.store_at(Ty::Ptr, p, 0, data);
+                let len = self.iconst(Ty::I64, n);
+                self.store_at(Ty::I64, p, 8, len);
+                V::M(p)
+            }
+            // `#location(..)` (M7).
+            ExprKind::Directive { .. } if self.ck.locations.contains_key(&self.ck.key(e.id.0)) => {
+                let loc = self.ck.locations[&self.ck.key(e.id.0)].clone();
+                let s = self.location_value(&loc);
+                V::M(self.slot_addr(s))
+            }
             ExprKind::Ident(_) | ExprKind::Selector { .. } if !matches!(e.kind, ExprKind::Selector { .. }) || self.ck.ident(e.id).is_some() => {
                 let sid = self.ck.ident(e.id).expect("resolved identifier");
                 match self.ck.syms[sid].kind {
@@ -1856,38 +2239,21 @@ impl<'a> Lower<'a> {
                 let p = Place::Var(self.var_of(sid));
                 self.load_place(p, t)
             }
+            // `**x` with one field (M7): that field's value.
+            ExprKind::Unary { op: UnaryOp::ExpandValues, x } => return self.expand_values(self.ex(x)).pop().map(|v| v.0),
             ExprKind::Unary { op, x } if is_wide(t) => {
                 let v = self.val(self.ex(x));
                 self.wide_unary(op, v)
             }
+            ExprKind::Unary { op, x } if t.is_complex_like() || self.mt(t).core() == Core::F16 => {
+                let v = self.val_as(self.ex(x), t);
+                if op == UnaryOp::Neg { self.float_like_neg(t, v) } else { v }
+            }
+            // Element by element on arrays and `#simd` vectors (M7).
+            ExprKind::Unary { op, x } if self.vector_parts(t).is_some() => self.array_unary(op, self.ex(x), t),
             ExprKind::Unary { op, x } => {
                 let v = self.expr(self.ex(x));
-                let mt = self.mt(t);
-                let ty = self.sty(t);
-                V::S(match op {
-                    UnaryOp::Pos => v,
-                    UnaryOp::Neg if mt.is_float() => self.b.ins(InstKind::Un { op: UnOp::FNeg, ty, a: v }, ty),
-                    UnaryOp::CDeref | UnaryOp::ExpandValues => unreachable!("rejected by the checker"),
-                    UnaryOp::Neg => self.b.ins(InstKind::Un { op: UnOp::Neg, ty, a: v }, ty),
-                    // `b8`..`b64` too (M5.5): compared in 8 bits, then given the type's width.
-                    // By truthiness: a payload other than 0 or 1 (a transmute) is true, so its
-                    // negation is `false` (M5.5: tests/issues/test_issue_bool_comparison_truthiness).
-                    UnaryOp::Not | UnaryOp::BitNot if mt.is_boolean() => {
-                        let z = self.iconst(ty, 0);
-                        let n = self.b.ins(InstKind::Icmp { cc: IntCC::Eq, ty, a: v, b: z }, Ty::I8);
-                        self.bool_width(n, Ty::I8, ty)
-                    }
-                    UnaryOp::BitNot if t.core() == Core::BitSet => {
-                        // The complement within the set's range.
-                        let Some(TypeKind::BitSet { lo, hi, .. }) = self.base_kind(t) else { unreachable!() };
-                        let bits = (hi - lo + 1) as u32;
-                        let full = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
-                        let m = self.iconst(ty, full);
-                        self.b.ins(InstKind::Bin { op: BinOp::Xor, ty, a: v, b: m }, ty)
-                    }
-                    UnaryOp::BitNot => self.b.ins(InstKind::Un { op: UnOp::Not, ty, a: v }, ty),
-                    UnaryOp::Not => unreachable!("checked"),
-                })
+                V::S(self.unary_scalar(op, t, v))
             }
             ExprKind::Binary { op: op @ (BinaryOp::CmpAnd | BinaryOp::CmpOr), l, r, .. } => {
                 let (l, r) = (self.ex(l), self.ex(r));
@@ -1929,6 +2295,8 @@ impl<'a> Lower<'a> {
                     V::S(self.b.ins(InstKind::Bin { op: BinOp::Xor, ty: Ty::I8, a: inside, b: one }, Ty::I8))
                 }
             }
+            // Element by element on arrays and `#simd` vectors (M7).
+            ExprKind::Binary { op, l, r, .. } if !op.is_comparison() && self.vector_parts(t).is_some() => self.array_binary(op, self.ex(l), self.ex(r), t),
             ExprKind::Binary { op, l, r, .. } => {
                 let (l, r) = (self.ex(l), self.ex(r));
                 let lt = self.ty(l);
@@ -1956,6 +2324,10 @@ impl<'a> Lower<'a> {
                     } else {
                         V::S(self.compare_v(op, ot, ab[0], ab[1]))
                     }
+                } else if t.is_complex_like() {
+                    // M7: both operands of the result type (an untyped constant converts).
+                    let ab = self.vals_list(&[l, r], Some(&[t, t]));
+                    self.complex_arith(op, t, ab[0], ab[1])
                 } else if t.is_endian() && !matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
                     let ab = self.vals_list(&[l, r], None);
                     self.endian_arith(op, t, ab[0], ab[1])
@@ -2006,7 +2378,7 @@ impl<'a> Lower<'a> {
                     V::S(self.local_get(res, ty))
                 }
             }
-            ExprKind::Cast { x, .. } => self.conversion(self.ex(x), t),
+            ExprKind::Cast { x, .. } | ExprKind::AutoCast(x) => self.conversion(self.ex(x), t),
             ExprKind::Transmute { x, .. } => {
                 let x = self.ex(x);
                 let from = self.ty(x);
@@ -2025,6 +2397,12 @@ impl<'a> Lower<'a> {
                 CallTarget::Convert(to) => self.conversion(self.ex(self.ls(args)[0]), to),
                 CallTarget::Builtin(Builtin::Intr(i)) => return self.intrinsic(i, e).into_iter().next().map(|x| x.0),
                 CallTarget::Builtin(Builtin::TypeInfoOf) => self.type_info_of(e, self.ex(self.ls(args)[0])),
+                CallTarget::Builtin(b @ (Builtin::Complex | Builtin::Quaternion)) => self.complex_value(b, self.ty(e), self.exprs(args)),
+                CallTarget::Builtin(Builtin::SoaZip) => self.soa_zip(e),
+                CallTarget::Builtin(Builtin::Swizzle) => self.swizzle_call(e),
+                // `expand_values(x)` with one field (M7): that field's value.
+                CallTarget::Builtin(Builtin::ExpandValues) => return self.expand_values(self.ex(self.ls(args)[0])).pop().map(|v| v.0),
+                CallTarget::Builtin(Builtin::SoaUnzip) => return self.soa_unzip(e).into_iter().next().map(|x| x.0),
                 CallTarget::Builtin(b) => self.builtin(b, self.exprs(args)),
                 CallTarget::Proc(_) | CallTarget::Indirect(_) => return self.call_expr(e).into_iter().next().map(|x| x.0),
             },
@@ -2056,13 +2434,37 @@ impl<'a> Lower<'a> {
                     match self.place(x) {
                         Place::Mem(p) => V::S(p),
                         Place::Var(var) => V::S(self.var_addr(var)),
-                        Place::Discard | Place::Map { .. } | Place::Swizzle { .. } => unreachable!("checked: addressable"),
+                        Place::Discard | Place::Map { .. } | Place::Swizzle { .. } | Place::Soa { .. } | Place::BitField { .. } => {
+                            unreachable!("checked: addressable")
+                        }
                     }
                 }
             }
-            ExprKind::Deref(_) | ExprKind::Selector { .. } | ExprKind::Index { .. } => {
+            ExprKind::Deref(_) | ExprKind::Selector { .. } | ExprKind::ArrowSel { .. } | ExprKind::Index { .. } => {
                 let p = self.place(e);
                 self.load_place(p, t)
+            }
+            // The implicit first argument of `x->f(..)` (M7): `x` as evaluated for the
+            // callee, dereferenced or by address as checked.
+            ExprKind::ArrowArg(x) => {
+                let xe = self.ex(x);
+                let adj = self.ck.arrow_args.get(&self.ck.key(e.id.0)).copied().unwrap_or(0);
+                let v = match adj {
+                    1 => {
+                        let p = self.expr(xe);
+                        self.load_mem(p, t)
+                    }
+                    2 => match self.place(xe) {
+                        Place::Mem(p) => V::S(p),
+                        Place::Var(var) => V::S(self.var_addr(var)),
+                        Place::Discard | Place::Map { .. } | Place::Swizzle { .. } | Place::Soa { .. } | Place::BitField { .. } => {
+                            unreachable!("checked: addressable")
+                        }
+                    },
+                    _ => self.val(xe),
+                };
+                self.arrow_cache.remove(&x.0);
+                v
             }
             ExprKind::Slice { x, lo, hi } => self.slice(e, self.ex(x), lo.map(|l| self.ex(l)), hi.map(|h| self.ex(h))),
             ExprKind::Compound { elems, .. } => self.compound(e, self.ls(elems)),
@@ -2173,7 +2575,7 @@ impl<'a> Lower<'a> {
             match self.place(x) {
                 Place::Mem(p) => p,
                 Place::Var(var) => self.var_addr(var),
-                Place::Discard | Place::Map { .. } | Place::Swizzle { .. } => unreachable!("an addressable union"),
+                Place::Discard | Place::Map { .. } | Place::Swizzle { .. } | Place::Soa { .. } | Place::BitField { .. } => unreachable!("an addressable union"),
             }
         } else {
             let xv = self.val(x);
@@ -2193,6 +2595,34 @@ impl<'a> Lower<'a> {
         (ok, p, from)
     }
 
+    /// `**x` (M7): each field (or element) of `x`, loaded from one evaluation of it.
+    fn expand_values(&mut self, x: &'a Expr) -> Vec<(V, TypeId)> {
+        let xt = self.ty(x);
+        let v = self.val(x);
+        let p = self.mem_of(v, xt);
+        let parts: Vec<(u64, TypeId)> = match self.base_kind(xt) {
+            Some(TypeKind::Struct(st)) => {
+                let offs = self.tt.field_offsets(xt).expect("checked layout");
+                st.fields.iter().zip(offs.iter()).map(|(f, &o)| (o, f.ty)).collect()
+            }
+            Some(TypeKind::Array { len, elem }) => {
+                let es = self.tt.size_of(elem).expect("checked layout");
+                (0..len).map(|i| (i * es, elem)).collect()
+            }
+            _ => unreachable!("checked"),
+        };
+        // The values are copied out first: `a, b = **s` may assign to `s`'s own fields.
+        let vals: Vec<(V, TypeId)> = parts
+            .into_iter()
+            .map(|(o, t)| {
+                let a = self.ptr_add(p, o as u32);
+                (self.load_mem(a, t), t)
+            })
+            .collect();
+        let kept = self.keep(&vals);
+        kept.into_iter().zip(vals).map(|(k, (_, t))| (self.restore(k), t)).collect()
+    }
+
     /// The several values of a multi-value expression (a call with several results, or
     /// the two-value type assertion).
     fn multi(&mut self, e: &'a Expr) -> Vec<(V, TypeId)> {
@@ -2200,6 +2630,10 @@ impl<'a> Lower<'a> {
         match inner.kind {
             ExprKind::OrReturn(x) => return self.or_return(self.ex(x)),
             ExprKind::OrBranch { x, is_continue, label } => return self.or_branch(self.ex(x), is_continue, label),
+            // `a, b := f() or_else g()` with several values (M7).
+            ExprKind::OrElse { x, y } if self.ty(inner) == TypeId::INVALID && !self.ck.load_fallbacks.contains(&self.ck.key(inner.id.0)) => {
+                return self.or_else_multi(self.ex(x), self.ex(y));
+            }
             _ => {}
         }
         if let ExprKind::TypeAssert { x, .. } | ExprKind::MaybeUnwrap(x) = inner.kind
@@ -2212,6 +2646,36 @@ impl<'a> Lower<'a> {
             && self.ck.ok_asserts.contains(&self.ck.key(inner.id.0))
         {
             return self.map_index_ok(self.ex(x), self.ex(i));
+        }
+        // `&u.(T)` with two values (M7): no failure report; nil when it does not hold `T`.
+        if let ExprKind::AddrOf(a) = inner.kind
+            && self.ck.ok_asserts.contains(&self.ck.key(inner.id.0))
+            && let ExprKind::TypeAssert { x: u, .. } | ExprKind::MaybeUnwrap(u) = self.strip(self.ex(a)).kind
+        {
+            let t = self.ty(inner);
+            let at = self.ty(self.strip(self.ex(a)));
+            let (ok, p, _) = self.assert_parts(self.ex(u), at, true);
+            let (okl, pl) = (self.local_of(ok), self.local_of(p));
+            let (ok, p) = (self.local_get(okl, Ty::I8), self.local_get(pl, Ty::Ptr));
+            let z = self.iconst(Ty::Ptr, 0);
+            let p = self.select(ok, p, z, Ty::Ptr);
+            let ok = self.local_get(okl, Ty::I8);
+            return vec![(V::S(p), t), (V::S(ok), TypeId::BOOL)];
+        }
+        if let ExprKind::Unary { op: UnaryOp::ExpandValues, x } = inner.kind {
+            return self.expand_values(self.ex(x));
+        }
+        // `&m[k]` with two values (M7, upstream `lb_build_unary_and`): the element's
+        // address and whether it is not nil.
+        if let ExprKind::AddrOf(a) = inner.kind
+            && self.ck.ok_asserts.contains(&self.ck.key(inner.id.0))
+            && let ExprKind::Index { x, i } = self.strip(self.ex(a)).kind
+        {
+            let t = self.ty(inner);
+            let p = self.map_get_ptr(self.ex(x), self.ex(i));
+            let z = self.iconst(Ty::Ptr, 0);
+            let ok = self.b.ins(InstKind::Icmp { cc: IntCC::Ne, ty: Ty::Ptr, a: p, b: z }, Ty::I8);
+            return vec![(V::S(p), t), (V::S(ok), TypeId::BOOL)];
         }
         self.call_expr(inner)
     }
@@ -2227,7 +2691,8 @@ impl<'a> Lower<'a> {
         }
         // A basic constant cast to an array type (M5, `([3]f32)(1.5)`): a run-time value,
         // the constant converted to the element type in every element.
-        if let Some(TypeKind::Array { len, elem }) = self.base_kind(to)
+        // A non-constant scalar to an array or `#simd` type the same way (M7).
+        if let Some(TypeKind::Array { len, elem } | TypeKind::Simd { len, elem }) = self.base_kind(to)
             && !self.agg(from)
         {
             let v = self.val(x);
@@ -2239,7 +2704,62 @@ impl<'a> Lower<'a> {
             };
             return self.broadcast(ev, elem, to, len as u32, elem);
         }
+        // `#simd` to `#simd` of the same length (M7): lane by lane.
+        if let (Some(TypeKind::Simd { len, elem: fe }), Some(TypeKind::Simd { elem: te, .. })) = (self.base_kind(from), self.base_kind(to))
+            && from != to
+            && !self.tt.identical(fe, te)
+        {
+            let v = self.val(x);
+            let src = self.mem_of(v, from);
+            let sl = self.local_of(src);
+            let s = self.temp(to);
+            let (fm, tm) = (self.mt(fe), self.mt(te));
+            let (fs, ts) = (self.size(fe), self.size(te));
+            let (fty, tty) = (self.sty(fe), self.sty(te));
+            for k in 0..len as u32 {
+                let p = self.local_get(sl, Ty::Ptr);
+                let e = self.load(fty, p, k * fs);
+                let c = self.convert(fm, tm, e);
+                let d = self.slot_addr(s);
+                self.store_at(tty, d, k * ts, c);
+            }
+            return V::M(self.slot_addr(s));
+        }
         let v = self.val(x);
+        // A `bit_field` converts as its backing type's core type (M7, upstream `core_type`):
+        // the same bits, then (for an integer backing) a numeric conversion.
+        if from.core() == Core::BitField || to.core() == Core::BitField {
+            let core = |s: &Self, t: TypeId| match s.base_kind(t) {
+                Some(TypeKind::BitField(b)) => s.tt.base(b.backing).unwrap_or(b.backing),
+                _ => t,
+            };
+            let (fc, tc) = (core(self, from), core(self, to));
+            let mut v = v;
+            if from.core() == Core::BitField {
+                let p = self.mem_of(v, from);
+                let size = self.size(from);
+                let align = self.align(from);
+                let s = self.raw_temp(size, align);
+                let d = self.slot_addr(s);
+                self.copy(d, p, size);
+                v = self.load_mem(d, fc);
+            }
+            if !self.tt.identical(fc, tc) {
+                v = self.convert_value(v, fc, tc);
+            }
+            if to.core() != Core::BitField {
+                return v;
+            }
+            let s = self.temp(to);
+            let d = self.slot_addr(s);
+            self.store_mem(d, tc, v);
+            return V::M(self.slot_addr(s));
+        }
+        self.convert_value(v, from, to)
+    }
+
+    /// The value `v` of type `from` converted to `to` (no constants, unions or broadcasts).
+    fn convert_value(&mut self, v: V, from: TypeId, to: TypeId) -> V {
         // M5: `f16`, endian-specific, complex and quaternion types.
         let ext = |t: TypeId| t.is_endian() || t.is_complex_like() || t.core() == Core::F16;
         if ext(from) || ext(to) {
@@ -2324,6 +2844,16 @@ impl<'a> Lower<'a> {
                         ExprKind::FieldValue { value, .. } => self.ex(value),
                         _ => self.ex(el),
                     };
+                    // A field of a `using` bit_field field (M7).
+                    if let Some(&(off, bt, index)) = self.ck.promoted_bits.get(&self.ck.key(el.0)) {
+                        let Some(TypeKind::BitField(bf)) = self.base_kind(bt) else { unreachable!("a bit_field") };
+                        let fty = bf.fields[index as usize].ty;
+                        let v = self.val_as(ve, fty);
+                        let p = self.slot_addr(s);
+                        let dst = self.ptr_add(p, off as u32);
+                        self.bit_field_store(dst, bt, index, v);
+                        continue;
+                    }
                     // A field reached through `using` fields (M5.5 hardening).
                     if let Some(&(off, fty)) = self.ck.promoted_elems.get(&self.ck.key(el.0)) {
                         let v = self.val_as(ve, fty);
@@ -2372,6 +2902,35 @@ impl<'a> Lower<'a> {
                         self.store_mem(dst, elem, v);
                     }
                 }
+                V::M(self.slot_addr(s))
+            }
+            // `[dynamic; N]T` (M7): the elements inline, `len` the highest index set plus
+            // one (upstream `cl->max_count`).
+            Some(TypeKind::FixedDynArray { cap, elem }) => {
+                let s = self.temp(t);
+                let size = self.size(t);
+                let p = self.slot_addr(s);
+                self.memzero(p, size);
+                let es = self.size(elem);
+                let mut count = 0u64;
+                for (k, &el) in elems.iter().enumerate() {
+                    let (idx, ve) = match self.ex(el).kind {
+                        ExprKind::FieldValue { value, .. } => (*self.ck.field_elems.get(&self.ck.key(el.0)).expect("checked index") as usize, self.ex(value)),
+                        _ => (k, self.ex(el)),
+                    };
+                    let n = self.ck.field_ranges.get(&self.ck.key(el.0)).copied().unwrap_or(1);
+                    count = count.max(idx as u64 + n as u64);
+                    let v = self.val_as(ve, elem);
+                    for j in 0..n {
+                        let p = self.slot_addr(s);
+                        let dst = self.ptr_add(p, (idx as u32 + j) * es);
+                        self.store_mem(dst, elem, v);
+                    }
+                }
+                let lo = self.fixed_len_at(cap, elem) as u32;
+                let nv = self.iconst(Ty::I64, count);
+                let p = self.slot_addr(s);
+                self.store_at(Ty::I64, p, lo, nv);
                 V::M(self.slot_addr(s))
             }
             Some(TypeKind::Slice(elem)) => {
@@ -2425,8 +2984,105 @@ impl<'a> Lower<'a> {
                 V::S(if ty == Ty::I64 { r } else { self.b.ins(InstKind::Cast { op: CastOp::Trunc, from: Ty::I64, to: ty, a: r }, ty) })
             }
             _ if elems.is_empty() => self.zero_value(t),
+            // `bit_field` literals (M7): zeroed, then each field written in place. All values
+            // are evaluated first, in order.
+            Some(TypeKind::BitField(bf)) => {
+                let mut vals = Vec::with_capacity(elems.len());
+                for &el in elems {
+                    let ExprKind::FieldValue { value, .. } = self.ex(el).kind else { unreachable!("checked: field = value") };
+                    let idx = *self.ck.field_elems.get(&self.ck.key(el.0)).expect("checked field");
+                    let fty = bf.fields[idx as usize].ty;
+                    let v = self.val_as(self.ex(value), fty);
+                    vals.push((idx, self.keep(&[(v, fty)])[0]));
+                }
+                let s = self.temp(t);
+                let size = self.size(t);
+                let p = self.slot_addr(s);
+                self.memzero(p, size);
+                for (idx, k) in vals {
+                    let v = self.restore(k);
+                    let p = self.slot_addr(s);
+                    self.bit_field_store(p, t, idx, v);
+                }
+                V::M(self.slot_addr(s))
+            }
+            Some(TypeKind::DynArray(elem)) => self.dynamic_array_literal(e, t, elem, elems),
+            Some(TypeKind::Map { .. }) => self.map_literal(e, t, elems),
             _ => unreachable!("checked compound literal"),
         }
+    }
+
+    /// `[dynamic]T{...}` (M7, upstream `lb_build_addr_compound_lit` `Type_DynamicArray`):
+    /// `__dynamic_array_reserve` for the element count (the highest index set plus one),
+    /// the elements built in a local array, then `__dynamic_array_append` of all of them.
+    fn dynamic_array_literal(&mut self, e: &'a Expr, t: TypeId, elem: TypeId, elems: &'a [ExprId]) -> V {
+        let mut count = 0u64;
+        let mut placed = Vec::with_capacity(elems.len());
+        for (k, &el) in elems.iter().enumerate() {
+            let (idx, ve) = match self.ex(el).kind {
+                ExprKind::FieldValue { value, .. } => (*self.ck.field_elems.get(&self.ck.key(el.0)).expect("checked index") as u64, self.ex(value)),
+                _ => (k as u64, self.ex(el)),
+            };
+            let n = self.ck.field_ranges.get(&self.ck.key(el.0)).copied().unwrap_or(1) as u64;
+            count = count.max(idx + n);
+            placed.push((idx, n, ve));
+        }
+        let (es, ea) = (self.size(elem), self.align(elem));
+        let s = self.temp(t);
+        let size = self.size(t);
+        let p = self.slot_addr(s);
+        self.memzero(p, size);
+        let loc = self.ck.map_locs.get(&self.ck.key(e.id.0)).expect("checked dynamic literal").clone();
+        let ls = self.location_value(&loc);
+        let (esv, eav, nv) = (self.iconst(Ty::I64, es as u64), self.iconst(Ty::I64, ea as u64), self.iconst(Ty::I64, count));
+        let (dp, lp) = (self.slot_addr(s), self.slot_addr(ls));
+        self.runtime_call("__dynamic_array_reserve", vec![V::S(dp), V::S(esv), V::S(eav), V::S(nv), V::M(lp)]);
+        let at = self.tt.array(count, elem);
+        let items = self.temp(at);
+        let asz = self.size(at);
+        let ip = self.slot_addr(items);
+        self.memzero(ip, asz);
+        for (idx, n, ve) in placed {
+            // A ranged element (`lo..=hi = v`) evaluates its value once.
+            let v = self.val_as(ve, elem);
+            for j in 0..n {
+                let ip = self.slot_addr(items);
+                let dst = self.ptr_add(ip, (idx + j) as u32 * es);
+                self.store_mem(dst, elem, v);
+            }
+        }
+        let (esv, eav, nv) = (self.iconst(Ty::I64, es as u64), self.iconst(Ty::I64, ea as u64), self.iconst(Ty::I64, count));
+        let (dp, ip, lp) = (self.slot_addr(s), self.slot_addr(items), self.slot_addr(ls));
+        self.runtime_call("__dynamic_array_append", vec![V::S(dp), V::S(esv), V::S(eav), V::S(ip), V::S(nv), V::M(lp)]);
+        V::M(self.slot_addr(s))
+    }
+
+    /// `map[K]V{k = v, ...}` (M7, upstream `Type_Map`): `__dynamic_map_reserve` of twice the
+    /// element count, then each pair set in order (a repeated key keeps the last value).
+    fn map_literal(&mut self, e: &'a Expr, t: TypeId, elems: &'a [ExprId]) -> V {
+        let (k, vt) = self.map_parts(t);
+        let s = self.temp(t);
+        let size = self.size(t);
+        let p = self.slot_addr(s);
+        self.memzero(p, size);
+        let loc = self.ck.map_locs.get(&self.ck.key(e.id.0)).expect("checked dynamic literal").clone();
+        let ls = self.location_value(&loc);
+        let info = self.map_info(t);
+        let n = self.iconst(Ty::I64, 2 * elems.len() as u64);
+        let (mp, lp) = (self.slot_addr(s), self.slot_addr(ls));
+        self.runtime_call("__dynamic_map_reserve", vec![V::S(mp), V::S(info), V::S(n), V::M(lp)]);
+        for &el in elems {
+            let ExprKind::FieldValue { field, value } = self.ex(el).kind else { unreachable!("checked map literal") };
+            let kv = self.val_as(self.ex(field), k);
+            let ks = self.temp(k);
+            let kp = self.slot_addr(ks);
+            self.store_mem(kp, k, kv);
+            let v = self.val_as(self.ex(value), vt);
+            let mp = self.slot_addr(s);
+            let ml = self.local_of(mp);
+            self.map_store(ml, ks, t, e.id.0, v);
+        }
+        V::M(self.slot_addr(s))
     }
 
     /// Is element `x` (of type `xt`) in the bit_set value `s` of type `st`?
@@ -2448,6 +3104,9 @@ impl<'a> Lower<'a> {
     /// `x[lo:hi]` for arrays, slices, strings and multi-pointers.
     fn slice(&mut self, e: &'a Expr, x: &'a Expr, lo: Option<&'a Expr>, hi: Option<&'a Expr>) -> V {
         let t = self.ty(e);
+        if self.soa_info(t).is_some() {
+            return self.soa_slice(e, x, lo, hi);
+        }
         let (base, len, elem) = self.seq(x);
         // Keep the base and length across the bound expressions (which may create blocks).
         let bl = self.local_of(base);
@@ -2618,6 +3277,15 @@ impl<'a> Lower<'a> {
                     let f = if xt.core() == Core::Cstring { "cstring_len" } else { "cstring16_len" };
                     return self.runtime_call(f, vec![V::S(s)])[0].0;
                 }
+                // An `#soa` slice or dynamic array (M7): its `__$len` and `__$cap` fields.
+                if self.soa_info(xt).is_some() {
+                    return V::S(if b == Builtin::Cap { self.soa_cap(xt, p) } else { self.soa_len(xt, p) });
+                }
+                // `[dynamic; N]T` (M7): `len` after the inline data (`cap` is a constant).
+                if let Some(TypeKind::FixedDynArray { cap, elem }) = self.base_kind(xt) {
+                    let lo = self.fixed_len_at(cap, elem) as u32;
+                    return V::S(self.load(Ty::I64, p, lo));
+                }
                 // `Raw_Dynamic_Array{data, len, cap, allocator}`; a slice's capacity is its length.
                 let off = if b == Builtin::Cap && xt.core() == Core::DynArray { 16 } else { 8 };
                 V::S(self.load(Ty::I64, p, off))
@@ -2639,12 +3307,62 @@ impl<'a> Lower<'a> {
                 let p = self.mem_of(v, xt);
                 V::S(self.load(Ty::Ptr, p, 0))
             }
+            // 128-bit operands (M7, core:net): each copied to a slot, the result chosen in
+            // memory.
+            Builtin::Min | Builtin::Max | Builtin::Clamp if is_wide(self.mt(self.ty(args[0]))) => {
+                let t = self.mt(self.ty(args[0]));
+                let tys = vec![t; args.len()];
+                let vals = self.vals_list(&args, Some(&tys));
+                let slots: Vec<SlotId> = vals
+                    .into_iter()
+                    .map(|v| {
+                        let s = self.temp(t);
+                        let (d, p) = (self.slot_addr(s), self.mem_of(v, t));
+                        self.copy(d, p, 16);
+                        s
+                    })
+                    .collect();
+                let res = slots[0];
+                let take = |s: &mut Self, from: SlotId, res_is_left: bool| {
+                    let (r, f) = (s.slot_addr(res), s.slot_addr(from));
+                    let (a, b) = if res_is_left { (r, f) } else { (f, r) };
+                    let c = s.compare_v(BinaryOp::Lt, t, V::M(a), V::M(b));
+                    let (tb, done) = (s.b.new_block(), s.b.new_block());
+                    s.b.terminate(Term::Br { cond: c, then_: tb, else_: done });
+                    s.b.switch_to(tb);
+                    let (r, f) = (s.slot_addr(res), s.slot_addr(from));
+                    s.copy(r, f, 16);
+                    s.jump(done);
+                    s.b.switch_to(done);
+                };
+                match b {
+                    // `min`: take `v` when v < res; `max`: when res < v.
+                    Builtin::Min | Builtin::Max => {
+                        for &sl in &slots[1..] {
+                            take(self, sl, b == Builtin::Max);
+                        }
+                    }
+                    // `clamp(x, lo, hi)`: lo when x < lo, then hi when hi < x.
+                    _ => {
+                        take(self, slots[1], true);
+                        take(self, slots[2], false);
+                    }
+                }
+                V::M(self.slot_addr(res))
+            }
             Builtin::Min | Builtin::Max => {
                 let t = self.ty(args[0]);
                 let t = self.mt(t);
                 // Left to right, held across operands that create blocks (M5.5).
                 let tys = vec![t; args.len()];
                 let vals: Vec<ValueId> = self.vals_list(&args, Some(&tys)).into_iter().map(Self::scalar).collect();
+                // Endian-specific integers (M7) are compared natively.
+                let et = t;
+                let (t, vals) = if et.is_endian() {
+                    (et.native(), vals.into_iter().map(|v| Self::scalar(self.endian_to_native(et, V::S(v)))).collect())
+                } else {
+                    (t, vals)
+                };
                 // Each `select` ends the block: later operands are read back from locals.
                 let ty = self.sty(t);
                 let locals: Vec<LocalId> = vals.iter().map(|&v| self.local_of(v)).collect();
@@ -2655,20 +3373,41 @@ impl<'a> Lower<'a> {
                     let take = if b == Builtin::Min { self.less(t, v, best) } else { self.less(t, best, v) };
                     best = self.select(take, v, best, ty);
                 }
-                V::S(best)
+                if et.is_endian() { self.native_to_endian(et, V::S(best)) } else { V::S(best) }
             }
             Builtin::Clamp => {
                 let t = self.ty(args[0]);
                 let t = self.mt(t);
                 let tys = vec![t; args.len()];
                 let v: Vec<ValueId> = self.vals_list(&args, Some(&tys)).into_iter().map(Self::scalar).collect();
+                let et = t;
+                let (t, v) = if et.is_endian() {
+                    (et.native(), v.into_iter().map(|x| Self::scalar(self.endian_to_native(et, V::S(x)))).collect::<Vec<_>>())
+                } else {
+                    (t, v)
+                };
                 let ty = self.sty(t);
                 let hi = self.local_of(v[2]);
                 let lt_lo = self.less(t, v[0], v[1]);
                 let x = self.select(lt_lo, v[1], v[0], ty);
                 let h = self.local_get(hi, ty);
                 let gt_hi = self.less(t, h, x);
-                V::S(self.select(gt_hi, h, x, ty))
+                let r = self.select(gt_hi, h, x, ty);
+                if et.is_endian() { self.native_to_endian(et, V::S(r)) } else { V::S(r) }
+            }
+            // Complex and quaternion magnitudes (M7): the runtime procedure upstream calls.
+            Builtin::Abs if self.ty(args[0]).is_complex_like() => {
+                let at = self.ty(args[0]);
+                let name = match at.core() {
+                    Core::Complex(32) => "abs_complex32",
+                    Core::Complex(64) => "abs_complex64",
+                    Core::Complex(_) => "abs_complex128",
+                    Core::Quaternion(64) => "abs_quaternion64",
+                    Core::Quaternion(128) => "abs_quaternion128",
+                    _ => "abs_quaternion256",
+                };
+                let v = self.val(args[0]);
+                self.runtime_call(name, vec![v]).into_iter().next().expect("one result").0
             }
             Builtin::Abs if is_wide(self.mt(self.ty(args[0]))) => {
                 // 128-bit (M5): with m = x >> 127 (arithmetic), (x ~ m) - m.
@@ -2693,10 +3432,17 @@ impl<'a> Lower<'a> {
                 let x = Self::scalar(x);
                 let ty = self.sty(t);
                 if t.is_float() {
-                    let z = self.b.ins(InstKind::Fconst { ty, value: 0.0 }, ty);
-                    let neg = self.b.ins(InstKind::Fcmp { cc: FloatCC::Lt, ty, a: x, b: z }, Ty::I8);
-                    let n = self.b.ins(InstKind::Un { op: UnOp::FNeg, ty, a: x }, ty);
-                    V::S(self.select(neg, n, x, ty))
+                    // The sign bit cleared, as upstream (M7: `x < 0 ? -x : x` kept the sign of
+                    // -0.0 and of a negative NaN). OIR has no float bitcast: through a slot.
+                    let s = self.temp(t);
+                    let p = self.slot_addr(s);
+                    self.store_at(ty, p, 0, x);
+                    let ity = if ty == Ty::F32 { Ty::I32 } else { Ty::I64 };
+                    let bits = self.load(ity, p, 0);
+                    let m = self.iconst(ity, if ity == Ty::I32 { 0x7fff_ffff } else { 0x7fff_ffff_ffff_ffff });
+                    let a = self.b.ins(InstKind::Bin { op: BinOp::And, ty: ity, a: bits, b: m }, ity);
+                    self.store_at(ity, p, 0, a);
+                    V::S(self.load(ty, p, 0))
                 } else if t.is_unsigned_int() {
                     V::S(x)
                 } else {
@@ -2706,12 +3452,47 @@ impl<'a> Lower<'a> {
                     V::S(self.select(neg, n, x, ty))
                 }
             }
+            Builtin::Complex | Builtin::Quaternion => unreachable!("lowered by `complex_value`"),
+            Builtin::SoaZip | Builtin::SoaUnzip => unreachable!("lowered in `lower/soa.rs`"),
             Builtin::Component(k) => {
                 let t = self.ty(args[0]);
                 let v = self.val(args[0]);
                 self.component(t, v, k as u32)
             }
-            Builtin::SizeOf | Builtin::AlignOf | Builtin::OffsetOf | Builtin::TypeOf | Builtin::TypeidOf => unreachable!("folded by the checker"),
+            Builtin::Swizzle => unreachable!("lowered by `swizzle_call`"),
+            Builtin::ExpandValues => unreachable!("lowered by `expand_values`"),
+            // `conj` (M7): a copy with the imaginary parts' sign bits flipped (exactly a
+            // float negation, for every component width).
+            Builtin::Conj => {
+                let t = self.ty(args[0]);
+                let v = self.val(args[0]);
+                let src = self.mem_of(v, t);
+                let s = self.temp(t);
+                let size = self.size(t);
+                let d = self.slot_addr(s);
+                self.copy(d, src, size);
+                let (cw, imag): (u32, &[u32]) = match t.native().core() {
+                    Core::Complex(b) => (b as u32 / 16, &[1]),
+                    Core::Quaternion(b) => (b as u32 / 32, &[0, 1, 2]),
+                    _ => unreachable!("checked conj operand"),
+                };
+                let ity = match cw {
+                    2 => Ty::I16,
+                    4 => Ty::I32,
+                    _ => Ty::I64,
+                };
+                for &k in imag {
+                    let d = self.slot_addr(s);
+                    let x = self.load(ity, d, k * cw);
+                    let m = self.iconst(ity, 1u64 << (cw * 8 - 1));
+                    let y = self.b.ins(InstKind::Bin { op: BinOp::Xor, ty: ity, a: x, b: m }, ity);
+                    self.store_at(ity, d, k * cw, y);
+                }
+                V::M(self.slot_addr(s))
+            }
+            Builtin::SizeOf | Builtin::AlignOf | Builtin::OffsetOf | Builtin::OffsetOfByString | Builtin::TypeOf | Builtin::TypeidOf => {
+                unreachable!("folded by the checker")
+            }
             Builtin::TypeInfoOf => unreachable!("lowered by `type_info_of`"),
         }
     }
@@ -2728,7 +3509,7 @@ impl<'a> Lower<'a> {
     }
 
     /// `cond ? a : b` for scalars (through a local, as the ternary operator).
-    fn select(&mut self, cond: ValueId, a: ValueId, b: ValueId, ty: Ty) -> ValueId {
+    pub(super) fn select(&mut self, cond: ValueId, a: ValueId, b: ValueId, ty: Ty) -> ValueId {
         // OIR values are block-local: both operands go through locals.
         let res = self.b.new_local(ty);
         let la = self.b.new_local(ty);

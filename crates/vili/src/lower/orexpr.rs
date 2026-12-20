@@ -47,7 +47,7 @@ impl<'a> Lower<'a> {
         let inner = self.strip(x);
         let mut vals = match inner.kind {
             ExprKind::Call { .. } | ExprKind::TypeAssert { .. } | ExprKind::MaybeUnwrap(_) => self.multi(x),
-            ExprKind::Index { .. } if self.ck.ok_asserts.contains(&self.ck.key(inner.id.0)) => self.multi(x),
+            ExprKind::Index { .. } | ExprKind::AddrOf(_) if self.ck.ok_asserts.contains(&self.ck.key(inner.id.0)) => self.multi(x),
             _ => {
                 let t = self.ty(x);
                 vec![(self.val(x), t)]
@@ -113,15 +113,77 @@ impl<'a> Lower<'a> {
         self.store_mem(d, t, v);
         self.b.terminate(Term::Jump(done));
         self.b.switch_to(no);
-        let yv = self.val_as(y, t);
-        if self.b.is_open() {
-            let d = self.slot_addr(s);
-            self.store_mem(d, t, yv);
-            self.b.terminate(Term::Jump(done));
+        if self.ty(y) == TypeId::INVALID {
+            // A diverging right operand (checked: `panic(...)`, a `-> !` call) gives no
+            // value and ends the block (M7).
+            let _ = self.val_any(y);
+            if self.b.is_open() {
+                self.b.terminate(Term::Unreachable);
+            }
+        } else {
+            let yv = self.val_as(y, t);
+            if self.b.is_open() {
+                let d = self.slot_addr(s);
+                self.store_mem(d, t, yv);
+                self.b.terminate(Term::Jump(done));
+            }
         }
         self.b.switch_to(done);
         let d = self.slot_addr(s);
         self.load_mem(d, t)
+    }
+
+    /// `or_else` of an expression with several values before its last (M7): the values, or
+    /// those of `y` (an expression of the same types, or a diverging call).
+    pub(super) fn or_else_multi(&mut self, x: &'a Expr, y: &'a Expr) -> Vec<(V, TypeId)> {
+        let (lhs, _, cond) = self.or_operand(x);
+        let slots: Vec<(SlotId, TypeId)> = lhs.iter().map(|&(_, t)| (self.temp(t), t)).collect();
+        let (yes, no, done) = (self.b.new_block(), self.b.new_block(), self.b.new_block());
+        self.b.terminate(Term::Br { cond, then_: yes, else_: no });
+        self.b.switch_to(yes);
+        for ((k, _), &(s, t)) in lhs.into_iter().zip(&slots) {
+            let v = self.restore(k);
+            let d = self.slot_addr(s);
+            self.store_mem(d, t, v);
+        }
+        self.b.terminate(Term::Jump(done));
+        self.b.switch_to(no);
+        let ys = self.strip(y);
+        let diverging = match self.ck.call(ys.id) {
+            Some(CallTarget::Proc(p)) => self.ck.procs[p].diverging,
+            Some(CallTarget::Builtin(Builtin::Intr(crate::check::intrinsics::Intr::Trap))) => true,
+            _ => false,
+        };
+        if diverging {
+            let _ = self.val_any(y);
+            if self.b.is_open() {
+                self.b.terminate(Term::Unreachable);
+            }
+        } else {
+            let vs = self.multi(y);
+            if self.b.is_open() {
+                // Each value is kept across the stores (a store may need a fresh block).
+                let mut conv = Vec::with_capacity(vs.len());
+                for ((v, vt), &(_, t)) in vs.into_iter().zip(&slots) {
+                    conv.push((self.coerce(v, vt, t), t));
+                }
+                let kept = self.keep(&conv);
+                for (k, &(s, t)) in kept.into_iter().zip(&slots) {
+                    let v = self.restore(k);
+                    let d = self.slot_addr(s);
+                    self.store_mem(d, t, v);
+                }
+                self.b.terminate(Term::Jump(done));
+            }
+        }
+        self.b.switch_to(done);
+        slots
+            .into_iter()
+            .map(|(s, t)| {
+                let d = self.slot_addr(s);
+                (self.load_mem(d, t), t)
+            })
+            .collect()
     }
 
     pub(super) fn or_branch(&mut self, x: &'a Expr, is_continue: bool, label: Option<Name>) -> Vec<(V, TypeId)> {

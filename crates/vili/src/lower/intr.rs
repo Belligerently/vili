@@ -16,6 +16,115 @@ impl<'a> Lower<'a> {
             return self.simd(op, e);
         }
         match i {
+            Intr::CpuRelax => {
+                self.b.ins_void(InstKind::SpinHint);
+                Vec::new()
+            }
+            // `c_va_*` (M7): darwin arm64's `va_list` is a pointer to the next stacked argument,
+            // each in a slot of 8 bytes (16-aligned for a type aligned to more), as LLVM's
+            // `va_arg` there; `c_va_end` does nothing.
+            Intr::CVa(op) => {
+                use crate::check::intrinsics::CVaOp;
+                let p = self.expr(args[0]);
+                match op {
+                    CVaOp::End => {}
+                    CVaOp::Copy => {
+                        let src = self.expr(args[1]);
+                        let v = self.load(Ty::Ptr, src, 0);
+                        self.store_at(Ty::Ptr, p, 0, v);
+                    }
+                    CVaOp::Arg => {
+                        let (size, align) = (self.size(t), self.align(t));
+                        let mut cur = self.load(Ty::Ptr, p, 0);
+                        if align > 8 {
+                            let a = self.ptr_add(cur, align - 1);
+                            let a = self.b.ins(InstKind::Cast { op: CastOp::PtrToInt, a, from: Ty::Ptr, to: Ty::I64 }, Ty::I64);
+                            let m = self.iconst(Ty::I64, (align as u64).wrapping_neg());
+                            let a = self.b.ins(InstKind::Bin { op: BinOp::And, ty: Ty::I64, a, b: m }, Ty::I64);
+                            cur = self.b.ins(InstKind::Cast { op: CastOp::IntToPtr, a, from: Ty::I64, to: Ty::Ptr }, Ty::Ptr);
+                        }
+                        let next = self.ptr_add(cur, size.div_ceil(8) * 8);
+                        self.store_at(Ty::Ptr, p, 0, next);
+                        let s = self.temp(t);
+                        let d = self.slot_addr(s);
+                        self.copy(d, cur, size);
+                        let d = self.slot_addr(s);
+                        return vec![(self.load_mem(d, t), t)];
+                    }
+                    CVaOp::Start => unreachable!("refused by the checker"),
+                }
+                Vec::new()
+            }
+            Intr::ReadCycleCounter(frequency) => {
+                vec![(V::S(self.b.ins(InstKind::ReadCycleCounter { frequency }, Ty::I64)), TypeId::int(IntTy::I64))]
+            }
+            Intr::Prefetch => {
+                // A hint without observable effect: the address is evaluated, nothing is
+                // emitted (M7).
+                let _ = self.expr(args[0]);
+                Vec::new()
+            }
+            Intr::Alloca => {
+                // Upstream `LLVMBuildArrayAlloca` with the constant alignment (0: natural).
+                let st = self.ty(args[0]);
+                let v = self.expr(args[0]);
+                let size = self.widen_i64(st, v);
+                let align = match self.ck.const_of(args[1].id) {
+                    Some(ConstVal::Int(a)) => a.to_i128().unwrap_or(1).max(1) as u32,
+                    _ => unreachable!("checked: constant alignment"),
+                };
+                vec![(V::S(self.b.ins(InstKind::Alloca { size, align }, Ty::Ptr)), t)]
+            }
+            Intr::AtomicThreadFence | Intr::AtomicSignalFence => {
+                let order = self.atomic_order(args[0]);
+                self.b.ins_void(InstKind::Fence { order, thread: i == Intr::AtomicThreadFence });
+                Vec::new()
+            }
+            Intr::AtomicLoad(explicit) => {
+                let order = if explicit { self.atomic_order(args[1]) } else { AtomicOrder::SeqCst };
+                let ptr = self.expr(args[0]);
+                let bt = self.atomic_ty(t);
+                let bits = self.b.ins(InstKind::AtomicLoad { ty: bt, ptr, order }, bt);
+                vec![(self.value_of_atomic_bits(t, bits), t)]
+            }
+            Intr::AtomicStore(explicit) | Intr::AtomicRmw(_, explicit) => {
+                let elem = match self.base_kind(self.ty(args[0])) {
+                    Some(TypeKind::Pointer(x)) => x,
+                    _ => unreachable!("checked pointer"),
+                };
+                let tys = [self.ty(args[0]), elem];
+                let vals = self.vals_list(&args[..2], Some(&tys));
+                let order = if explicit { self.atomic_order(args[2]) } else { AtomicOrder::SeqCst };
+                let ptr = Self::scalar(vals[0]);
+                let bt = self.atomic_ty(elem);
+                let val = self.atomic_bits_of(elem, vals[1]);
+                if let Intr::AtomicRmw(op, _) = i {
+                    let old = self.b.ins(InstKind::AtomicRmw { op, ty: bt, ptr, val, order }, bt);
+                    vec![(self.value_of_atomic_bits(elem, old), elem)]
+                } else {
+                    self.b.ins_void(InstKind::AtomicStore { ty: bt, ptr, val, order });
+                    Vec::new()
+                }
+            }
+            Intr::AtomicCas { explicit, .. } => {
+                // A weak compare-exchange may fail spuriously; never failing is allowed.
+                let elem = match self.base_kind(self.ty(args[0])) {
+                    Some(TypeKind::Pointer(x)) => x,
+                    _ => unreachable!("checked pointer"),
+                };
+                let tys = [self.ty(args[0]), elem, elem];
+                let vals = self.vals_list(&args[..3], Some(&tys));
+                let (success, failure) =
+                    if explicit { (self.atomic_order(args[3]), self.atomic_order(args[4])) } else { (AtomicOrder::SeqCst, AtomicOrder::SeqCst) };
+                let ptr = Self::scalar(vals[0]);
+                let bt = self.atomic_ty(elem);
+                let expected = self.atomic_bits_of(elem, vals[1]);
+                let new = self.atomic_bits_of(elem, vals[2]);
+                let old = self.b.ins(InstKind::AtomicCas { ty: bt, ptr, expected, new, success, failure }, bt);
+                // Upstream compares bits too (LLVM `cmpxchg`; floats by their bits).
+                let ok = self.b.ins(InstKind::Icmp { cc: IntCC::Eq, ty: bt, a: old, b: expected }, Ty::I8);
+                vec![(self.value_of_atomic_bits(elem, old), elem), (V::S(ok), TypeId::BOOL)]
+            }
             Intr::EntryPoint => {
                 let main = self.ck.main_proc;
                 self.call(CallKind::Direct(main), &[]);
@@ -92,40 +201,41 @@ impl<'a> Lower<'a> {
                 let x = self.val(args[0]);
                 vec![(self.wide_bit_intrinsic(i, x), t)]
             }
+            Intr::CountOnes | Intr::CountZeros | Intr::CountTrailingZeros | Intr::CountLeadingZeros | Intr::ByteSwap | Intr::ReverseBits
+                if matches!(t.core(), Core::EndianInt(..)) =>
+            {
+                // An endian-specific integer (M7): as upstream, computed on the stored bits
+                // (in their byte order), the result read in that byte order too.
+                let x = self.expr(args[0]);
+                let ty = self.sty(t);
+                let r = self.scalar_bit_intrinsic(i, ty, x);
+                vec![(V::S(r), t)]
+            }
             Intr::CountOnes | Intr::CountZeros | Intr::CountTrailingZeros | Intr::CountLeadingZeros | Intr::ByteSwap | Intr::ReverseBits | Intr::Sqrt => {
                 let x = self.expr(args[0]);
                 let ty = self.sty(t);
-                let un = |s: &mut Self, op: UnOp, a: ValueId| s.b.ins(InstKind::Un { op, ty, a }, ty);
-                let r = match i {
-                    Intr::CountTrailingZeros => un(self, UnOp::Ctz, x),
-                    Intr::CountLeadingZeros => un(self, UnOp::Clz, x),
-                    Intr::Sqrt => un(self, UnOp::FSqrt, x),
-                    Intr::ByteSwap if ty.is_float() => {
-                        // Reinterpret through memory.
-                        let it = if ty == Ty::F32 { Ty::I32 } else { Ty::I64 };
-                        let s = self.raw_temp(ty.bytes(), ty.bytes());
-                        let a = self.slot_addr(s);
-                        self.store_at(ty, a, 0, x);
-                        let bits = self.load(it, a, 0);
-                        let sw = self.b.ins(InstKind::Un { op: UnOp::Bswap, ty: it, a: bits }, it);
-                        self.store_at(it, a, 0, sw);
-                        self.load(ty, a, 0)
-                    }
-                    Intr::ByteSwap => un(self, UnOp::Bswap, x),
-                    Intr::ReverseBits => self.reverse_bits(ty, x),
-                    _ => {
-                        let wide = if ty == Ty::I64 { x } else { self.b.ins(InstKind::Cast { op: CastOp::Zext, from: ty, to: Ty::I64, a: x }, Ty::I64) };
-                        let ones = self.popcount(wide);
-                        let n = if i == Intr::CountZeros {
-                            let bits = self.iconst(Ty::I64, ty.bits() as u64);
-                            self.b.ins(InstKind::Bin { op: BinOp::Sub, ty: Ty::I64, a: bits, b: ones }, Ty::I64)
-                        } else {
-                            ones
-                        };
-                        if ty == Ty::I64 { n } else { self.b.ins(InstKind::Cast { op: CastOp::Trunc, from: Ty::I64, to: ty, a: n }, ty) }
-                    }
-                };
+                let r = self.scalar_bit_intrinsic(i, ty, x);
                 vec![(V::S(r), t)]
+            }
+            Intr::TypeSoaFieldSizes => {
+                // A read-only table of the element size of each column (M7).
+                let st = self.ty(args[0]);
+                let Some(TypeKind::Struct(s)) = self.base_kind(st) else { unreachable!("checked #soa type") };
+                let (_, cols) = self.soa_info(st).expect("checked #soa type");
+                let elems: Vec<TypeId> = s.fields[..cols]
+                    .iter()
+                    .map(|f| match self.base_kind(f.ty) {
+                        Some(TypeKind::Array { elem, .. } | TypeKind::MultiPointer(elem)) => elem,
+                        _ => unreachable!("an #soa column"),
+                    })
+                    .collect();
+                let mut init = Vec::with_capacity(cols * 8);
+                for e in elems {
+                    let sz = self.size(e) as u64;
+                    init.extend_from_slice(&sz.to_le_bytes());
+                }
+                let sid = self.new_static("soa_field_sizes", init, Vec::new());
+                vec![(V::S(self.b.ins(InstKind::StaticAddr(sid), Ty::Ptr)), t)]
             }
             Intr::TypeMapInfo | Intr::TypeMapCellInfo | Intr::TypeHasherProc | Intr::TypeEqualProc => {
                 // Constant data and generated procedures (`lower/maps.rs`).
@@ -144,6 +254,10 @@ impl<'a> Lower<'a> {
                 let vals = self.vals_list(&args, Some(&[t, t]));
                 vec![(vals[0], t)]
             }
+            Intr::Likely => {
+                let v = self.expr(args[0]);
+                vec![(V::S(v), t)]
+            }
             Intr::Trap => {
                 self.b.terminate(Term::Unreachable);
                 Vec::new()
@@ -151,6 +265,40 @@ impl<'a> Lower<'a> {
             Intr::DebugTrap => unreachable!("refused by the checker"),
             // Compile-time intrinsics are constants (handled before lowering).
             _ => unreachable!("constant intrinsic {i:?} reached the lowering"),
+        }
+    }
+
+    /// `count_*`, `byte_swap`, `reverse_bits` or `sqrt` of a scalar of OIR type `ty`.
+    fn scalar_bit_intrinsic(&mut self, i: Intr, ty: Ty, x: ValueId) -> ValueId {
+        let un = |s: &mut Self, op: UnOp, a: ValueId| s.b.ins(InstKind::Un { op, ty, a }, ty);
+        match i {
+            Intr::CountTrailingZeros => un(self, UnOp::Ctz, x),
+            Intr::CountLeadingZeros => un(self, UnOp::Clz, x),
+            Intr::Sqrt => un(self, UnOp::FSqrt, x),
+            Intr::ByteSwap if ty.is_float() => {
+                // Reinterpret through memory.
+                let it = if ty == Ty::F32 { Ty::I32 } else { Ty::I64 };
+                let s = self.raw_temp(ty.bytes(), ty.bytes());
+                let a = self.slot_addr(s);
+                self.store_at(ty, a, 0, x);
+                let bits = self.load(it, a, 0);
+                let sw = self.b.ins(InstKind::Un { op: UnOp::Bswap, ty: it, a: bits }, it);
+                self.store_at(it, a, 0, sw);
+                self.load(ty, a, 0)
+            }
+            Intr::ByteSwap => un(self, UnOp::Bswap, x),
+            Intr::ReverseBits => self.reverse_bits(ty, x),
+            _ => {
+                let wide = if ty == Ty::I64 { x } else { self.b.ins(InstKind::Cast { op: CastOp::Zext, from: ty, to: Ty::I64, a: x }, Ty::I64) };
+                let ones = self.popcount(wide);
+                let n = if i == Intr::CountZeros {
+                    let bits = self.iconst(Ty::I64, ty.bits() as u64);
+                    self.b.ins(InstKind::Bin { op: BinOp::Sub, ty: Ty::I64, a: bits, b: ones }, Ty::I64)
+                } else {
+                    ones
+                };
+                if ty == Ty::I64 { n } else { self.b.ins(InstKind::Cast { op: CastOp::Trunc, from: Ty::I64, to: ty, a: n }, ty) }
+            }
         }
     }
 
@@ -246,5 +394,64 @@ impl<'a> Lower<'a> {
         let x = ExternId(self.m.externs.len() as u32 - 1);
         self.helpers.externs.insert(name, x);
         x
+    }
+}
+
+// ------------------------------------------------------------ atomics (M7)
+
+impl<'a> Lower<'a> {
+    /// The constant `Atomic_Memory_Order` argument `e` (checked).
+    fn atomic_order(&self, e: &Expr) -> AtomicOrder {
+        match self.ck.const_of(e.id) {
+            Some(ConstVal::Int(v)) => v.to_i128().and_then(|v| AtomicOrder::from_odin(v as i64)).expect("checked ordering"),
+            _ => unreachable!("checked constant ordering"),
+        }
+    }
+
+    /// The integer OIR type an atomic on values of type `t` operates on (its size: 1, 2, 4
+    /// or 8 bytes, checked).
+    fn atomic_ty(&mut self, t: TypeId) -> Ty {
+        match self.size(t) {
+            1 => Ty::I8,
+            2 => Ty::I16,
+            4 => Ty::I32,
+            _ => Ty::I64,
+        }
+    }
+
+    /// The bits of `v` (of type `t`) as `atomic_ty(t)`.
+    fn atomic_bits_of(&mut self, t: TypeId, v: V) -> ValueId {
+        let st = self.sty(t);
+        let bt = self.atomic_ty(t);
+        let x = Self::scalar(v);
+        match st {
+            Ty::Ptr => self.b.ins(InstKind::Cast { op: CastOp::PtrToInt, from: Ty::Ptr, to: Ty::I64, a: x }, Ty::I64),
+            Ty::F32 | Ty::F64 => {
+                // OIR has no bitcast: through a temporary.
+                let n = st.bytes();
+                let s = self.raw_temp(n, n);
+                let p = self.slot_addr(s);
+                self.b.ins_void(InstKind::Store { ty: st, ptr: p, off: 0, val: x });
+                self.b.ins(InstKind::Load { ty: bt, ptr: p, off: 0 }, bt)
+            }
+            _ => x,
+        }
+    }
+
+    /// The value of type `t` whose bits are `bits`.
+    fn value_of_atomic_bits(&mut self, t: TypeId, bits: ValueId) -> V {
+        let st = self.sty(t);
+        let bt = self.atomic_ty(t);
+        V::S(match st {
+            Ty::Ptr => self.b.ins(InstKind::Cast { op: CastOp::IntToPtr, from: Ty::I64, to: Ty::Ptr, a: bits }, Ty::Ptr),
+            Ty::F32 | Ty::F64 => {
+                let n = st.bytes();
+                let s = self.raw_temp(n, n);
+                let p = self.slot_addr(s);
+                self.b.ins_void(InstKind::Store { ty: bt, ptr: p, off: 0, val: bits });
+                self.b.ins(InstKind::Load { ty: st, ptr: p, off: 0 }, st)
+            }
+            _ => bits,
+        })
     }
 }

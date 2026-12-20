@@ -28,7 +28,7 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage as CLinkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
-use oir::{BinOp, CastOp, Ext, FloatCC, InstKind, IntCC, Linkage, Term, Ty, UnOp};
+use oir::{BinOp, CastOp, Ext, FloatCC, InstKind, IntCC, Linkage, RmwOp, Term, Ty, UnOp};
 
 pub const TRIPLE: &str = "aarch64-apple-darwin";
 
@@ -67,7 +67,11 @@ pub fn compile_with_stats(m: &oir::verify::Verified) -> Result<(Vec<u8>, Stats),
     flags.set("preserve_frame_pointers", "true").map_err(|e| e.to_string())?;
     flags.set("enable_verifier", if cfg!(debug_assertions) { "true" } else { "false" }).map_err(|e| e.to_string())?;
     let triple: target_lexicon::Triple = TRIPLE.parse().map_err(|e| format!("{e:?}"))?;
-    let isa = isa::lookup(triple).map_err(|e| e.to_string())?.finish(settings::Flags::new(flags)).map_err(|e| e.to_string())?;
+    let mut ib = isa::lookup(triple).map_err(|e| e.to_string())?;
+    // Apple M1 and later implement the ARMv8.1 LSE atomics (M7): single-instruction
+    // read-modify-writes instead of load/store-exclusive loops.
+    ib.set("has_lse", "true").map_err(|e| e.to_string())?;
+    let isa = ib.finish(settings::Flags::new(flags)).map_err(|e| e.to_string())?;
     let builder = ObjectBuilder::new(isa, m.name.clone(), cranelift_module::default_libcall_names()).map_err(|e| e.to_string())?;
     let mut module = ObjectModule::new(builder);
     let cc = CCallConv::AppleAarch64;
@@ -87,6 +91,20 @@ pub fn compile_with_stats(m: &oir::verify::Verified) -> Result<(Vec<u8>, Stats),
         let sig = signature(&x.sig, cc);
         externs.push(module.declare_function(&x.name, CLinkage::Import, &sig).map_err(|e| e.to_string())?);
     }
+    // `read_cycle_counter[_frequency]` (M7): Cranelift has no instruction for them, so local
+    // helpers of fixed bytes (`mrs x0, CNTVCT_EL0` or `CNTFRQ_EL0`; `ret`) are called instead.
+    let mut cycle = [None; 2];
+    for (k, (name, mrs)) in [("vili.read_cycle_counter", 0xd53b_e040u32), ("vili.read_cycle_counter_frequency", 0xd53b_e000)].into_iter().enumerate() {
+        let frequency = k == 1;
+        if m.funcs.iter().any(|f| f.insts.iter().any(|i| i.kind == InstKind::ReadCycleCounter { frequency })) {
+            let mut sig = module.make_signature();
+            sig.returns.push(CAbiParam::new(types::I64));
+            let id = module.declare_function(name, CLinkage::Local, &sig).map_err(|e| e.to_string())?;
+            let code: Vec<u8> = [mrs, 0xd65f_03c0].iter().flat_map(|w| w.to_le_bytes()).collect();
+            module.define_function_bytes(id, 4, &code, &[]).map_err(|e| e.to_string())?;
+            cycle[k] = Some(id);
+        }
+    }
     let mut globals = Vec::new();
     for g in &m.globals {
         let id = module.declare_data(&g.name, CLinkage::Local, true, false).map_err(|e| e.to_string())?;
@@ -102,6 +120,7 @@ pub fn compile_with_stats(m: &oir::verify::Verified) -> Result<(Vec<u8>, Stats),
         let id = module.declare_data(&x.name, CLinkage::Local, false, false).map_err(|e| e.to_string())?;
         let mut d = DataDescription::new();
         d.define(x.bytes.clone().into_boxed_slice());
+        d.set_align(u64::from(x.align.max(1)));
         module.define_data(id, &d).map_err(|e| e.to_string())?;
         data.push(id);
     }
@@ -142,7 +161,7 @@ pub fn compile_with_stats(m: &oir::verify::Verified) -> Result<(Vec<u8>, Stats),
 
     let mut ctx = module.make_context();
     let mut fctx = FunctionBuilderContext::new();
-    let items = Items { funcs: &funcs, externs: &externs, globals: &globals, data: &data, statics: &statics };
+    let items = Items { funcs: &funcs, externs: &externs, globals: &globals, data: &data, statics: &statics, cycle };
     st.setup_ns = t_start.elapsed().as_nanos() as u64;
     for (i, f) in m.funcs.iter().enumerate() {
         let t0 = std::time::Instant::now();
@@ -166,6 +185,7 @@ struct Items<'a> {
     globals: &'a [DataId],
     data: &'a [DataId],
     statics: &'a [DataId],
+    cycle: [Option<FuncId>; 2],
 }
 
 fn cty(t: Ty) -> Type {
@@ -209,6 +229,10 @@ fn translate(
     items: &Items,
     cc: CCallConv,
 ) -> Result<(), String> {
+    // Cranelift has no dynamic stack allocation (M7): refused, never emulated.
+    if f.insts.iter().any(|i| matches!(i.kind, InstKind::Alloca { .. })) {
+        return Err(format!("{}: intrinsics.alloca is not supported by the Cranelift backend (use the native backend)", f.name));
+    }
     let mut b = FunctionBuilder::new(&mut ctx.func, fctx);
     let blocks: Vec<Block> = f.blocks.iter().map(|_| b.create_block()).collect();
     let vars: Vec<Variable> = f.locals.iter().map(|t| b.declare_var(cty(*t))).collect();
@@ -350,6 +374,40 @@ fn translate(
                     let c = b.ins().icmp(CIntCC::UnsignedGreaterThan, get(*hi), get(*len));
                     let bad = b.ins().bor(a, c);
                     trap_if(&mut b, bad, TrapCode::user(2).unwrap());
+                    None
+                }
+                // M7: Cranelift's atomics are all sequentially consistent, which is at least
+                // as strong as any ordering asked for; a signal fence needs no instruction.
+                InstKind::AtomicLoad { ty, ptr, .. } => Some(b.ins().atomic_load(cty(*ty), MemFlagsData::new(), get(*ptr))),
+                InstKind::AtomicStore { ptr, val, .. } => {
+                    b.ins().atomic_store(MemFlagsData::new(), get(*val), get(*ptr));
+                    None
+                }
+                InstKind::AtomicRmw { op, ty, ptr, val, .. } => {
+                    let op = match op {
+                        RmwOp::Add => ir::AtomicRmwOp::Add,
+                        RmwOp::Sub => ir::AtomicRmwOp::Sub,
+                        RmwOp::And => ir::AtomicRmwOp::And,
+                        RmwOp::Nand => ir::AtomicRmwOp::Nand,
+                        RmwOp::Or => ir::AtomicRmwOp::Or,
+                        RmwOp::Xor => ir::AtomicRmwOp::Xor,
+                        RmwOp::Xchg => ir::AtomicRmwOp::Xchg,
+                    };
+                    Some(b.ins().atomic_rmw(cty(*ty), MemFlagsData::new(), op, get(*ptr), get(*val)))
+                }
+                InstKind::AtomicCas { ptr, expected, new, .. } => Some(b.ins().atomic_cas(MemFlagsData::new(), get(*ptr), get(*expected), get(*new))),
+                // Cranelift has no spin hint; leaving it out changes no behaviour.
+                InstKind::SpinHint => None,
+                InstKind::ReadCycleCounter { frequency } => {
+                    let fref = module.declare_func_in_func(items.cycle[*frequency as usize].expect("declared above"), b.func);
+                    let call = b.ins().call(fref, &[]);
+                    Some(b.inst_results(call)[0])
+                }
+                InstKind::Alloca { .. } => unreachable!("refused above"),
+                InstKind::Fence { thread, .. } => {
+                    if *thread {
+                        b.ins().fence();
+                    }
                     None
                 }
             };

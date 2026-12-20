@@ -192,6 +192,11 @@ impl TypeTable {
                 s.push_str("[dynamic]");
                 self.write_canonical(*e, s);
             }
+            // Upstream `write_type_to_canonical_string`: no space after the `;`.
+            TypeKind::FixedDynArray { cap, elem } => {
+                let _ = write!(s, "[dynamic;{cap}]");
+                self.write_canonical(*elem, s);
+            }
             TypeKind::Simd { len, elem } => {
                 let _ = write!(s, "#simd[{len}]");
                 self.write_canonical(*elem, s);
@@ -214,7 +219,7 @@ impl TypeTable {
             }
             TypeKind::Enum(e) => {
                 s.push_str("enum ");
-                self.write_canonical(e.base, s);
+                self.write_canonical(e.declared, s);
                 s.push_str(" {");
                 for (i, (n, v)) in e.fields.iter().enumerate() {
                     if i > 0 {
@@ -223,6 +228,24 @@ impl TypeTable {
                     let _ = write!(s, "{}={v}", self.names.get(*n));
                 }
                 s.push('}');
+            }
+            // Upstream `write_type_to_canonical_string` (M7): no space after `bit_field`.
+            TypeKind::BitField(bf) => {
+                s.push_str("bit_field");
+                self.write_canonical(bf.backing, s);
+                s.push_str(" {");
+                for (i, f) in bf.fields.iter().enumerate() {
+                    if i > 0 {
+                        s.push(',');
+                    }
+                    let _ = write!(s, "{}:", self.names.get(f.name));
+                    self.write_canonical(f.ty, s);
+                    let _ = write!(s, "|{}", f.bits);
+                    if let Some(tag) = &f.tag {
+                        quote_to_ascii(tag, s);
+                    }
+                }
+                s.push_str(" }");
             }
             TypeKind::BitSet { elem, lo, hi, underlying } => {
                 s.push_str("bit_set[");
@@ -257,6 +280,17 @@ impl TypeTable {
                     self.write_canonical(v, s);
                 }
                 s.push('}');
+            }
+            // `#soa` arrays (M7, upstream `write_type_to_canonical_string`).
+            TypeKind::Struct(super::table::StructType { soa: Some(soa), .. }) => {
+                match soa.kind {
+                    super::table::SoaKind::Fixed => {
+                        let _ = write!(s, "#soa[{}]", soa.count);
+                    }
+                    super::table::SoaKind::Slice => s.push_str("#soa[]"),
+                    super::table::SoaKind::Dynamic => s.push_str("#soa[dynamic]"),
+                }
+                self.write_canonical(soa.elem, s);
             }
             TypeKind::Struct(st) => {
                 s.push_str("struct");

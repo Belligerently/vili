@@ -32,7 +32,7 @@ fn kind_name(k: &SymKind) -> Option<&'static str> {
         SymKind::Builtin(_) => "Builtin",
         SymKind::Nil => "Nil",
         SymKind::Package(_) | SymKind::Intrinsics | SymKind::BuiltinPkg => "Import",
-        SymKind::Unsupported | SymKind::Pending(_) | SymKind::InProgress => return None,
+        SymKind::Unsupported | SymKind::Pending(_) | SymKind::InProgress | SymKind::LocalPending { .. } => return None,
     })
 }
 

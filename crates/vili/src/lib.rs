@@ -1,4 +1,5 @@
-//! Vili: an independent Odin compiler written in Rust (experimental; M1 language subset).
+//! Vili: an independent Odin compiler written in Rust (alpha; a subset of Odin, see
+//! docs/release/COMPATIBILITY.md).
 //!
 //! Pipeline: [`lexer`] → [`parser`] → [`check`] (resolution + type checking) →
 //! [`lower`] (OIR) → `oir::verify` → backend (`codegen_native`, or the temporary
@@ -73,6 +74,11 @@ pub struct Frontend {
     pub foreign_objects: Vec<PathBuf>,
     /// Linker arguments for `foreign import "system:..."` libraries (`-lz`, `-framework X`).
     pub system_link_args: Vec<String>,
+    /// Every compile-time file access (`#load`, `#exists`, `#load_directory`; M7), absent
+    /// paths included, for `-export-dependencies` and future incremental builds.
+    pub file_deps: Vec<check::FileDep>,
+    /// Rendered warnings (`path(line:col) Warning: message`; M7).
+    pub warnings: Vec<String>,
 }
 
 /// The linker arguments for `system:` foreign libraries on darwin, as upstream's
@@ -174,5 +180,14 @@ pub fn frontend_with(path: &Path, opts: &loader::LoadOptions, t: &mut Timer) -> 
     decls.dedup();
     let flags: Vec<String> = decls.iter().flat_map(|d| ck.foreign_import_flags.get(d).into_iter().flatten().cloned()).collect();
     system_link_args.splice(0..0, flags);
-    Ok(Frontend { file: prog.source, module, foreign_objects, system_link_args })
+    let file_deps = std::mem::take(&mut ck.file_deps);
+    let warnings = ck
+        .warnings
+        .iter()
+        .map(|(off, msg)| {
+            let (f, l, c) = prog.source.locate(*off);
+            format!("{f}({l}:{c}) Warning: {msg}")
+        })
+        .collect();
+    Ok(Frontend { file: prog.source, module, foreign_objects, system_link_args, file_deps, warnings })
 }

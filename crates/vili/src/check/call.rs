@@ -141,11 +141,25 @@ impl<'a> Checker<'a> {
             // whether it fits (upstream `arg_is_deferrable_untyped_expr`; M5.5:
             // `uuid.generate_v8_hash(ns, "", .SHA512)`). It is checked against the chosen
             // member's parameter with the call.
-            if matches!(strip_parens(self.file, xe).kind, ExprKind::ImplicitSel(_)) {
+            // So does an untyped compound literal (M7, core:archive `extract_current(it, to,
+            // {password = ..})`; upstream `arg_is_deferrable_untyped_expr`).
+            if matches!(strip_parens(self.file, xe).kind, ExprKind::ImplicitSel(_) | ExprKind::Compound { ty: None, .. }) {
                 gargs.push(GroupArg { name, spread, info: ArgInfo { ty: TypeId::INVALID, val: None, is_type: false, span: xe.span, expr: x } });
                 continue;
             }
             let o = self.expr(xe, None)?;
+            // A call with several results gives one argument per result (M7, upstream
+            // `check_call_arguments_proc_group` unpacking; cbor `err_conv(decode(..))` and
+            // `_encode_uint(e.writer, _int_to_uint(i))`).
+            if let OpKind::Tuple(ts) = &o.kind
+                && name.is_none()
+                && !spread
+            {
+                for &t in ts.iter() {
+                    gargs.push(GroupArg { name: None, spread: false, info: ArgInfo { ty: t, val: None, is_type: false, span: xe.span, expr: x } });
+                }
+                continue;
+            }
             let is_type = matches!(o.kind, OpKind::TypeExpr(_));
             let ty = match o.kind {
                 OpKind::TypeExpr(t) => t,
@@ -180,7 +194,25 @@ impl<'a> Checker<'a> {
                 best.push((pid, score));
             }
         }
+        // M7 (ols `clone_type(^Ident)` with `^Expr` and `^Node` members): among members with
+        // the same score, the one whose arguments convert through fewer `using` levels
+        // (upstream scores a subtype conversion as distance `4 + level`).
+        let levels = |s: &Self, pid: usize| -> u32 {
+            let p = &s.out.procs[pid];
+            if p.poly {
+                return 0;
+            }
+            gargs
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| g.name.is_none() && !g.spread && !g.info.is_type)
+                .filter_map(|(i, g)| p.params.get(i).map(|&pt| s.out.tt.subtype_level(g.info.ty, pt)))
+                .sum()
+        };
         let Some(max) = best.iter().map(|b| b.1).max() else {
+            if let Some(d) = self.container_arg_mismatch(callee, pids, &gargs) {
+                return Err(d);
+            }
             let tys: Vec<String> =
                 ops.iter().map(|o| if o.ty == TypeId::INVALID { self.text(self.ex(o.expr)).to_string() } else { self.tname(o.ty) }).collect();
             return err(
@@ -189,7 +221,14 @@ impl<'a> Checker<'a> {
                 format!("No procedures or ambiguous call for procedure group '{}' that match with the given arguments ({})", self.text(callee), tys.join(", ")),
             );
         };
-        let top: Vec<usize> = best.iter().filter(|b| b.1 == max).map(|b| b.0).collect();
+        let mut top: Vec<usize> = best.iter().filter(|b| b.1 == max).map(|b| b.0).collect();
+        if top.len() > 1 {
+            let lv: Vec<u32> = top.iter().map(|&p| levels(self, p)).collect();
+            let min = *lv.iter().min().unwrap();
+            if lv.iter().filter(|&&l| l == min).count() == 1 {
+                top = vec![top[lv.iter().position(|&l| l == min).unwrap()]];
+            }
+        }
         if top.len() > 1 {
             return err(
                 at(callee.span),
@@ -198,6 +237,71 @@ impl<'a> Checker<'a> {
             );
         }
         Ok(top[0])
+    }
+
+    /// Upstream's diagnosis of a container-first group call that matches no member
+    /// (`append(&d, "x")`): when some member takes this kind of container first, the first
+    /// later argument its element type does not accept is reported, at that argument
+    /// (M7, found by `difftest m7fuzz --invalid`; `check_call_arguments_proc_group`).
+    /// Upstream's other diagnosis, a container passed without `&`, is reproduced for the
+    /// first argument only.
+    fn container_arg_mismatch(&self, callee: &Expr, pids: &[usize], gargs: &[GroupArg]) -> Option<Diag> {
+        // 1 dynamic array, 2 fixed-capacity dynamic array, 3 slice, 4 array.
+        let kind = |k: Option<TypeKind>| match k? {
+            TypeKind::DynArray(e) => Some((1, e)),
+            TypeKind::FixedDynArray { elem, .. } => Some((2, elem)),
+            TypeKind::Slice(e) => Some((3, e)),
+            TypeKind::Array { elem, .. } => Some((4, elem)),
+            _ => None,
+        };
+        let pos: Vec<&ArgInfo> = gargs.iter().filter(|g| g.name.is_none()).map(|g| &g.info).collect();
+        if pos.len() < 2 || pos[0].ty == TypeId::INVALID || pos[0].is_type {
+            return None;
+        }
+        let deref = |t: TypeId| match self.base_kind(t) {
+            Some(TypeKind::Pointer(e) | TypeKind::MultiPointer(e)) => e,
+            _ => t,
+        };
+        let (ck, elem) = kind(self.base_kind(deref(pos[0].ty)))?;
+        // The container kind of a member's first parameter, and whether it is a pointer.
+        let first_param_kind = |pid: usize| -> Option<(u8, bool)> {
+            let p = &self.out.procs[pid];
+            if !p.poly {
+                let t = *p.params.first()?;
+                let ptr = matches!(self.base_kind(t), Some(TypeKind::Pointer(_)));
+                return kind(self.base_kind(deref(t))).map(|k| (k.0, ptr));
+            }
+            // A template's first parameter, from its type expression: `^$T/[dynamic]$E`.
+            let mut e = self.ex(self.out.proc_lit(self.file, pid)?.params.first()?.ty?);
+            let ptr = matches!(e.kind, ExprKind::PointerType(_));
+            loop {
+                e = match e.kind {
+                    ExprKind::PointerType(x) | ExprKind::MultiPointerType(x) | ExprKind::PolyType { spec: Some(x), .. } => self.ex(x),
+                    ExprKind::Paren(x) => self.ex(x),
+                    _ => break,
+                };
+            }
+            let k = match e.kind {
+                ExprKind::DynArrayType(_) => 1,
+                ExprKind::FixedDynArrayType { .. } => 2,
+                ExprKind::SliceType(_) => 3,
+                ExprKind::ArrayType { .. } => 4,
+                _ => return None,
+            };
+            Some((k, ptr))
+        };
+        let matching: Vec<bool> = pids.iter().filter_map(|&pid| first_param_kind(pid).filter(|k| k.0 == ck).map(|k| k.1)).collect();
+        if matching.is_empty() {
+            return None;
+        }
+        let mismatch =
+            |i: usize| Diag::new(at(pos[i].span), Category::TypeMismatch, format!("mismatched argument #{} in call to '{}'", i + 1, self.text(callee)));
+        if let Some(i) = (1..pos.len()).find(|&i| pos[i].ty != TypeId::INVALID && self.scaled_score(pos[i], elem, false).is_none()) {
+            return Some(mismatch(i));
+        }
+        // The container itself where a member wants a pointer to it.
+        let by_value = !matches!(self.base_kind(pos[0].ty), Some(TypeKind::Pointer(_) | TypeKind::MultiPointer(_)));
+        (by_value && matching.iter().any(|&ptr| ptr)).then(|| mismatch(0))
     }
 
     /// How well the arguments of a group call fit the non-polymorphic member `pid`, or `None`.
@@ -228,7 +332,8 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 filled[i] = true;
-                score += if Some(i) == p.variadic { self.scaled_score(&g.info, elem(p.params[i]), true)? } else { fit(self, &g.info, i)? };
+                // A named variadic argument is the slice itself (M7, upstream).
+                score += fit(self, &g.info, i)?;
                 continue;
             }
             if named_seen || pos >= n {
@@ -289,12 +394,37 @@ impl<'a> Checker<'a> {
                 | Builtin::TypeidOf
                 | Builtin::TypeInfoOf
                 | Builtin::Component(_)
+                | Builtin::Conj
         ) {
             return self.builtin_m4(e, b, callee, args);
         }
+        if let Builtin::Complex | Builtin::Quaternion = b {
+            return self.complex_builtin(e, b, callee, args, hint);
+        }
+        if b == Builtin::Swizzle {
+            return self.swizzle_builtin(callee, args, hint);
+        }
+        if b == Builtin::ExpandValues {
+            if args.len() != 1 {
+                // Upstream reports the count at the closing parenthesis.
+                let close = close_paren(e.span);
+                let many = if args.is_empty() { "few" } else { "many" };
+                return err(close, Category::ArgCount, format!("Too {many} arguments for '{}', expected 1, got {}", self.text(callee), args.len()));
+            }
+            let x = self.ex(args[0]);
+            let o = self.expr(x, None)?;
+            self.expect_value(x, &o)?;
+            return self.expand_values(callee, &o);
+        }
+        if b == Builtin::SoaZip {
+            return self.soa_zip_builtin(e, callee, args, hint);
+        }
+        if b == Builtin::SoaUnzip {
+            return self.soa_unzip_builtin(e, callee, args);
+        }
         let name = self.text(callee);
         let want = match b {
-            Builtin::OffsetOf => 2,
+            Builtin::OffsetOf | Builtin::OffsetOfByString => 2,
             _ => 1,
         };
         if args.len() != want && !(b == Builtin::OffsetOf && args.len() == 1) {
@@ -317,9 +447,22 @@ impl<'a> Checker<'a> {
                 let l = self.layout_of(t, a0.span)?;
                 Ok(untyped(if b == Builtin::SizeOf { l.size } else { l.align }))
             }
-            Builtin::OffsetOf => {
-                // `offset_of(T, field)` or `offset_of(value.field)`.
-                let (st, fname, span) = if args.len() == 2 {
+            Builtin::OffsetOf | Builtin::OffsetOfByString => {
+                // `offset_of(T, field)`, `offset_of(value.field)` or
+                // `offset_of_by_string(T, "field")` (M7). A `uintptr` constant, as upstream
+                // (Vili gave an untyped integer before M7).
+                let (st, fname, span) = if b == Builtin::OffsetOfByString {
+                    let t = self.resolve_type(a0)?;
+                    let f = self.ex(args[1]);
+                    let fo = self.expr(f, None)?;
+                    let Some(ConstVal::Str(s)) = fo.val.as_ref().filter(|s| matches!(s, ConstVal::Str(x) if !x.is_empty())) else {
+                        return err(at(f.span), Category::TypeMismatch, "Expected a constant (non-empty) string for field argument");
+                    };
+                    if matches!(t.core(), Core::Array) {
+                        return err(at(f.span), Category::TypeMismatch, format!("Invalid a struct type for '{name}', got '{}'", self.tname(t)));
+                    }
+                    (t, String::from_utf8_lossy(s).into_owned(), a0.span)
+                } else if args.len() == 2 {
                     let t = self.resolve_type(a0)?;
                     let f = self.ex(args[1]);
                     let ExprKind::Ident(fsym) = f.kind else {
@@ -333,12 +476,23 @@ impl<'a> Checker<'a> {
                     let xo = self.expr(self.ex(x), None)?;
                     (xo.ty, self.nm(&name).to_string(), name.span)
                 };
-                let Some((idx, _)) = self.struct_field(st, &fname) else {
-                    return err(at(span), Category::Undeclared, format!("'{}' has no field named '{fname}'", self.tname(st)));
+                let off = match self.struct_field(st, &fname) {
+                    Some((idx, _)) => {
+                        self.layout_of(st, span)?;
+                        let offs = self.out.tt.field_offsets(st).map_err(|_| Diag::new(at(span), Category::InvalidOp, "Type is not complete here"))?;
+                        offs[idx as usize]
+                    }
+                    // A field promoted by `using` (M7: core:nbio's `_pool_link`, inside a
+                    // `using _: struct #raw_union`), as upstream `lookup_field` finds it.
+                    None => match self.using_field(st, &fname, span)? {
+                        Some((super::aggr::UsingPath::Direct(off), _)) => off,
+                        Some((super::aggr::UsingPath::Pointer { .. }, _)) => {
+                            return err(at(span), Category::InvalidOp, format!("Field '{fname}' is embedded via a pointer in '{}'", self.tname(st)));
+                        }
+                        None => return err(at(span), Category::Undeclared, format!("'{}' has no field named '{fname}'", self.tname(st))),
+                    },
                 };
-                self.layout_of(st, span)?;
-                let offs = self.out.tt.field_offsets(st).map_err(|_| Diag::new(at(span), Category::InvalidOp, "Type is not complete here"))?;
-                Ok(untyped(offs[idx as usize]))
+                Ok(Operand::value(TypeId::int(IntTy::Uintptr), Some(ConstVal::Int(BigInt::from_i128(off as i128)))))
             }
             Builtin::Len | Builtin::Cap => {
                 let o = self.expr(a0, None)?;
@@ -347,6 +501,13 @@ impl<'a> Checker<'a> {
                     && let Some(TypeKind::Array { len, .. } | TypeKind::EnumArray { len, .. }) = self.base_kind(t)
                 {
                     return Ok(untyped(len));
+                }
+                // `cap([dynamic; N]T)` (M7): `N`.
+                if let OpKind::TypeExpr(t) = o.kind
+                    && b == Builtin::Cap
+                    && let Some(TypeKind::FixedDynArray { cap, .. }) = self.base_kind(t)
+                {
+                    return Ok(untyped(cap));
                 }
                 // `len(E)`: the number of members; `cap(E)`: `max - min + 1` (upstream; M5.5).
                 if let OpKind::TypeExpr(t) = o.kind
@@ -382,9 +543,23 @@ impl<'a> Checker<'a> {
                 match self.base_kind(t) {
                     Some(TypeKind::Array { len, .. } | TypeKind::EnumArray { len, .. }) => Ok(untyped(len)),
                     Some(TypeKind::Slice(_)) | Some(TypeKind::DynArray(_)) | Some(TypeKind::Map { .. }) => Ok(Operand::value(int, None)),
+                    // `[dynamic; N]T` (M7): `cap` is the constant `N`, `len` a value.
+                    Some(TypeKind::FixedDynArray { cap, .. }) if b == Builtin::Cap => Ok(untyped(cap)),
+                    Some(TypeKind::FixedDynArray { .. }) => Ok(Operand::value(int, None)),
+                    // `#soa` arrays (M7, upstream): `N` of `#soa[N]T`; `len` of a slice; `len`
+                    // and `cap` of a dynamic array.
+                    Some(TypeKind::Struct(crate::types::StructType { soa: Some(s), .. })) => match s.kind {
+                        crate::types::SoaKind::Fixed => Ok(untyped(s.count)),
+                        crate::types::SoaKind::Slice if b == Builtin::Cap => {
+                            err(at(e.span), Category::InvalidOp, format!("Invalid argument for '{name}': '{}' of type '{}'", self.text(a0), self.tname(o.ty)))
+                        }
+                        _ => Ok(Operand::value(int, None)),
+                    },
                     _ if matches!(t.core(), Core::String | Core::String16) && b == Builtin::Len => {
                         if let Some(ConstVal::Str(s)) = &o.val {
-                            return Ok(untyped(s.len() as u64));
+                            // A `string16` constant's length is in UTF-16 units (M7).
+                            let n = if t.core() == Core::String16 { crate::types::utf16_units(s).len() } else { s.len() };
+                            return Ok(untyped(n as u64));
                         }
                         Ok(Operand::value(int, None))
                     }
@@ -408,6 +583,13 @@ impl<'a> Checker<'a> {
             | Builtin::TypeidOf
             | Builtin::TypeInfoOf
             | Builtin::Component(_)
+            | Builtin::Conj
+            | Builtin::Swizzle
+            | Builtin::ExpandValues
+            | Builtin::Complex
+            | Builtin::Quaternion
+            | Builtin::SoaZip
+            | Builtin::SoaUnzip
             | Builtin::Intr(_) => unreachable!(),
             Builtin::Card => {
                 let o = self.expr(a0, None)?;
