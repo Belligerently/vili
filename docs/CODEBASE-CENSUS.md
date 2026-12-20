@@ -190,9 +190,25 @@ reports them as one component and does not try to split them.
 
 ## M7.5
 
-The figures for the `v0.1.0-alpha.3` release commit are recorded in
-[`m7.5/results/census/`](../m7.5/results/census/) and summarised in the M7.5 report,
-section "Codebase census".
+Measured at `524561b`, the documentation commit of M7.5; its code is the code of the
+`v0.1.0-alpha.3` release. Data: [`m7.5/results/census/m7.5.json`](../m7.5/results/census/m7.5.json).
+
+| | alpha.2 | M7 | M7.5 |
+|---|--:|--:|--:|
+| Tracked files | 5,244 | 5,511 | 5,805 |
+| Physical lines, all files | 1,287,032 | 1,312,925 | 1,406,569 |
+| of which raw benchmark results | 90.9% | 89.3% | 87.9% |
+| **Rust compiler source, code lines** | **38,647** | **45,262** | **49,945** |
+| production pipeline | 31,340 | 37,096 | 41,359 |
+| development tools | 7,307 | 8,166 | 8,586 |
+
+At M7.5, then, Vili is **about 50,000 lines of Rust compiler code**:
+- about 41,000 in the production pipeline;
+- about 8,600 in development tools.
+
+Next to it are about 3,200 lines of Rust tests and 25,600 code lines of Odin test programs. The repository as a whole has 1.4 million lines, most of them recorded measurements.
+
+The per-component table, with M7.5's column, is in the M7.5 report, section "Codebase census". M7.5's largest additions were in lowering (+1,624 code lines) and intrinsic checking (+742).
 
 ## Untracked and ignored files
 

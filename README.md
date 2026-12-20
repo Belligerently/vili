@@ -206,7 +206,7 @@ Vili is developed with substantial AI assistance: almost all of its code, tests 
 
 So correctness rests on the automated checks above and on reproducible evidence, not on review. [REVIEW-GUIDE.md](REVIEW-GUIDE.md) is written for experienced compiler developers who want to review or reproduce the work; independent review is welcome. [VERIFYING.md](VERIFYING.md) shows how to reproduce the results from a clean clone.
 
-**How big is Vili?** The repository holds about 1.3 million lines, but almost 90% of them are recorded benchmark data (pretty-printed JSON kept as evidence). At M7.5 the compiler itself is about 50,000 lines of Rust (source lines of code, not counting tests; about 45,000 at M7). About 41,000 of those are the production pipeline; the rest are development tools: the OIR interpreter, the Cranelift backend and the difference-test generators. [docs/CODEBASE-CENSUS.md](docs/CODEBASE-CENSUS.md) breaks the lines down by category, language and component, and gives the commands that reproduce the counts.
+**How big is Vili?** The repository holds about 1.4 million lines (1.3 million at M7), but 88% of them are recorded benchmark data (pretty-printed JSON kept as evidence). At M7.5 the compiler itself is about 50,000 lines of Rust (source lines of code, not counting tests; about 45,000 at M7). About 41,000 of those are the production pipeline; the rest are development tools: the OIR interpreter, the Cranelift backend and the difference-test generators. [docs/CODEBASE-CENSUS.md](docs/CODEBASE-CENSUS.md) breaks the lines down by category, language and component, and gives the commands that reproduce the counts.
 
 ## License
 

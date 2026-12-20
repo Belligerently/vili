@@ -167,7 +167,7 @@ Evidence: [m7/report/](m7/report), [m7/results/](m7/results),
 - (M7.5) Of the 17 open findings of the M7 maintainability review, 16 are fixed and one
   partly, each with a recorded status ([m7.5/report/MAINTAINABILITY-RESOLUTION.md](m7.5/report/MAINTAINABILITY-RESOLUTION.md)).
 - (M7.5) A codebase census ([docs/CODEBASE-CENSUS.md](docs/CODEBASE-CENSUS.md)): the
-  repository's 1.3 million lines are mostly recorded benchmark data; the compiler is about
+  repository's 1.4 million lines (1.3 million at M7) are mostly recorded benchmark data; the compiler is about
   50,000 lines of Rust code (45,000 at M7; tests and comments not counted).
 - (M7.5) The real-world sweep of 375 upstream test targets was reviewed for harness errors
   and re-run; the fuzzer covers SIMD, wide bit_sets, `#soa` pointers and constant
