@@ -93,7 +93,10 @@ cp "$ROOT/docs/release/INSTALL.md" "$STAGE/INSTALL.md"
 echo "== scanning the staged tree"
 # Documents: home directories, temporary directories, this user's name, assistant state.
 # (They may name the repository's `third_party/` directory: README's build instructions.)
-PRIVATE_RE="/Users/|/private/|/home/|$(id -un)|\.claude"
+# On a CI machine the account is a generic one (`runner` on GitHub, a word the documents
+# use), so its name is not looked for there; the path checks still apply.
+PRIVATE_RE="/Users/|/private/|/home/|\.claude"
+if [ "${CI:-}" != "true" ]; then PRIVATE_RE="$PRIVATE_RE|$(id -un)"; fi
 # The executable must not name the development tree either.
 BIN_RE="$PRIVATE_RE|third_party|odin-release|target/release"
 if grep -rIlE "$PRIVATE_RE" "$STAGE" --exclude-dir=odin | grep -v '^$'; then echo "private strings found (above)" >&2; exit 1; fi
