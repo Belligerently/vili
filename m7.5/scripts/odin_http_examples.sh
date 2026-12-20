@@ -48,6 +48,15 @@ probe() { # probe EXAMPLE BINARY OUTFILE
 	local ex=$1 bin=$2 out=$3 port pid
 	port=$(port_of "$ex")
 	local log="$WORK/$(basename "$out").log"
+	# Wait (up to a minute) until no socket uses the port: `complete` and `readme` share 6969,
+	# and a server started while connections of the one stopped before it are still in
+	# TIME_WAIT could fail to bind with Address_In_Use. Seen when checking the installed
+	# alpha.3 release: its `readme` build, which has the same code as the development
+	# compiler's, failed to bind whenever such sockets remained, and passed once they cleared.
+	for _ in $(seq 120); do
+		[ -z "$(netstat -an -p tcp | awk -v p=".$port" 'substr($4, length($4) - length(p) + 1) == p')" ] && break
+		sleep 0.5
+	done
 	(cd "$EX/$ex" && exec "$bin") > "$log" 2>&1 &
 	pid=$!
 	for _ in $(seq 40); do curl -s -o /dev/null --max-time 1 "http://127.0.0.1:$port/" && break; sleep 0.25; done
